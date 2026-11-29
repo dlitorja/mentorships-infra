@@ -10,7 +10,7 @@ export interface ChatMessageRow {
   userId: string;
   content: string;
   type: "text" | "image" | "file" | "system";
-  systemEventKind?: "joined" | "left" | "onboarding_kickoff";
+  systemEventKind?: "joined" | "left" | "onboarding_kickoff" | "first_contact_escalation";
   senderRole?: "student" | "instructor" | "admin";
   authorDisplayName: string;
   sessionId?: Id<"sessions">;

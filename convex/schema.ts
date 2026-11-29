@@ -694,7 +694,9 @@ export default defineSchema({
         v.literal("left"),
         // Posted once at purchase: the first message in the thread, so the
         // student and instructor have a place to start without a manual intro.
-        v.literal("onboarding_kickoff")
+        v.literal("onboarding_kickoff"),
+        // Posted by the first-contact SLA when an instructor has not replied.
+        v.literal("first_contact_escalation")
       )
     ),
     senderRole: v.optional(v.union(v.literal("instructor"), v.literal("student"), v.literal("admin"))),
@@ -1834,6 +1836,29 @@ export default defineSchema({
     .index("by_onboardingId", ["onboardingId"])
     .index("by_kind_sentAt", ["kind", "sentAt"])
     .index("by_status_createdAt", ["status", "createdAt"]),
+
+  /**
+   * First-contact SLA state (PR: 48h instructor nudge / day-4 escalation).
+   *
+   * One row per mentorship workspace, created when the purchase kickoff is
+   * posted. The hourly job resolves it as soon as an instructor message
+   * appears; otherwise it nudges at 48h and escalates at 96h.
+   */
+  firstContactFollowUps: defineTable({
+    workspaceId: v.id("workspaces"),
+    instructorUserId: v.string(),
+    instructorEmail: v.optional(v.string()),
+    studentUserId: v.string(),
+    instructorName: v.string(),
+    studentName: v.string(),
+    kickoffAt: v.number(),
+    status: v.union(v.literal("open"), v.literal("resolved")),
+    nudgedAt: v.optional(v.number()),
+    escalatedAt: v.optional(v.number()),
+    resolvedAt: v.optional(v.number()),
+    lastCheckedAt: v.optional(v.number()),
+  }).index("by_workspaceId", ["workspaceId"])
+    .index("by_status_kickoffAt", ["status", "kickoffAt"]),
 
   /**
    * In-app lifecycle notifications (PR: notification centre).
