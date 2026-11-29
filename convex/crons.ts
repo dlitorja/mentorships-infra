@@ -90,6 +90,13 @@ import { internal } from "./_generated/api";
 const crons = cronJobs();
 
 crons.interval(
+  "run-first-contact-sla",
+  { hours: 1 },
+  internal.firstContactSla.runFirstContactSla,
+  {}
+);
+
+crons.interval(
   "send-grace-period-final-warning",
   { hours: 1 },
   internal.seatReservations.sendGracePeriodFinalWarning,

@@ -4509,6 +4509,39 @@ export const postOnboardingKickoff = internalMutation({
       posted += 1;
     }
 
+    // Seed the first-contact SLA. Created even when the kickoff message
+    // already existed, so a retry fills a missing row.
+    if (mentorship.instructorId) {
+      const instructor = await ctx.db.get(mentorship.instructorId);
+      const student = await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", mentorship.ownerId))
+        .first();
+
+      const existingFollowUp = await ctx.db
+        .query("firstContactFollowUps")
+        .withIndex("by_workspaceId", (q) => q.eq("workspaceId", mentorship._id))
+        .first();
+
+      if (!existingFollowUp && instructor?.userId) {
+        await ctx.db.insert("firstContactFollowUps", {
+          workspaceId: mentorship._id,
+          instructorUserId: instructor.userId,
+          instructorEmail: instructor.email ?? undefined,
+          studentUserId: mentorship.ownerId,
+          instructorName: args.instructorName,
+          studentName:
+            [student?.firstName, student?.lastName].filter(Boolean).join(" ").trim() ||
+            student?.email ||
+            (mentorship.ownerId.startsWith("email:")
+              ? mentorship.ownerId.slice("email:".length)
+              : "your student"),
+          kickoffAt: now,
+          status: "open",
+        });
+      }
+    }
+
     if (args.adminWorkspaceId) {
       const adminWorkspace = await ctx.db.get(args.adminWorkspaceId);
       if (

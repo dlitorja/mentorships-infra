@@ -694,7 +694,9 @@ export default defineSchema({
         v.literal("left"),
         // Posted once at purchase: the first message in the thread, so the
         // student and instructor have a place to start without a manual intro.
-        v.literal("onboarding_kickoff")
+        v.literal("onboarding_kickoff"),
+        // Posted by the first-contact SLA when an instructor has not replied.
+        v.literal("first_contact_escalation")
       )
     ),
     senderRole: v.optional(v.union(v.literal("instructor"), v.literal("student"), v.literal("admin"))),
@@ -738,6 +740,9 @@ export default defineSchema({
     // PR #convex-egress-1: bounded index for counting file messages by role
     // without scanning the entire chat history.
     .index("by_workspaceId_type_senderRole", ["workspaceId", "type", "senderRole"])
+    // First-contact detection needs instructor messages of ANY type; the
+    // type-scoped index above misses image/file replies.
+    .index("by_workspaceId_senderRole", ["workspaceId", "senderRole"])
     // PR #B: filter out soft-deleted messages directly in the
     // paginated chat-history query so a page of all-deleted rows
     // does not return an empty visible page to the client
@@ -1834,6 +1839,43 @@ export default defineSchema({
     .index("by_onboardingId", ["onboardingId"])
     .index("by_kind_sentAt", ["kind", "sentAt"])
     .index("by_status_createdAt", ["status", "createdAt"]),
+
+  /**
+   * First-contact SLA state (PR: 48h instructor nudge / day-4 escalation).
+   *
+   * One row per mentorship workspace, created when the purchase kickoff is
+   * posted. The hourly job resolves it as soon as an instructor message
+   * appears; otherwise it nudges at 48h and escalates at 96h.
+   */
+  firstContactFollowUps: defineTable({
+    workspaceId: v.id("workspaces"),
+    instructorUserId: v.string(),
+    instructorEmail: v.optional(v.string()),
+    studentUserId: v.string(),
+    instructorName: v.string(),
+    studentName: v.string(),
+    kickoffAt: v.number(),
+    status: v.union(
+      v.literal("open"),
+      // Escalated rows leave the hourly batch so 500 silent instructors cannot
+      // starve later purchases; they stay in the admin queue for a human.
+      v.literal("escalated"),
+      v.literal("resolved")
+    ),
+    nudgedAt: v.optional(v.number()),
+    // Email delivery is tracked separately from the nudge itself: a Resend
+    // failure must not block the day-4 escalation, and a success must not be
+    // re-sent on a retry.
+    nudgedEmailSentAt: v.optional(v.number()),
+    escalatedAt: v.optional(v.number()),
+    escalationEmailSentAt: v.optional(v.number()),
+    resolvedAt: v.optional(v.number()),
+    lastCheckedAt: v.optional(v.number()),
+  }).index("by_workspaceId", ["workspaceId"])
+    .index("by_status_kickoffAt", ["status", "kickoffAt"])
+    // Oldest-checked-first rotation so escalated rows are re-checked for a
+    // reply without a fixed slice starving them.
+    .index("by_status_lastCheckedAt", ["status", "lastCheckedAt"]),
 
   /**
    * In-app lifecycle notifications (PR: notification centre).

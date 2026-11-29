@@ -45,7 +45,7 @@ type Message = {
   // notices) carry a `systemEventKind` discriminator. The admin
   // Messages tab renders these distinctly so they are not mistaken
   // for ordinary chat messages from an "Unknown" author.
-  systemEventKind?: "joined" | "left" | "onboarding_kickoff" | null;
+  systemEventKind?: "joined" | "left" | "onboarding_kickoff" | "first_contact_escalation" | null;
 };
 
 type AuditLog = {
@@ -282,7 +282,9 @@ export default function WorkspaceDetailPage({ params }: { params: Promise<{ id: 
                                     ? "Joined call"
                                     : message.systemEventKind === "onboarding_kickoff"
                                       ? "Mentorship intro"
-                                      : "Left call"}
+                                      : message.systemEventKind === "first_contact_escalation"
+                                        ? "Admin follow-up"
+                                        : "Left call"}
                                 </Badge>
                               ) : null}
                             </>
