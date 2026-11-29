@@ -740,6 +740,9 @@ export default defineSchema({
     // PR #convex-egress-1: bounded index for counting file messages by role
     // without scanning the entire chat history.
     .index("by_workspaceId_type_senderRole", ["workspaceId", "type", "senderRole"])
+    // First-contact detection needs instructor messages of ANY type; the
+    // type-scoped index above misses image/file replies.
+    .index("by_workspaceId_senderRole", ["workspaceId", "senderRole"])
     // PR #B: filter out soft-deleted messages directly in the
     // paginated chat-history query so a page of all-deleted rows
     // does not return an empty visible page to the client
@@ -1852,7 +1855,13 @@ export default defineSchema({
     instructorName: v.string(),
     studentName: v.string(),
     kickoffAt: v.number(),
-    status: v.union(v.literal("open"), v.literal("resolved")),
+    status: v.union(
+      v.literal("open"),
+      // Escalated rows leave the hourly batch so 500 silent instructors cannot
+      // starve later purchases; they stay in the admin queue for a human.
+      v.literal("escalated"),
+      v.literal("resolved")
+    ),
     nudgedAt: v.optional(v.number()),
     escalatedAt: v.optional(v.number()),
     resolvedAt: v.optional(v.number()),

@@ -110,7 +110,7 @@ test("nudge and escalation stamps are recorded", async () => {
   const row = await t.run(async (ctx) => ctx.db.get(s.followUpId));
   expect(row?.nudgedAt).toBeTypeOf("number");
   expect(row?.escalatedAt).toBeTypeOf("number");
-  expect(row?.status).toBe("open");
+  expect(row?.status).toBe("escalated");
 });
 
 test("the escalation message is posted once and names the instructor", async () => {
@@ -171,4 +171,23 @@ test("a nudged open follow-up appears in the queue", async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0]?.studentName).toBe("Sam Student");
   expect(rows[0]?.nudgedAt).toBeTypeOf("number");
+});
+
+test("an escalated follow-up stays in the admin queue", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+
+  await t.mutation(internal.firstContactSla.markNudged, {
+    followUpId: s.followUpId,
+  });
+  await t.mutation(internal.firstContactSla.markEscalated, {
+    followUpId: s.followUpId,
+  });
+
+  const rows = await t
+    .withIdentity({ subject: "user_admin" })
+    .query(api.firstContactSla.listFirstContactQueue, {});
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.escalatedAt).toBeTypeOf("number");
 });
