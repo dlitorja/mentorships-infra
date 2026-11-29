@@ -16,17 +16,22 @@ import { createNotification } from "./notificationsCenter";
  * A purchase posts an introduction into the mentorship workspace. If the
  * instructor has not posted anything 48 hours later, they get a nudge (email +
  * in-app). At 96 hours with still no reply, the student gets an admin-authored
- * message in the thread and admins are notified, so nobody is left waiting on a
- * silent instructor.
+ * message in the thread and admins are notified.
  *
  * The job only measures **in-app** messages. An instructor who emailed the
- * student but never opened the workspace will still be nudged — that is
- * intentional: the workspace is where the relationship and its history live.
+ * student but never opened the workspace will still be nudged — intentional:
+ * the workspace is where the relationship and its history live.
+ *
+ * Email delivery is tracked separately from the nudge/escalation stamps so a
+ * Resend failure cannot block the day-4 escalation, and a retry does not
+ * re-send to recipients that already received the mail (Resend idempotency
+ * key per follow-up + recipient).
  */
 
 const NUDGE_AFTER_MS = 48 * 60 * 60 * 1000;
 const ESCALATE_AFTER_MS = 96 * 60 * 60 * 1000;
-const MAX_ROWS = 500;
+const MAX_OPEN = 400;
+const MAX_RECHECK = 100;
 
 async function requireStaff(ctx: QueryCtx | MutationCtx): Promise<string> {
   const identity = await ctx.auth.getUserIdentity();
@@ -55,11 +60,8 @@ export const listOpenFollowUps = internalQuery({
   args: { now: v.number(), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const cutoff = args.now - NUDGE_AFTER_MS;
-    const limit = Math.min(Math.max(args.limit ?? MAX_ROWS, 1), MAX_ROWS);
+    const limit = Math.min(Math.max(args.limit ?? MAX_OPEN, 1), MAX_OPEN);
 
-    // Only `open` rows. Escalated rows move to the admin queue and stop
-    // consuming the hourly batch, so 500 silent instructors cannot starve
-    // later purchases of their nudge.
     return await ctx.db
       .query("firstContactFollowUps")
       .withIndex("by_status_kickoffAt", (q) =>
@@ -69,14 +71,28 @@ export const listOpenFollowUps = internalQuery({
   },
 });
 
+/** Oldest-checked escalated rows, so resolution is still detected after day 4. */
+export const listEscalatedToRecheck = internalQuery({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.limit ?? MAX_RECHECK, 1), MAX_RECHECK);
+    return await ctx.db
+      .query("firstContactFollowUps")
+      .withIndex("by_status_lastCheckedAt", (q) => q.eq("status", "escalated"))
+      .order("asc")
+      .take(limit);
+  },
+});
+
 /**
  * Thread + relationship state for one follow-up.
  *
- * - Looks for instructor messages of ANY type via the senderRole index, so an
- *   early reply cannot be pushed out of a newest-N window by later chatter.
+ * - Instructor messages of ANY type via the senderRole index, newest first,
+ *   skipping soft-deleted rows so a deleted file cannot hide an earlier live
+ *   reply.
  * - Re-reads the workspace and its current instructor. A deleted/ended
- *   workspace, or a reassigned instructor, closes the follow-up instead of
- *   nudging someone who no longer has access.
+ *   workspace, or a reassigned/removed instructor, closes the follow-up
+ *   instead of nudging someone who no longer has access.
  */
 export const getFollowUpState = internalQuery({
   args: { workspaceId: v.id("workspaces"), kickoffAt: v.number() },
@@ -98,18 +114,19 @@ export const getFollowUpState = internalQuery({
       instructorName = instructor?.name ?? null;
     }
 
-    const latestInstructorMessage = await ctx.db
+    const instructorMessages = await ctx.db
       .query("workspaceMessages")
       .withIndex("by_workspaceId_senderRole", (q) =>
         q.eq("workspaceId", args.workspaceId).eq("senderRole", "instructor")
       )
       .order("desc")
-      .first();
+      .take(100);
 
-    const instructorReplied =
-      latestInstructorMessage !== null &&
-      latestInstructorMessage.deletedAt === undefined &&
-      latestInstructorMessage._creationTime >= args.kickoffAt;
+    const instructorReplied = instructorMessages.some(
+      (message) =>
+        message.deletedAt === undefined &&
+        message._creationTime >= args.kickoffAt
+    );
 
     return {
       workspaceActive,
@@ -143,6 +160,15 @@ export const markNudged = internalMutation({
   },
 });
 
+export const markNudgedEmailSent = internalMutation({
+  args: { followUpId: v.id("firstContactFollowUps") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.followUpId, {
+      nudgedEmailSentAt: Date.now(),
+    });
+  },
+});
+
 export const markEscalated = internalMutation({
   args: { followUpId: v.id("firstContactFollowUps") },
   handler: async (ctx, args) => {
@@ -151,6 +177,22 @@ export const markEscalated = internalMutation({
       escalatedAt: Date.now(),
       lastCheckedAt: Date.now(),
     });
+  },
+});
+
+export const markEscalationEmailSent = internalMutation({
+  args: { followUpId: v.id("firstContactFollowUps") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.followUpId, {
+      escalationEmailSentAt: Date.now(),
+    });
+  },
+});
+
+export const touchFollowUp = internalMutation({
+  args: { followUpId: v.id("firstContactFollowUps") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.followUpId, { lastCheckedAt: Date.now() });
   },
 });
 
@@ -252,8 +294,6 @@ async function sendEmail(args: {
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
-      // Resend dedupes re-deliveries for 24h. Combined with "do not stamp on
-      // failure", a retry after a rate limit cannot double-send.
       "Idempotency-Key": args.idempotencyKey,
     },
     body: JSON.stringify({
@@ -310,28 +350,36 @@ function nudgeEmail(args: {
   return { subject, text, html };
 }
 
-function adminEscalationText(args: {
+function adminEmail(params: {
   studentName: string;
   instructorName: string;
   workspaceId: string;
-}): string {
-  return [
-    `${args.instructorName} has not posted in the mentorship workspace 96 hours after ${args.studentName} purchased.`,
+}) {
+  const text = [
+    `${params.instructorName} has not posted in the mentorship workspace 96 hours after ${params.studentName} purchased.`,
     "",
     "An admin message has been posted in the thread.",
-    `${appBaseUrl()}/admin/workspaces/${args.workspaceId}`,
+    `${appBaseUrl()}/admin/workspaces/${params.workspaceId}`,
   ].join("\n");
+  return {
+    subject: `[Admin] No instructor reply — ${params.studentName} × ${params.instructorName}`,
+    text,
+    html: `<p>${escapeHtml(text).replaceAll("\n", "<br/>")}</p>`,
+  };
 }
 
 /**
- * Hourly job. Resolves, nudges, or escalates each open follow-up.
+ * Hourly job.
  *
- * Idempotency:
- * - `nudgedAt` / `escalatedAt` gate repeat work.
- * - Email sends carry stable Resend idempotency keys, and the row is not
- *   stamped when a send fails (except for "not configured"), so a transient
- *   failure retries without double-sending to recipients that already got it.
- * - Notification rows and the escalation chat message have their own guards.
+ * - Open rows: resolve on reply/relationship change, nudge at 48h, escalate at
+ *   96h.
+ * - Escalated rows: still re-checked (oldest first) for a reply or a closed
+ *   workspace, so they leave the queue; email retries continue if a send
+ *   failed earlier.
+ *
+ * Idempotency: `nudgedAt`/`escalatedAt` gate the work, `*EmailSentAt` gates the
+ * sends, notification rows have dedupe keys, and Resend receives a per-recipient
+ * idempotency key.
  */
 export const runFirstContactSla = internalAction({
   args: {},
@@ -340,20 +388,26 @@ export const runFirstContactSla = internalAction({
     resolved: number;
     nudged: number;
     escalated: number;
-    retriedLater: number;
+    emailRetries: number;
   }> => {
     const now = Date.now();
-    const followUps: Doc<"firstContactFollowUps">[] = await ctx.runQuery(
+    const open: Doc<"firstContactFollowUps">[] = await ctx.runQuery(
       internal.firstContactSla.listOpenFollowUps,
       { now }
+    );
+    const escalatedRows: Doc<"firstContactFollowUps">[] = await ctx.runQuery(
+      internal.firstContactSla.listEscalatedToRecheck,
+      {}
     );
 
     let resolved = 0;
     let nudged = 0;
     let escalated = 0;
-    let retriedLater = 0;
+    let emailRetries = 0;
 
-    for (const followUp of followUps) {
+    async function processFollowUp(
+      followUp: Doc<"firstContactFollowUps">
+    ): Promise<"resolved" | "nudged" | "escalated" | "touched"> {
       const state: {
         workspaceActive: boolean;
         instructorReplied: boolean;
@@ -367,24 +421,21 @@ export const runFirstContactSla = internalAction({
 
       const relationshipChanged =
         !state.workspaceActive ||
-        (state.currentInstructorUserId !== null &&
-          state.currentInstructorUserId !== followUp.instructorUserId);
+        state.currentInstructorUserId !== followUp.instructorUserId;
 
       if (state.instructorReplied || relationshipChanged) {
         await ctx.runMutation(internal.firstContactSla.markResolved, {
           followUpId: followUp._id,
         });
-        resolved += 1;
-        continue;
+        return "resolved";
       }
 
       const instructorEmail = state.instructorEmail ?? followUp.instructorEmail;
       const instructorName = state.instructorName ?? followUp.instructorName;
 
+      // --- Nudge (48h) ---
       if (followUp.nudgedAt === undefined) {
-        let emailFailed = false;
-
-        if (instructorEmail) {
+        if (instructorEmail && followUp.nudgedEmailSentAt === undefined) {
           const email = nudgeEmail({
             instructorName,
             studentName: followUp.studentName,
@@ -397,7 +448,13 @@ export const runFirstContactSla = internalAction({
             text: email.text,
             idempotencyKey: `first-contact-nudge:${followUp._id}`,
           });
-          emailFailed = !result.ok && !result.skipped;
+          if (result.ok || result.skipped) {
+            await ctx.runMutation(internal.firstContactSla.markNudgedEmailSent, {
+              followUpId: followUp._id,
+            });
+          } else {
+            emailRetries += 1;
+          }
         }
 
         await ctx.runMutation(internal.notificationsCenter.create, {
@@ -409,94 +466,133 @@ export const runFirstContactSla = internalAction({
           dedupeKey: `first_contact_nudge:${followUp.workspaceId}`,
         });
 
-        if (emailFailed) {
-          // Leave `nudgedAt` unset so the next run retries the email; the
-          // in-app row is already deduped.
-          retriedLater += 1;
-          continue;
-        }
-
         await ctx.runMutation(internal.firstContactSla.markNudged, {
           followUpId: followUp._id,
         });
-        nudged += 1;
-        continue;
+        return "nudged";
       }
 
-      const overdue =
-        now - followUp.kickoffAt >= ESCALATE_AFTER_MS &&
-        followUp.escalatedAt === undefined;
-
-      if (!overdue) continue;
-
-      const posted = await ctx.runMutation(
-        internal.firstContactSla.postEscalationMessage,
-        {
-          workspaceId: followUp.workspaceId,
+      // Retry a nudge email that failed after the stamp was written.
+      if (followUp.nudgedEmailSentAt === undefined && instructorEmail) {
+        const email = nudgeEmail({
           instructorName,
-        }
-      );
-
-      const staffIds = await ctx.runQuery(
-        internal.firstContactSla.listStaffUserIds,
-        {}
-      );
-      for (const staffId of staffIds) {
-        await ctx.runMutation(internal.notificationsCenter.create, {
-          userId: staffId,
-          kind: "fulfilment_problem",
-          title: `No instructor reply: ${followUp.studentName}`,
-          body: `${instructorName} has not replied after 4 days.${
-            posted.posted ? " An admin message was posted in the thread." : ""
-          }`,
-          href: "/admin/first-contact",
-          // Per-recipient: a shared key would let the first insert suppress
-          // every other admin.
-          dedupeKey: `first_contact_escalation:${followUp.workspaceId}:${staffId}`,
-        });
-      }
-
-      const adminEmails = (process.env.ADMIN_EMAILS ?? "")
-        .split(",")
-        .map((value) => value.trim())
-        .filter(Boolean);
-
-      let adminEmailFailed = false;
-      if (adminEmails.length > 0) {
-        const text = adminEscalationText({
           studentName: followUp.studentName,
-          instructorName,
           workspaceId: followUp.workspaceId,
         });
-        const html = `<p>${escapeHtml(text).replaceAll("\n", "<br/>")}</p>`;
-        const subject = `[Admin] No instructor reply — ${followUp.studentName} × ${instructorName}`;
-
-        for (const email of adminEmails) {
-          const result = await sendEmail({
-            to: email,
-            subject,
-            html,
-            text,
-            idempotencyKey: `first-contact-admin:${followUp._id}:${email}`,
+        const result = await sendEmail({
+          to: instructorEmail,
+          subject: email.subject,
+          html: email.html,
+          text: email.text,
+          idempotencyKey: `first-contact-nudge:${followUp._id}`,
+        });
+        if (result.ok || result.skipped) {
+          await ctx.runMutation(internal.firstContactSla.markNudgedEmailSent, {
+            followUpId: followUp._id,
           });
-          if (!result.ok && !result.skipped) adminEmailFailed = true;
+        } else {
+          emailRetries += 1;
         }
       }
 
-      if (adminEmailFailed) {
-        // The message and staff bell items are already in place and deduped;
-        // retry only moves the row to `escalated` once email delivery works.
-        retriedLater += 1;
-        continue;
+      // --- Escalation (96h) ---
+      let didEscalate = false;
+
+      if (now - followUp.kickoffAt >= ESCALATE_AFTER_MS) {
+        if (followUp.escalatedAt === undefined) {
+          didEscalate = true;
+          const posted = await ctx.runMutation(
+            internal.firstContactSla.postEscalationMessage,
+            { workspaceId: followUp.workspaceId, instructorName }
+          );
+
+          const staffIds = await ctx.runQuery(
+            internal.firstContactSla.listStaffUserIds,
+            {}
+          );
+          for (const staffId of staffIds) {
+            await ctx.runMutation(internal.notificationsCenter.create, {
+              userId: staffId,
+              kind: "fulfilment_problem",
+              title: `No instructor reply: ${followUp.studentName}`,
+              body: `${instructorName} has not replied after 4 days.${
+                posted.posted ? " An admin message was posted in the thread." : ""
+              }`,
+              href: "/admin/first-contact",
+              dedupeKey: `first_contact_escalation:${followUp.workspaceId}:${staffId}`,
+            });
+          }
+
+          await ctx.runMutation(internal.firstContactSla.markEscalated, {
+            followUpId: followUp._id,
+          });
+        }
+
+        if (followUp.escalationEmailSentAt === undefined) {
+          const adminEmails = (process.env.ADMIN_EMAILS ?? "")
+            .split(",")
+            .map((value) => value.trim())
+            .filter(Boolean);
+
+          if (adminEmails.length > 0) {
+            const email = adminEmail({
+              studentName: followUp.studentName,
+              instructorName,
+              workspaceId: followUp.workspaceId,
+            });
+            let failed = false;
+            for (const to of adminEmails) {
+              const result = await sendEmail({
+                to,
+                subject: email.subject,
+                html: email.html,
+                text: email.text,
+                idempotencyKey: `first-contact-admin:${followUp._id}:${to}`,
+              });
+              if (!result.ok && !result.skipped) failed = true;
+            }
+            if (!failed) {
+              await ctx.runMutation(
+                internal.firstContactSla.markEscalationEmailSent,
+                { followUpId: followUp._id }
+              );
+            } else {
+              emailRetries += 1;
+            }
+          } else {
+            await ctx.runMutation(
+              internal.firstContactSla.markEscalationEmailSent,
+              { followUpId: followUp._id }
+            );
+          }
+        }
       }
 
-      await ctx.runMutation(internal.firstContactSla.markEscalated, {
+      await ctx.runMutation(internal.firstContactSla.touchFollowUp, {
         followUpId: followUp._id,
       });
-      escalated += 1;
+      return didEscalate ? "escalated" : "touched";
     }
 
-    return { checked: followUps.length, resolved, nudged, escalated, retriedLater };
+    for (const followUp of open) {
+      const result = await processFollowUp(followUp);
+      if (result === "resolved") resolved += 1;
+      else if (result === "nudged") nudged += 1;
+      else if (result === "escalated") escalated += 1;
+    }
+
+    for (const followUp of escalatedRows) {
+      const result = await processFollowUp(followUp);
+      if (result === "resolved") resolved += 1;
+    }
+
+    return {
+      checked: open.length + escalatedRows.length,
+      resolved,
+      nudged,
+      escalated,
+      emailRetries,
+    };
   },
 });
 

@@ -1863,11 +1863,19 @@ export default defineSchema({
       v.literal("resolved")
     ),
     nudgedAt: v.optional(v.number()),
+    // Email delivery is tracked separately from the nudge itself: a Resend
+    // failure must not block the day-4 escalation, and a success must not be
+    // re-sent on a retry.
+    nudgedEmailSentAt: v.optional(v.number()),
     escalatedAt: v.optional(v.number()),
+    escalationEmailSentAt: v.optional(v.number()),
     resolvedAt: v.optional(v.number()),
     lastCheckedAt: v.optional(v.number()),
   }).index("by_workspaceId", ["workspaceId"])
-    .index("by_status_kickoffAt", ["status", "kickoffAt"]),
+    .index("by_status_kickoffAt", ["status", "kickoffAt"])
+    // Oldest-checked-first rotation so escalated rows are re-checked for a
+    // reply without a fixed slice starving them.
+    .index("by_status_lastCheckedAt", ["status", "lastCheckedAt"]),
 
   /**
    * In-app lifecycle notifications (PR: notification centre).

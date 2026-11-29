@@ -191,3 +191,54 @@ test("an escalated follow-up stays in the admin queue", async () => {
   expect(rows).toHaveLength(1);
   expect(rows[0]?.escalatedAt).toBeTypeOf("number");
 });
+
+test("a deleted newer message does not hide an earlier instructor reply", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("workspaceMessages", {
+      workspaceId: s.workspaceId,
+      userId: "user_instructor",
+      type: "text",
+      senderRole: "instructor",
+      content: "Hello!",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const deleted = await ctx.db.insert("workspaceMessages", {
+      workspaceId: s.workspaceId,
+      userId: "user_instructor",
+      type: "file",
+      senderRole: "instructor",
+      content: "deleted-file",
+      deletedAt: Date.now(),
+    });
+    void deleted;
+  });
+
+  const state = await t.run(async (ctx) => {
+    const row = await ctx.db.get(s.followUpId);
+    return await t.query(internal.firstContactSla.getFollowUpState, {
+      workspaceId: row!.workspaceId,
+      kickoffAt: row!.kickoffAt,
+    });
+  });
+
+  expect(state.instructorReplied).toBe(true);
+});
+
+test("escalated rows are re-checked", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+
+  await t.mutation(internal.firstContactSla.markEscalated, {
+    followUpId: s.followUpId,
+  });
+
+  const rows = await t.query(
+    internal.firstContactSla.listEscalatedToRecheck,
+    {}
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?._id).toBe(s.followUpId);
+});
