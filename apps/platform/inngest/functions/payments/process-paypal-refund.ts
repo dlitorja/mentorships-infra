@@ -105,6 +105,12 @@ export const processPayPalRefund = inngest.createFunction(
             payment,
             sessionPack: sessionPackForReceipt,
             refundAmount: receiptAmount,
+            refundType: "full",
+            originalAmount: payment.amount,
+            refundedTotal: payment.refundedAmount ?? payment.amount,
+            remainingRefundable: "0.00",
+            packClosed: sessionPackForReceipt?.status === "refunded",
+            workspaceEnded: sessionPackForReceipt?.status === "refunded",
             customReason: "Refunded by PayPal",
             providerReference: refundId ?? captureId,
             idempotencyKey: refundId
@@ -205,27 +211,37 @@ export const processPayPalRefund = inngest.createFunction(
       });
     });
 
-    // Send the receipt even when this event was already recorded. PayPal echoes
-    // a refund the admin route created; if the admin route's own send was
-    // skipped (e.g. no Convex `users` row), the echo is the only chance to
-    // email the student. The helper's idempotency key makes a duplicate a
-    // no-op.
-    await step.run("send-refund-email", async () => {
-      return await sendRefundNotification({
-        source: "inngest:process-paypal-refund",
-        provider: "paypal",
-        payment: updatedPayment,
-        sessionPack,
-        refundAmount: delta.toFixed(2),
-        customReason: "Refunded by PayPal",
-        providerReference: refundId ?? captureId,
-        idempotencyKey: refundId
-          ? `refund-email:${payment._id}:${refundId}`
-          : undefined,
-      });
-    });
+    const receiptFields = {
+      originalAmount: payment.amount,
+      refundedTotal: updatedPayment.refundedAmount ?? payment.refundedAmount ?? null,
+      remainingRefundable: (
+        Number(payment.amount) - Number(updatedPayment.refundedAmount ?? 0)
+      ).toFixed(2),
+      providerReference: refundId ?? captureId,
+      idempotencyKey: refundId
+        ? `refund-email:${payment._id}:${refundId}`
+        : undefined,
+    };
 
     if (!Number.isFinite(appliedDelta) || appliedDelta <= 0) {
+      // PayPal echoes a refund the admin route created; if that send was
+      // skipped, the echo is the only chance to email the student. The key
+      // makes a duplicate a no-op.
+      await step.run("send-refund-email", async () => {
+        return await sendRefundNotification({
+          source: "inngest:process-paypal-refund",
+          provider: "paypal",
+          payment: updatedPayment,
+          sessionPack,
+          refundAmount: delta.toFixed(2),
+          refundType: "full",
+          ...receiptFields,
+          packClosed: sessionPack?.status === "refunded",
+          workspaceEnded: sessionPack?.status === "refunded",
+          customReason: "Refunded by PayPal",
+        });
+      });
+
       await reportInfo({
         source: "inngest:process-paypal-refund",
         message: "Refund already recorded; skipping money/close-out steps",
@@ -258,6 +274,7 @@ export const processPayPalRefund = inngest.createFunction(
     });
 
     const fullyRefunded = updatedPayment.status === "refunded";
+    let packClosed: boolean | null = fullyRefunded ? null : false;
 
     if (fullyRefunded && sessionPack) {
       // One shared close-out decides whether the pack closes, keeps carried
@@ -270,6 +287,8 @@ export const processPayPalRefund = inngest.createFunction(
         });
       });
 
+      packClosed = Boolean(closeOut?.closed);
+
       await step.run("sync-session-pack-updated", async () => {
         await inngest.send({
           name: "data.sync/sessionPack.updated",
@@ -281,6 +300,21 @@ export const processPayPalRefund = inngest.createFunction(
         });
       });
     }
+
+    await step.run("send-refund-email", async () => {
+      return await sendRefundNotification({
+        source: "inngest:process-paypal-refund",
+        provider: "paypal",
+        payment: updatedPayment,
+        sessionPack,
+        refundAmount: delta.toFixed(2),
+        refundType: fullyRefunded ? "full" : "partial",
+        ...receiptFields,
+        packClosed,
+        workspaceEnded: packClosed,
+        customReason: "Refunded by PayPal",
+      });
+    });
 
     await step.run("sync-order-updated", async () => {
       await inngest.send({

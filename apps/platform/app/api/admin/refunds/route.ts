@@ -227,6 +227,13 @@ export async function POST(req: NextRequest) {
     // placeholder), not from the Convex `users` row. An order placed before the
     // guest-buyer upsert existed has no row, and the old check silently skipped
     // the receipt — which is what happened to refund 3YC92431KK770832H.
+    const refundedTotal =
+      updatedPayment?.refundedAmount ?? payment.refundedAmount ?? refundAmountStr;
+    const remainingRefundable = Math.max(
+      0,
+      Number(payment.amount) - Number(refundedTotal)
+    ).toFixed(2);
+
     try {
       await sendRefundNotification({
         source: "admin/refunds",
@@ -235,6 +242,15 @@ export async function POST(req: NextRequest) {
         sessionPack,
         // This route refunds `refundAmountStr` for this request.
         refundAmount: refundAmountStr,
+        refundType,
+        originalAmount: payment.amount,
+        refundedTotal,
+        remainingRefundable,
+        // The close-out only runs for a full refund, so this is false for a
+        // partial refund and for a full refund whose pack was kept open for
+        // carried sessions.
+        packClosed: bookingClosedOut,
+        workspaceEnded: bookingClosedOut,
         customReason:
           reason === "Other"
             ? customReason || "Refund requested"

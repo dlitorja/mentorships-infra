@@ -119,26 +119,35 @@ export const processStripeRefund = inngest.createFunction(
       });
     });
 
-    // Provider-initiated refunds used to send no email at all: only the admin
-    // route notified the student, so a refund issued from the Stripe dashboard
-    // felt like money silently disappearing. Shared with the PayPal worker.
-    await step.run("send-refund-email", async () => {
-      return await sendRefundNotification({
-        source: "inngest:process-stripe-refund",
-        provider: "stripe",
-        payment: updatedPayment,
-        sessionPack,
-        // The amount returned by THIS refund, not the running total: a second
-        // $10 refund must not read as "$20 refunded" to the student.
-        refundAmount: appliedDelta.toFixed(2),
-        customReason: "Refunded by Stripe",
-        providerReference: chargeId ?? null,
-      });
-    });
-
     const fullyRefunded = updatedPayment.status === "refunded";
 
+    const receiptFields = {
+      originalAmount: payment.amount,
+      refundedTotal: updatedPayment.refundedAmount ?? payment.refundedAmount ?? null,
+      remainingRefundable: (
+        Number(payment.amount) - Number(updatedPayment.refundedAmount ?? 0)
+      ).toFixed(2),
+      providerReference: chargeId ?? null,
+    };
+
     if (!fullyRefunded) {
+      await step.run("send-refund-email", async () => {
+        return await sendRefundNotification({
+          source: "inngest:process-stripe-refund",
+          provider: "stripe",
+          payment: updatedPayment,
+          sessionPack,
+          // The amount returned by THIS refund, not the running total: a second
+          // $10 refund must not read as "$20 refunded" to the student.
+          refundAmount: appliedDelta.toFixed(2),
+          refundType: "partial",
+          ...receiptFields,
+          packClosed: false,
+          workspaceEnded: false,
+          customReason: "Refunded by Stripe",
+        });
+      });
+
       await step.run("sync-order-updated", async () => {
         await inngest.send({
           name: "data.sync/order.updated",
@@ -175,12 +184,14 @@ export const processStripeRefund = inngest.createFunction(
     // keeps carried credits, or removes rolled-over credits. It also owns the
     // seat release and inventory restore, so the admin and webhook paths
     // cannot each add a seat for the same refund.
+    let packClosed: boolean | null = null;
     if (sessionPack) {
       const closeOut = await step.run("close-out-refund", async () => {
         return await convexServerCall<any>("/session-packs/refund-closeout", {
           sessionPackId: sessionPack._id,
         });
       });
+      packClosed = Boolean(closeOut?.closed);
 
       await step.run("sync-session-pack-updated", async () => {
         await inngest.send({
@@ -193,6 +204,21 @@ export const processStripeRefund = inngest.createFunction(
         });
       });
     }
+
+    await step.run("send-refund-email", async () => {
+      return await sendRefundNotification({
+        source: "inngest:process-stripe-refund",
+        provider: "stripe",
+        payment: updatedPayment,
+        sessionPack,
+        refundAmount: appliedDelta.toFixed(2),
+        refundType: "full",
+        ...receiptFields,
+        packClosed,
+        workspaceEnded: packClosed,
+        customReason: "Refunded by Stripe",
+      });
+    });
 
     await step.run("sync-order-updated", async () => {
       await inngest.send({
