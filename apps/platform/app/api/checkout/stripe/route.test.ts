@@ -182,11 +182,15 @@ describe("POST /api/checkout/stripe", () => {
   it("returns 500 when Stripe session creation fails", async () => {
     mockStripeCheckoutCreate.mockRejectedValueOnce(new Error("Stripe error"));
     const response = await POST(makeCheckoutRequest());
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "Checkout failed" });
     expect(convexClient.mutation).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: "order_1", status: "failed" })
+      expect.objectContaining({
+        id: "order_1",
+        status: "failed",
+        failureMessage: "Stripe error",
+      })
     );
   });
 });
