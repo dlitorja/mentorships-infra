@@ -118,7 +118,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const order = await convexServerCall<{ _id: string }>("/orders/create", {
+    const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
       userId: userIdForOrder!,
       provider: "paypal",
       totalAmount: pack.price,
@@ -151,7 +151,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let paypalOrder;
     try {
       // Build signed cancel URL
-      const ts = Date.now().toString();
+      // Deterministic per order: a retry reuses the same provider session via
+      // idempotency, and Stripe/PayPal reject the reuse when the parameters
+      // (including this cancel URL) changed. Using the order's creation time
+      // keeps the signed URL identical across retries.
+      const ts = String(order._creationTime ?? Date.now());
       const secret = process.env.CANCEL_TOKEN_SECRET;
       const base = `${orderId}:${ts}`;
       const token = secret ? crypto.createHmac("sha256", secret).update(base).digest("hex") : undefined;
