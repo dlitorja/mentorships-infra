@@ -31,6 +31,7 @@ type Order = {
   id: string;
   userId: string;
   userEmail: string | null;
+  userName: string | null;
   status: string;
   provider: string;
   totalAmount: string;
@@ -81,6 +82,20 @@ function formatDate(dateString: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+/**
+ * Buyer label for Admin surfaces. A paid order must never read as "Unknown":
+ * prefer the resolved Clerk name, then the email, and only then a neutral
+ * placeholder. Clerk ids stay out of the headline (see the Clerk ID display
+ * convention in AGENTS.md).
+ */
+function buyerPrimary(order: Pick<Order, "userName" | "userEmail">): string {
+  return order.userName || order.userEmail || "Buyer details pending";
+}
+
+function buyerSecondary(order: Pick<Order, "userName" | "userEmail">): string | null {
+  return order.userName && order.userEmail ? order.userEmail : null;
 }
 
 function getStatusBadgeVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
@@ -149,6 +164,8 @@ function RefundModal({
     amount: string;
     provider: string;
     providerRefundId: string | null;
+    bookingClosedOut: boolean;
+    fullRefund: boolean;
   } | null>(null);
 
   const maxRefund = payment ? refundableAmount(payment) : 0;
@@ -186,6 +203,8 @@ function RefundModal({
         amount: result.refund?.amount ?? (refundType === "full" ? maxRefund.toFixed(2) : amount),
         provider: result.refund?.provider ?? payment.provider,
         providerRefundId: result.refund?.providerRefundId ?? null,
+        bookingClosedOut: Boolean(result.refund?.bookingClosedOut),
+        fullRefund: refundType === "full",
       });
       onRefunded();
     } catch (err) {
@@ -205,7 +224,7 @@ function RefundModal({
         <DialogHeader>
           <DialogTitle>Process refund</DialogTitle>
           <DialogDescription>
-            {order.userEmail ?? "Unknown customer"} · order {order.id.slice(0, 8)}…
+            {buyerPrimary(order)} · order {order.id.slice(0, 8)}…
           </DialogDescription>
         </DialogHeader>
 
@@ -222,8 +241,12 @@ function RefundModal({
               </p>
             </div>
             <p className="text-xs text-muted-foreground">
-              Keep this id for reconciliation with {receipt.provider}. Sessions and workspace access
-              were not changed.
+              Keep this id for reconciliation with {receipt.provider}.{" "}
+              {receipt.bookingClosedOut
+                ? "The pack was closed, one seat was returned to the instructor's inventory, the seat reservation was released, and the workspace was ended."
+                : receipt.fullRefund
+                  ? "The money was refunded. No pack was closed automatically (it may still carry unused sessions, or no pack was linked) — review the student's pack."
+                  : "This was a partial refund: the pack, seat, and workspace stay active."}
             </p>
             <DialogFooter>
               <Button onClick={onClose}>Done</Button>
@@ -267,8 +290,10 @@ function RefundModal({
                   ))}
                 </ul>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  Refunding does not cancel these sessions or revoke workspace access — handle those
-                  from the student and workspace screens.
+                  A full refund closes this pack, returns one seat to the instructor&apos;s
+                  inventory, releases the seat reservation, and ends the workspace. A partial
+                  refund leaves the pack, seat, and workspace active. Already-booked calls are not
+                  cancelled automatically.
                 </p>
               </div>
             )}
@@ -639,7 +664,12 @@ export default function AdminOrdersPage() {
                             </div>
                           </td>
                           <td className="py-3 px-4">
-                            <div>{order.userEmail || "Unknown"}</div>
+                            <div>{buyerPrimary(order)}</div>
+                            {buyerSecondary(order) ? (
+                              <div className="text-xs text-muted-foreground">
+                                {buyerSecondary(order)}
+                              </div>
+                            ) : null}
                             {/* What was bought: instructor and sessions left. A
                                 refund decision needs to know how much was
                                 delivered. */}
@@ -801,7 +831,12 @@ export default function AdminOrdersPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <div className="text-xs text-muted-foreground">Buyer</div>
-                  <div>{detailOrder.userEmail || "Unknown"}</div>
+                  <div>{buyerPrimary(detailOrder)}</div>
+                  {buyerSecondary(detailOrder) ? (
+                    <div className="text-xs text-muted-foreground">
+                      {buyerSecondary(detailOrder)}
+                    </div>
+                  ) : null}
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Amount</div>

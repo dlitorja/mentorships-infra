@@ -1,0 +1,125 @@
+import { resolveClerkClient } from "@/lib/clerk-magic-links";
+import { buildRefundEmail } from "@/lib/emails/refund-email";
+import { sendEmail } from "@/lib/email";
+import { convexServerCall } from "@/lib/convex-server-call";
+import { reportError } from "@/lib/observability";
+
+type RefundNotificationInput = {
+  /** Observability source, e.g. `inngest:process-paypal-refund`. */
+  source: string;
+  provider: "stripe" | "paypal";
+  payment: {
+    _id: string;
+    orderId: string;
+    currency?: string | null;
+    refundedAmount?: string | null;
+  };
+  sessionPack: { instructorId?: string | null } | null;
+  /** The amount returned by THIS refund, not the running total. */
+  refundAmount: string;
+  customReason: string;
+  /** Provider refund / charge id for the student's records. */
+  providerReference: string | null;
+};
+
+/**
+ * Sends the student a refund receipt for a provider-initiated refund.
+ *
+ * Provider webhooks used to send nothing: only the admin route emailed the
+ * student, so a refund issued from the Stripe/PayPal dashboard looked like the
+ * money silently disappeared. Shared by both refund workers so the admin and
+ * webhook paths cannot drift.
+ *
+ * Never throws: the refund is already recorded and must not be reported as
+ * failed because an email failed.
+ */
+export async function sendRefundNotification({
+  source,
+  provider,
+  payment,
+  sessionPack,
+  refundAmount,
+  customReason,
+  providerReference,
+}: RefundNotificationInput): Promise<{ sent: boolean; skipped?: string }> {
+  try {
+    const order = await convexServerCall<{ userId?: string } | null>(
+      "/orders/get-by-id-internal",
+      { id: payment.orderId }
+    );
+    if (!order?.userId) return { sent: false, skipped: "no_order" };
+
+    let email: string | null = null;
+    let studentName: string | null = null;
+
+    if (order.userId.startsWith("email:")) {
+      email = order.userId.slice("email:".length);
+    } else if (order.userId.startsWith("user_")) {
+      const clerk = await resolveClerkClient();
+      const user = await clerk.users.getUser(order.userId);
+      email =
+        (
+          user.emailAddresses.find(
+            (entry) => entry.id === user.primaryEmailAddressId
+          )?.emailAddress ?? user.emailAddresses[0]?.emailAddress
+        ) ?? null;
+      studentName =
+        [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || null;
+    }
+
+    if (!email) return { sent: false, skipped: "no_email" };
+
+    const instructorName = sessionPack?.instructorId
+      ? await convexServerCall<string | null>("/instructors/get-name-by-id", {
+          id: sessionPack.instructorId,
+        }).catch(() => null)
+      : null;
+
+    const baseUrl =
+      process.env.NEXT_PUBLIC_URL ||
+      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+
+    const content = buildRefundEmail({
+      studentName: studentName ?? email,
+      instructorName: instructorName ?? "your instructor",
+      refundAmount,
+      currency: (payment.currency ?? "usd").toString(),
+      reason: "Other",
+      customReason,
+      dashboardUrl: `${baseUrl}/dashboard`,
+      provider,
+      providerReference,
+    });
+
+    const result = await sendEmail({
+      to: email,
+      subject: content.subject,
+      html: content.html,
+      text: content.text,
+      headers: content.headers,
+      kind: "transactional",
+      idempotencyKey: `refund-email:${payment._id}:${payment.refundedAmount}`,
+    });
+
+    if (!result.ok) {
+      await reportError({
+        source,
+        error: result,
+        message: "Refund email failed",
+        level: "warn",
+        context: { paymentId: payment._id, orderId: payment.orderId },
+      });
+    }
+
+    return { sent: result.ok };
+  } catch (error) {
+    await reportError({
+      source,
+      error,
+      message: "Refund email threw; refund itself is recorded",
+      level: "warn",
+      context: { paymentId: payment._id },
+    });
+    return { sent: false };
+  }
+}

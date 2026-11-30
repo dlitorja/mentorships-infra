@@ -342,6 +342,10 @@ export default defineSchema({
     currency: v.string(),
     status: v.union(v.literal("pending"), v.literal("completed"), v.literal("refunded"), v.literal("failed")),
     refundedAmount: v.optional(v.string()),
+    // Provider refund ids already applied to `refundedAmount`. PayPal's
+    // webhook echoes refunds the admin route issued, and the same refund id
+    // must never be counted twice (a $50 partial would read as a full $100).
+    providerRefundIds: v.optional(v.array(v.string())),
     deletedAt: v.optional(v.number()),
     legacyId: v.optional(v.string()),
   }).index("by_orderId", ["orderId"])

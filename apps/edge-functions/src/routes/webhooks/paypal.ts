@@ -146,7 +146,7 @@ export async function handlePayPalWebhook(
           return json({ error: "Invalid event resource" }, 400);
         }
 
-        const { id: refundId, links } = resourceResult.data;
+        const { id: refundId, links, amount } = resourceResult.data;
         const captureLink = links?.find((link) => link.rel === "up");
 
         if (!captureLink?.href) {
@@ -173,6 +173,7 @@ export async function handlePayPalWebhook(
           data: {
             captureId,
             refundId,
+            refundAmount: amount?.value,
           },
         });
 

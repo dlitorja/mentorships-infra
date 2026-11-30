@@ -250,19 +250,65 @@ export const createUser = internalMutation({
     timeZone: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query("users")
-      .withIndex("by_email", (q) => q.eq("email", args.email))
-      .first();
-    
+    // Guest checkout writes the Clerk id as the Convex `userId` but used to
+    // omit `clerkId`, so the row carried a `placeholder_…` link while the
+    // order, pack, and workspace all pointed at the real Clerk subject. Look up
+    // by the canonical identifiers first, repair the link, and only fall back
+    // to email so an existing row is never duplicated.
+    const clerkId =
+      args.clerkId ??
+      (args.userId.startsWith("user_")
+        ? args.userId
+        : `placeholder_${args.userId}`);
+
+    const existing =
+      (await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+        .first()) ??
+      (await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", clerkId))
+        .first()) ??
+      (await ctx.db
+        .query("users")
+        .withIndex("by_email", (q) => q.eq("email", args.email))
+        .first());
+
     if (existing) {
+      const patch: {
+        clerkId?: string;
+        firstName?: string;
+        lastName?: string;
+        role?: "student" | "instructor" | "admin" | "video_editor";
+      } = {};
+
+      // Never overwrite a real Clerk link; only upgrade a placeholder.
+      if (
+        args.clerkId &&
+        existing.clerkId !== args.clerkId &&
+        existing.clerkId.startsWith("placeholder_")
+      ) {
+        patch.clerkId = args.clerkId;
+      }
+      if (!existing.firstName && args.firstName) patch.firstName = args.firstName;
+      if (!existing.lastName && args.lastName) patch.lastName = args.lastName;
+      if (!existing.role && args.role) patch.role = args.role;
+
+      if (Object.keys(patch).length > 0) {
+        await ctx.db.patch(existing._id, patch);
+      }
       return existing._id;
     }
-    
-    const { clerkId, ...rest } = args;
+
     return await ctx.db.insert("users", {
-      ...rest,
-      clerkId: clerkId ?? `placeholder_${args.userId}`,
+      userId: args.userId,
+      email: args.email,
+      clerkId,
+      ...(args.firstName !== undefined ? { firstName: args.firstName } : {}),
+      ...(args.lastName !== undefined ? { lastName: args.lastName } : {}),
+      ...(args.role !== undefined ? { role: args.role } : {}),
+      ...(args.timeZone !== undefined ? { timeZone: args.timeZone } : {}),
     });
   },
 });

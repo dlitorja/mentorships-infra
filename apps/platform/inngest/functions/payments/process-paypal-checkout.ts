@@ -1,18 +1,17 @@
-import { clerkClient } from "@clerk/nextjs/server";
 import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { sendEmail } from "@/lib/email";
 import { reportInfo } from "@/lib/observability";
-import { sendEmailLinkForUser } from "@/lib/clerk-magic-links";
+import { createSignInUrlForUser } from "@/lib/clerk-magic-links";
 import { onboardingFlow } from "../onboarding";
 import {
-  escapeHtml,
+  ensureBuyerRecord,
   findClerkUserIdByEmail,
-  formatPrice,
   getInstructorNameFromClerk,
   parseEmailResult,
 } from "../payments-helpers";
+import { buildPurchaseConfirmationEmail } from "./purchase-confirmation";
 import type { PaypalPaymentCompletedEvent } from "../../types";
 
 /**
@@ -66,8 +65,21 @@ export const processPayPalCheckout = inngest.createFunction(
       return foundOrder;
     });
 
+    // Repair the buyer identity before the idempotent early return: a rerun of
+    // an order that was fulfilled before the guest-buyer upsert existed must
+    // still create the Convex `users` row, otherwise Admin, the workspace
+    // owner, and the members view all render the buyer as "Unknown".
+    const buyer = await step.run("ensure-buyer-record", async () => {
+      return await ensureBuyerRecord(order.userId);
+    });
+
     if (order.status === "paid") {
-      return { message: "Order already processed", orderId, alreadyProcessed: true };
+      return {
+        message: "Order already processed",
+        orderId,
+        alreadyProcessed: true,
+        buyerResolved: Boolean(buyer?.email),
+      };
     }
 
     await step.run("update-order", async () => {
@@ -256,123 +268,64 @@ export const processPayPalCheckout = inngest.createFunction(
     const currency = (order.currency ?? "USD").toUpperCase();
 
     await step.run("send-purchase-confirmation-email", async () => {
-      // The order owner is authoritative. PayPal's payer email can be a
-      // sandbox/business account (retry #3 put huckleberryartinc@gmail.com in
-      // the event for a test-student purchase), so it is only a fallback for
-      // orders whose owner cannot be resolved.
-      const email = await (async () => {
-        const ownerId = typeof order.userId === "string" ? order.userId : "";
-        if (ownerId.startsWith("email:")) return ownerId.slice("email:".length);
-        if (ownerId.startsWith("user_")) {
-          try {
-            const clerk = await clerkClient();
-            const user = await clerk.users.getUser(ownerId);
-            const ownerEmail = (
-              user.emailAddresses.find(
-                (entry) => entry.id === user.primaryEmailAddressId
-              )?.emailAddress ?? user.emailAddresses[0]?.emailAddress
-            )?.toLowerCase();
-            if (ownerEmail) return ownerEmail;
-          } catch {
-            // fall through to the provider payload
-          }
-        }
-
-        return (
-          ((event.data as any)?.studentEmail as string | undefined)
-            ?.trim()
-            .toLowerCase() ?? ""
-        );
-      })();
-
-      if (!email) return { skipped: true } as const;
-
-      const baseUrl = process.env.NEXT_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
-
-      // Check if a Clerk user already exists for this email address
-      const existingClerkUserId = await findClerkUserIdByEmail(email);
-
-      // Determine the userId to use for magic link: prefer order userId, fallback to existing Clerk user
-      const clerkId = order.userId as string;
-      const isGuest = !clerkId || clerkId === "guest" || clerkId.startsWith("email:");
-      const isClerkUser = !isGuest;
-      const clerkUserIdForMagicLink = isClerkUser ? clerkId : existingClerkUserId;
-
-      // Send a Clerk magic link so the user can access their account regardless of whether
-      // they are "new" (created during checkout) or returning. Clerk's prepareVerification
-      // skips sending if the email is already verified, so this is safe to call always.
-      let magicLinkSent = false;
-      if (clerkUserIdForMagicLink) {
-        const magicLinkRedirectUrl = `${baseUrl}/sign-in`;
-        const magicLinkResult = await sendEmailLinkForUser(clerkUserIdForMagicLink, magicLinkRedirectUrl);
-        magicLinkSent = magicLinkResult.ok;
+      // The order owner is authoritative. PayPal's payer address is not used at
+      // all here: for a sandbox purchase it is the business account, and even
+      // in production it can differ from the account the pack belongs to.
+      const email = (buyer?.email ?? "").trim().toLowerCase();
+      if (!email) {
         await reportInfo({
           source: "inngest:process-paypal-checkout",
-          message: magicLinkResult.ok ? "Magic link sent" : `Magic link failed: ${magicLinkResult.error}`,
-          level: magicLinkResult.ok ? "info" : "warn",
-          context: { orderId, ok: magicLinkSent, hasExistingClerkAccount: !!existingClerkUserId },
+          message: "Confirmation skipped: order owner has no resolvable email",
+          level: "warn",
+          context: { orderId, ownerId: order.userId },
         });
-      } else {
+        return { skipped: true, reason: "no_owner_email" } as const;
+      }
+
+      const baseUrl =
+        process.env.NEXT_PUBLIC_URL ||
+        (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+
+      // A Clerk sign-in ticket is embedded in the email so a guest-checkout
+      // buyer (created without a password) can actually open the pack. Orders
+      // whose owner is an `email:` placeholder are resolved through Clerk.
+      // Only issue a ticket when the recipient and the ticket target are the
+      // same resolved owner.
+      const signInUserId = buyer?.email
+        ? buyer.userId.startsWith("user_")
+          ? buyer.userId
+          : await findClerkUserIdByEmail(buyer.email)
+        : null;
+      const signIn = signInUserId
+        ? await createSignInUrlForUser(signInUserId, `${baseUrl}/dashboard`)
+        : { ok: false as const, error: "no_resolved_owner" };
+      if (!signIn.ok) {
         await reportInfo({
           source: "inngest:process-paypal-checkout",
-          message: "No Clerk account found, sending create account email",
-          level: "info",
-          context: { orderId },
+          message: `Sign-in link failed: ${signIn.error}`,
+          level: "warn",
+          context: { orderId, ownerId: order.userId },
         });
       }
 
-      // Branch on whether the magic link was actually sent:
-      // - magicLinkSent: Clerk account exists, magic link was delivered → guide to check inbox
-      // - !magicLinkSent: No Clerk account or link failed → guide to create account
-      const html = magicLinkSent
-        ? `<div style="font-family:Arial,sans-serif;color:#111">
-            <h2 style="margin:0 0 12px">Your mentorship purchase is confirmed</h2>
-            <p style="margin:0 0 16px">Thank you for your purchase! We've sent a login link to your email — click it to access your dashboard and start booking sessions.</p>
-            <table style="border-collapse:collapse;margin:0 0 16px">
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;width:120px">Instructor</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${escapeHtml(instructorName)}</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Sessions</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${sessionsCount} sessions</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;color:#6b7280">Total paid</td>
-                <td style="padding:8px 0;font-weight:500">${formatPrice(pricePaid, currency)}</td>
-              </tr>
-            </table>
-            <p style="margin:0 0 16px"><a href="${baseUrl}/sign-in" style="background:#111;color:#fff;padding:10px 14px;border-radius:6px;text-decoration:none">Sign in to your account</a></p>
-            <p style="margin:8px 0 0;font-size:14px">Didn't receive the email? Check your spam folder or <a href="${baseUrl}/sign-in">sign in</a> to resend it.</p>
-          </div>`
-        : `<div style="font-family:Arial,sans-serif;color:#111">
-            <h2 style="margin:0 0 12px">Your mentorship purchase is confirmed</h2>
-            <p style="margin:0 0 16px">Thank you for your purchase! Complete your account setup to access your session pack. This will also verify your email address.</p>
-            <table style="border-collapse:collapse;margin:0 0 16px">
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;width:120px">Instructor</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${escapeHtml(instructorName)}</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Sessions</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${sessionsCount} sessions</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;color:#6b7280">Total paid</td>
-                <td style="padding:8px 0;font-weight:500">${formatPrice(pricePaid, currency)}</td>
-              </tr>
-            </table>
-            <p style="margin:0 0 16px"><a href="${baseUrl}/sign-up" style="background:#111;color:#fff;padding:10px 14px;border-radius:6px;text-decoration:none">Create your account</a></p>
-            <p style="margin:8px 0 0;font-size:14px">Already have an account? <a href="${baseUrl}/sign-in">Sign in</a></p>
-          </div>`;
+      const content = buildPurchaseConfirmationEmail({
+        instructorName,
+        sessionsCount,
+        pricePaid,
+        currency,
+        baseUrl,
+        signInUrl: signIn.ok ? signIn.url : null,
+      });
 
       const res = await sendEmail({
         to: email,
-        subject: magicLinkSent
-          ? "Your mentorship purchase is confirmed — Check your email for your login link"
-          : "Your mentorship purchase is confirmed — Create your account",
-        html,
-        headers: { "X-Email-Type": magicLinkSent ? "purchase_confirmation" : "guest_onboarding", "X-Order-Id": orderId, "X-Provider": "paypal" },
+        subject: content.subject,
+        html: content.html,
+        headers: {
+          "X-Email-Type": content.hasSignInLink ? "purchase_confirmation" : "guest_onboarding",
+          "X-Order-Id": orderId,
+          "X-Provider": "paypal",
+        },
         kind: "transactional",
         idempotencyKey: `checkout-confirmation:${orderId}`,
       });
@@ -380,9 +333,16 @@ export const processPayPalCheckout = inngest.createFunction(
       const parsedResult = parseEmailResult(res);
       await reportInfo({
         source: "inngest:process-paypal-checkout",
-        message: res.ok ? "Purchase confirmation email sent" : "Purchase confirmation email skipped/failed",
+        message: res.ok
+          ? "Purchase confirmation email sent"
+          : "Purchase confirmation email skipped/failed",
         level: res.ok ? "info" : "warn",
-        context: { orderId, ok: parsedResult.ok },
+        context: {
+          orderId,
+          ok: parsedResult.ok,
+          hasSignInLink: content.hasSignInLink,
+          recipientIsOrderOwner: true,
+        },
       });
     });
 

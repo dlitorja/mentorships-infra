@@ -40,7 +40,12 @@ type WorkspaceMember = {
   description: string | null;
   type: "mentorship" | "admin_student" | "admin_instructor";
   ownerId: string;
-  owner: { userId: string; email: string; firstName: string | null } | null;
+  owner: {
+    userId: string;
+    email: string;
+    firstName: string | null;
+    lastName?: string | null;
+  } | null;
   instructorId: string | null;
   instructor: { id: string; userId: string; bio: string | null } | null;
 };
@@ -198,7 +203,11 @@ export default function WorkspaceMembersPage({ params }: { params: Promise<{ id:
             <div className="p-4 bg-muted rounded-lg">
               <div className="text-sm text-muted-foreground">Current Owner</div>
               <div className="font-medium">
-                {workspace.owner?.firstName || "Unknown"}
+                {workspace.owner
+                  ? [workspace.owner.firstName, workspace.owner.lastName]
+                      .filter(Boolean)
+                      .join(" ") || workspace.owner.email
+                  : "No owner"}
               </div>
               <div className="text-sm text-muted-foreground">
                 {workspace.owner?.email || workspace.ownerId}

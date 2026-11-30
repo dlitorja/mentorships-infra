@@ -59,6 +59,7 @@ export async function GET(req: NextRequest) {
         id: order.id,
         userId: order.userId,
         userEmail: order.userEmail,
+        userName: order.userName ?? null,
         status: order.status,
         provider: order.provider,
         totalAmount: order.totalAmount,

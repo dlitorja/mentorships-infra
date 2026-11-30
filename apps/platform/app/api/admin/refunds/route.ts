@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { pickInstructorName } from "@/lib/admin/refund-instructor-name";
 import { z } from "zod";
 import { api } from "@/convex/_generated/api";
-import { getConvexClient } from "@/lib/convex";
+import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { Id } from "@/convex/_generated/dataModel";
 import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { requireRoleForApi } from "@/lib/auth-helpers";
@@ -58,7 +58,11 @@ export async function POST(req: NextRequest) {
       customReason,
     } = validationResult.data as RefundInput;
 
-    const convex = getConvexClient();
+    // The refund route is already admin-gated above, but Convex also needs the
+    // caller's Clerk identity: `getPaymentById` returns null without one (which
+    // surfaced as "Payment not found" for payments the Admin Details view could
+    // see), and `adminProcessRefund` independently requires an admin identity.
+    const convex = await getAuthenticatedConvexClient();
 
     const payment = await convex.query(api.payments.getPaymentById, {
       id: paymentId as Id<"payments">,
@@ -180,6 +184,9 @@ export async function POST(req: NextRequest) {
     const updatedPayment = await convex.mutation(api.payments.adminProcessRefund, {
       paymentId: paymentId as Id<"payments">,
       refundAmount: refundAmountStr,
+      // The provider will echo this refund on its webhook; recording the id
+      // here makes that echo a no-op instead of a second refund.
+      providerRefundId: providerRefundId ?? undefined,
     });
 
     // Close out the booking when the refund is complete. Previously the admin

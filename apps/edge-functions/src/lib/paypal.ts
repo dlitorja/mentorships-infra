@@ -10,6 +10,13 @@ const paypalLinkSchema = z.object({
 const paymentResourceSchema = z.object({
   id: z.string(),
   links: z.array(paypalLinkSchema).optional(),
+  // Refund resources carry the amount that was refunded.
+  amount: z
+    .object({
+      value: z.string().optional(),
+      currency_code: z.string().optional(),
+    })
+    .optional(),
 });
 
 const paypalWebhookEnvelopeSchema = z.object({

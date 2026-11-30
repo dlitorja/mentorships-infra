@@ -134,8 +134,11 @@ export default function AdminOnboardingsPage(): React.JSX.Element {
   // filters (email OR any per-instructor name contains the substring).
   const trimmedSearch = debouncedSearch.trim();
 
+  // A search spans every tab. A completed checkout onboarding lands in
+  // "Completed", so filtering by the active tab first (the old behaviour) hid
+  // the very student an admin was looking for.
   const { data, isLoading, isFetching, error, refetch } = useListAdminOnboardings({
-    status: tab.status ?? undefined,
+    status: trimmedSearch ? undefined : tab.status ?? undefined,
     emailSearch: trimmedSearch || undefined,
     instructorSearch: trimmedSearch || undefined,
     limit: 50,
@@ -211,7 +214,7 @@ export default function AdminOnboardingsPage(): React.JSX.Element {
         </div>
         <div className="w-72">
           <Input
-            placeholder="Search email or instructor name"
+            placeholder="Search all tabs by email, student, or instructor"
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             aria-label="Search by email or instructor name"
@@ -235,7 +238,9 @@ export default function AdminOnboardingsPage(): React.JSX.Element {
                 <CardDescription>
                   {isLoading
                     ? "Loading…"
-                    : `${items.length} submission${items.length === 1 ? "" : "s"}${bulkFilter === "all" ? "" : ` (filtered: ${BULK_FILTERS.find((f) => f.value === bulkFilter)?.label ?? bulkFilter})`}`}
+                    : trimmedSearch
+                      ? `Searching all tabs for “${trimmedSearch}” — ${items.length} match${items.length === 1 ? "" : "es"}`
+                      : `${items.length} submission${items.length === 1 ? "" : "s"}${bulkFilter === "all" ? "" : ` (filtered: ${BULK_FILTERS.find((f) => f.value === bulkFilter)?.label ?? bulkFilter})`}`}
                 </CardDescription>
               </CardHeader>
               <div className="px-6 pb-3 flex flex-wrap items-center gap-2">
@@ -324,7 +329,14 @@ export default function AdminOnboardingsPage(): React.JSX.Element {
                             <td className="py-3 px-4 text-sm">
                               {formatRelative(item.createdAt)}
                             </td>
-                            <td className="py-3 px-4 font-mono text-sm">{item.email}</td>
+                            <td className="py-3 px-4">
+                              {item.studentName ? (
+                                <div className="text-sm">{item.studentName}</div>
+                              ) : null}
+                              <div className="font-mono text-xs text-muted-foreground">
+                                {item.email}
+                              </div>
+                            </td>
                             <td className="py-3 px-4">
                               <Badge variant="outline">{item.source}</Badge>
                             </td>

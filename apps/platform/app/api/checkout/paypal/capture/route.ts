@@ -10,7 +10,7 @@ const captureSchema = z.object({
 });
 
 type CaptureResult =
-  | { ok: true; dbOrderId: string; packId: string; captureId: string; studentEmail?: string }
+  | { ok: true; dbOrderId: string; packId: string; captureId: string }
   | { ok: false; status: number; error: string };
 
 function toCents(value: string | undefined): number | null {
@@ -146,12 +146,7 @@ async function verifyCapture(
     return { ok: false, status: 409, error: "Payment does not match this order" };
   }
 
-  const payerEmail: string | undefined =
-    (capturedOrder as any)?.payer?.emailAddress ||
-    (capturedOrder as any)?.payer?.email_address ||
-    undefined;
-
-  return { ok: true, dbOrderId, packId, captureId, studentEmail: payerEmail };
+  return { ok: true, dbOrderId, packId, captureId };
 }
 
 /**
@@ -191,7 +186,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         captureId: result.captureId,
         orderId: result.dbOrderId,
         packId: result.packId,
-        studentEmail: result.studentEmail,
       },
     });
 

@@ -1187,7 +1187,27 @@ export const getAdminOnboarding = query({
     if (!identity) return null;
     const gate = await isAdminOrSupport(ctx, identity.subject);
     if (!gate.ok) return null;
-    return await ctx.db.get(args.id);
+    const row = await ctx.db.get(args.id);
+    if (!row) return null;
+
+    // Admins debug by person, not by Clerk id: resolve the student and the
+    // assigned instructors to names, keeping the ids as secondary metadata.
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", row.email.toLowerCase()))
+      .first();
+    const fromUsers =
+      [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || null;
+    const studentName = row.studentName?.trim() || fromUsers;
+
+    const perInstructor = await Promise.all(
+      row.perInstructor.map(async (entry) => {
+        const instructor = await ctx.db.get(entry.instructorId);
+        return { ...entry, instructorName: instructor?.name ?? null };
+      })
+    );
+
+    return { ...row, studentName, perInstructor };
   },
 });
 
@@ -1278,6 +1298,11 @@ export const listAdminOnboardingsInternal = internalQuery({
 
     const emailQ = args.emailSearch?.toLowerCase();
     const instructorQ = args.instructorSearch?.toLowerCase();
+    // A search must see a full window per status before the result limit is
+    // applied. Splitting `limit` across five statuses left only `limit / 5`
+    // rows per status, so a completed submission ranked 11th–50th was no
+    // longer findable from any tab.
+    const isSearching = Boolean(emailQ || instructorQ);
 
     const fetchRows = async () => {
       if (args.status) {
@@ -1290,7 +1315,9 @@ export const listAdminOnboardingsInternal = internalQuery({
       // No status filter: take latest across all statuses via the same index.
       // Use the by_status_createdAt index by iterating known statuses.
       const allStatuses = ["queued", "processing", "completed", "failed", "cancelled"] as const;
-      const perStatus = Math.max(1, Math.ceil(limit / allStatuses.length));
+      const perStatus = isSearching
+        ? limit
+        : Math.max(1, Math.ceil(limit / allStatuses.length));
       const buckets = await Promise.all(
         allStatuses.map(async (status) =>
           ctx.db
@@ -1300,10 +1327,13 @@ export const listAdminOnboardingsInternal = internalQuery({
             .take(perStatus)
         )
       );
-      return buckets
-        .flat()
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, limit);
+      const merged = buckets.flat().sort((a, b) => b.createdAt - a.createdAt);
+      // A search must see the whole fetched window: slicing to `limit` here
+      // drops older rows before the filter runs, which is how a submission
+      // outside the newest 50 (across all statuses) became unfindable.
+      return isSearching
+        ? merged
+        : merged.slice(0, limit);
     };
 
     const rows = await fetchRows();
@@ -1321,7 +1351,21 @@ export const listAdminOnboardingsInternal = internalQuery({
             return inst?.name ?? "";
           })
         );
-        return { ...row, instructorNames: names.filter((n) => n.length > 0) };
+        // Resolve the student's display name from the `users` row so the list
+        // does not show an inbox where a person is expected.
+        const user = await ctx.db
+          .query("users")
+          .withIndex("by_email", (q) => q.eq("email", row.email.toLowerCase()))
+          .first();
+        const fromUsers =
+          [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || null;
+        // A Kajabi row carries the member name it imported; never replace it
+        // with a null from a missing `users` row.
+        return {
+          ...row,
+          instructorNames: names.filter((n) => n.length > 0),
+          studentName: row.studentName?.trim() || fromUsers,
+        };
       })
     );
 
@@ -1333,13 +1377,16 @@ export const listAdminOnboardingsInternal = internalQuery({
     // the query. The missing-side default of `true` is what makes this
     // work — when only one filter is provided, the other side is a
     // no-op so the OR reduces to the single check.
-    return enriched.filter((r) => {
-      const emailHit = emailQ ? r.email.toLowerCase().includes(emailQ) : true;
+    const filtered = enriched.filter((r) => {
+      const haystack = [r.email, r.studentName ?? ""].join(" ").toLowerCase();
+      const emailHit = emailQ ? haystack.includes(emailQ) : true;
       const instructorHit = instructorQ
         ? r.instructorNames.some((n) => n.toLowerCase().includes(instructorQ))
         : true;
       return emailHit || instructorHit;
     });
+
+    return filtered.slice(0, limit);
   },
 });
 

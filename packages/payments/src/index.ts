@@ -29,6 +29,7 @@ export {
 } from "./paypal/webhooks";
 export {
   createRefund as createPayPalRefund,
+  getRefund as getPayPalRefund,
   calculateRefundAmount as calculatePayPalRefundAmount,
 } from "./paypal/refunds";
 export {

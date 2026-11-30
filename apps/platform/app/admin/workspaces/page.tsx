@@ -25,7 +25,12 @@ type Workspace = {
   description: string | null;
   type: "mentorship" | "admin_student" | "admin_instructor";
   ownerId: string;
-  owner: { id: string; email: string; firstName: string | null } | null;
+  owner: {
+    id: string;
+    email: string;
+    firstName: string | null;
+    lastName?: string | null;
+  } | null;
   instructorId: string | null;
   instructor: { id: string; userId: string } | null;
   isPublic: boolean;
@@ -214,7 +219,9 @@ export default function WorkspacesPage() {
                         {workspace.owner ? (
                           <div>
                             <div className="text-sm">
-                              {workspace.owner.firstName || "Unknown"}
+                              {[workspace.owner.firstName, workspace.owner.lastName]
+                                .filter(Boolean)
+                                .join(" ") || workspace.owner.email}
                             </div>
                             <div className="text-xs text-muted-foreground">
                               {workspace.owner.email}
