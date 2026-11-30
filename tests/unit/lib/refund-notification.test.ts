@@ -57,6 +57,7 @@ describe("sendRefundNotification", () => {
       refundAmount: "5.00",
       customReason: "Requested by customer",
       providerReference: "refund_123",
+      idempotencyKey: "refund-email:payment_1:refund_123",
     });
 
     expect(result.sent).toBe(true);
@@ -70,7 +71,7 @@ describe("sendRefundNotification", () => {
     expect(sendEmail).toHaveBeenCalledWith(
       expect.objectContaining({
         to: "buyer@example.com",
-        idempotencyKey: "refund-email:payment_1:5.00",
+        idempotencyKey: "refund-email:payment_1:refund_123",
         headers: expect.objectContaining({ "X-Email-Type": "refund" }),
       })
     );

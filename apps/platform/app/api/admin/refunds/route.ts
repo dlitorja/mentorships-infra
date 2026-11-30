@@ -240,6 +240,11 @@ export async function POST(req: NextRequest) {
             ? customReason || "Refund requested"
             : reason,
         providerReference: providerRefundId,
+        // Same key the PayPal webhook echo uses, scoped to this provider
+        // refund id — never to the payment's cumulative refunded amount.
+        idempotencyKey: providerRefundId
+          ? `refund-email:${paymentId}:${providerRefundId}`
+          : `refund-email:${paymentId}:${refundAmountStr}`,
       });
     } catch (emailError) {
       console.error("Failed to send refund email:", emailError);

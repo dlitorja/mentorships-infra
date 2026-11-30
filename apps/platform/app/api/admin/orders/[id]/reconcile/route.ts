@@ -89,10 +89,19 @@ export async function POST(
       const status = await convexServerCall<any>("/orders/checkout-status", {
         id,
       }).catch(() => null);
+      // A depleted or expired pack is a finished purchase, not a failed
+      // fulfilment: `useSession` marks a pack depleted on its last session and
+      // the expiry job marks it expired while the order stays paid.
+      const packStatus = status?.packStatus;
+      const packIsFinished =
+        packStatus === "active" ||
+        packStatus === "depleted" ||
+        packStatus === "expired";
+
       const ready =
         status?.orderStatus === "paid" &&
         status?.paymentStatus === "completed" &&
-        status?.packStatus === "active" &&
+        packIsFinished &&
         status?.hasWorkspace &&
         (status?.seatStatus === "active" || status?.seatStatus === "grace");
 
@@ -104,7 +113,7 @@ export async function POST(
           ? {}
           : {
               warning:
-                "Order is paid but its entitlement is incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
+                "Order is paid but its core records are incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
             }),
       });
     }

@@ -23,6 +23,12 @@ function timeoutSignal(ms: number): AbortSignal {
 }
 
 /**
+ * Properties that must never be forwarded to Axiom, at any nesting depth.
+ */
+const SENSITIVE_ERROR_KEY =
+  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
+
+/**
  * Recursively serializes an unknown value into a JSON-safe value.
  *
  * Depth-limited so an error that carries a cyclic or pathologically deep
@@ -38,19 +44,16 @@ function toJsonValue(value: unknown, depth = 0): JsonValue {
   if (typeof value === "object") {
     const out: Record<string, JsonValue> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      // Redact at every depth, not just the error's own properties: provider
+      // SDKs bury credentials in `config.headers.Authorization` or
+      // `cause.request`.
+      if (SENSITIVE_ERROR_KEY.test(k)) continue;
       out[k] = toJsonValue(v, depth + 1);
     }
     return out;
   }
   return String(value);
 }
-
-/**
- * Properties that must never be forwarded to Axiom even if an error object
- * happens to carry them.
- */
-const SENSITIVE_ERROR_KEY =
-  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
 
 const MAX_ERROR_PROPERTY_CHARS = 4000;
 

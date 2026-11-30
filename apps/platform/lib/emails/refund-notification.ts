@@ -20,6 +20,13 @@ type RefundNotificationInput = {
   customReason: string;
   /** Provider refund / charge id for the student's records. */
   providerReference: string | null;
+  /**
+   * Stable key for this specific provider refund. The admin route and the
+   * webhook echo must share it, and it must not depend on the payment's
+   * current cumulative `refundedAmount` (a delayed echo of an older refund
+   * would otherwise take a newer refund's key).
+   */
+  idempotencyKey?: string;
 };
 
 /**
@@ -41,6 +48,7 @@ export async function sendRefundNotification({
   refundAmount,
   customReason,
   providerReference,
+  idempotencyKey,
 }: RefundNotificationInput): Promise<{ sent: boolean; skipped?: string }> {
   try {
     const order = await convexServerCall<{ userId?: string } | null>(
@@ -100,7 +108,9 @@ export async function sendRefundNotification({
       text: content.text,
       headers: content.headers,
       kind: "transactional",
-      idempotencyKey: `refund-email:${payment._id}:${payment.refundedAmount}`,
+      idempotencyKey:
+        idempotencyKey ??
+        `refund-email:${payment._id}:${payment.refundedAmount}`,
     });
 
     if (!result.ok) {

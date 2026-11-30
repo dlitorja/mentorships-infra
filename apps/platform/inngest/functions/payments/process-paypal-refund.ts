@@ -52,6 +52,40 @@ export const processPayPalRefund = inngest.createFunction(
     }
 
     if (payment.status === "refunded") {
+      // A full refund was already recorded (admin route, or an earlier
+      // delivery). Money/close-out work is done, but the receipt may have
+      // failed — the admin route only sends after the provider refund commits.
+      // Reuse the same refundId-keyed idempotency key so a successful earlier
+      // send makes this a no-op, while a failed one is retried here.
+      const sessionPackForReceipt = await step.run(
+        "get-session-pack",
+        async () => {
+          return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+            paymentId: payment._id,
+          });
+        }
+      );
+
+      await step.run("send-refund-email", async () => {
+        return await sendRefundNotification({
+          source: "inngest:process-paypal-refund",
+          provider: "paypal",
+          payment,
+          sessionPack: sessionPackForReceipt,
+          // For a full refund the event's amount is authoritative; fall back
+          // to what was recorded.
+          refundAmount:
+            (typeof refundAmount === "string" && refundAmount.length > 0
+              ? refundAmount
+              : payment.refundedAmount) ?? payment.amount,
+          customReason: "Refunded by PayPal",
+          providerReference: refundId ?? captureId,
+          idempotencyKey: refundId
+            ? `refund-email:${payment._id}:${refundId}`
+            : undefined,
+        });
+      });
+
       return {
         message: "Payment already refunded",
         paymentId: payment._id,
@@ -157,6 +191,9 @@ export const processPayPalRefund = inngest.createFunction(
         refundAmount: delta.toFixed(2),
         customReason: "Refunded by PayPal",
         providerReference: refundId ?? captureId,
+        idempotencyKey: refundId
+          ? `refund-email:${payment._id}:${refundId}`
+          : undefined,
       });
     });
 

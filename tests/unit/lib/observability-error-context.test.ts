@@ -46,6 +46,26 @@ describe("errorToContext", () => {
     expect(JSON.stringify(context)).not.toContain("sk_live_should_not_appear");
   });
 
+  it("drops secrets nested inside a provider payload", () => {
+    const wrapped = Object.assign(new Error("boom"), {
+      result: {
+        debug_id: "debug-1",
+        config: { headers: { Authorization: "Bearer secret", Accept: "json" } },
+        request: { accessToken: "abc", url: "/v2/checkout/orders" },
+      },
+    });
+
+    const context = errorToContext(wrapped);
+    const serialized = JSON.stringify(context);
+
+    expect(serialized).not.toContain("Bearer secret");
+    expect(serialized).not.toContain("abc");
+    expect(context.result).toMatchObject({
+      debug_id: "debug-1",
+      config: { headers: { Accept: "json" } },
+    });
+  });
+
   it("caps a very large provider body", () => {
     const wrapped = Object.assign(new Error("boom"), {
       result: { blob: "x".repeat(20_000) },
