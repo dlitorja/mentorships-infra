@@ -256,27 +256,29 @@ export const processPayPalCheckout = inngest.createFunction(
     const currency = (order.currency ?? "USD").toUpperCase();
 
     await step.run("send-purchase-confirmation-email", async () => {
-      // The capture route forwards the payer email, but the webhook path does
-      // not carry one. Whichever delivery wins the Inngest dedupe race, the
-      // buyer must still get a confirmation, so fall back to the order owner.
+      // The order owner is authoritative. PayPal's payer email can be a
+      // sandbox/business account (retry #3 put huckleberryartinc@gmail.com in
+      // the event for a test-student purchase), so it is only a fallback for
+      // orders whose owner cannot be resolved.
       const email = await (async () => {
-        const fromEvent = ((event.data as any)?.studentEmail as string | undefined)
-          ?.trim()
-          .toLowerCase();
-        if (fromEvent) return fromEvent;
-
         const ownerId = typeof order.userId === "string" ? order.userId : "";
         if (ownerId.startsWith("email:")) return ownerId.slice("email:".length);
         if (ownerId.startsWith("user_")) {
           try {
             const clerk = await clerkClient();
             const user = await clerk.users.getUser(ownerId);
-            return user.emailAddresses[0]?.emailAddress?.toLowerCase() ?? "";
+            const ownerEmail = user.emailAddresses[0]?.emailAddress?.toLowerCase();
+            if (ownerEmail) return ownerEmail;
           } catch {
-            return "";
+            // fall through to the provider payload
           }
         }
-        return "";
+
+        return (
+          ((event.data as any)?.studentEmail as string | undefined)
+            ?.trim()
+            .toLowerCase() ?? ""
+        );
       })();
 
       if (!email) return { skipped: true } as const;

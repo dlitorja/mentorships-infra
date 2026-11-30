@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
+import { clerkClient } from "@clerk/nextjs/server";
 import { getPayPalOrder } from "@mentorships/payments";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { requireRoleForApi } from "@/lib/auth-helpers";
@@ -63,6 +64,27 @@ export async function POST(
       }
       return NextResponse.json({ error }, { status });
     }
+    // Older orders can predate the checkout-time buyer upsert; resolve the
+    // Clerk user now so Admin stops showing "Unknown" after a recovery.
+    if (typeof order.userId === "string" && order.userId.startsWith("user_")) {
+      try {
+        const clerk = await clerkClient();
+        const user = await clerk.users.getUser(order.userId);
+        const email = user.emailAddresses[0]?.emailAddress;
+        if (email) {
+          await convexServerCall("/users/create", {
+            userId: order.userId,
+            email,
+            firstName: user.firstName ?? undefined,
+            lastName: user.lastName ?? undefined,
+            role: "student",
+          });
+        }
+      } catch (error) {
+        console.error("Recovery could not upsert the buyer:", error);
+      }
+    }
+
     // A pasted reference is only a candidate until the provider payload proves
     // it belongs to THIS order; persisting first could attach another buyer's
     // transaction to this row.
@@ -85,6 +107,43 @@ export async function POST(
           providerOrderId: suppliedProviderOrderId,
         });
       }
+    }
+
+    // Give the worker a few seconds to flip the order before reporting. A slow
+    // success clears the note via `completeOrder`; a 404'd Inngest invocation
+    // (dead deployment URL) leaves the order pending and surfaces the reason.
+    async function finish(providerStatus: string) {
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const fresh = await convexServerCall<any>("/orders/get-by-id-internal", {
+          id,
+        });
+        if (fresh?.status === "paid") {
+          claimHeld = false;
+          return NextResponse.json({
+            sent: true,
+            fulfilled: true,
+            providerStatus,
+          });
+        }
+      }
+
+      const message =
+        `Provider reported ${providerStatus}, but the order is still pending after re-send. ` +
+        "Check the Inngest app URL and run logs (a stale deployment URL returns 404).";
+      await convexServerCall("/orders/record-fulfilment-error", {
+        id,
+        code: "fulfilment_not_started",
+        message,
+      }).catch(() => undefined);
+      claimHeld = false;
+
+      return NextResponse.json({
+        sent: true,
+        fulfilled: false,
+        providerStatus,
+        warning: message,
+      });
     }
 
     if (order.provider === "paypal") {
@@ -156,8 +215,7 @@ export async function POST(
         },
       });
 
-      claimHeld = false;
-      return NextResponse.json({ sent: true, providerStatus: "COMPLETED" });
+      return await finish("COMPLETED");
     }
 
     if (order.provider === "stripe") {
@@ -209,8 +267,7 @@ export async function POST(
         },
       });
 
-      claimHeld = false;
-      return NextResponse.json({ sent: true, providerStatus: "paid" });
+      return await finish("paid");
     }
 
     return reject("Unsupported provider", 400);

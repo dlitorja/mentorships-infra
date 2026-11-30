@@ -930,6 +930,14 @@ export default function AdminOrdersPage() {
                       const body = await response.json().catch(() => ({}));
                       if (!response.ok) {
                         setDetailMessage(body.error ?? "Could not re-send fulfilment");
+                      } else if (body.fulfilled) {
+                        setDetailMessage(
+                          "Fulfilled. The pack and workspace are now linked."
+                        );
+                        await fetchOrders();
+                      } else if (body.warning) {
+                        setDetailMessage(body.warning);
+                        await fetchOrders();
                       } else {
                         setDetailMessage(
                           body.alreadyFulfilled
