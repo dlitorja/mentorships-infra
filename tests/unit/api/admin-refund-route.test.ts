@@ -139,6 +139,51 @@ describe("POST /api/admin/refunds", () => {
     );
   });
 
+  it("a partial amount that completes the balance is described as a full refund", async () => {
+    query.mockImplementation(async (fn: string) => {
+      if (fn === getPaymentById) {
+        return {
+          _id: "payment_1",
+          orderId: "order_1",
+          provider: "paypal",
+          providerPaymentId: "capture_1",
+          amount: "5.00",
+          currency: "usd",
+          status: "completed",
+          refundedAmount: "4.00",
+        };
+      }
+      if (fn === getOrderById) return { userId: "user_buyer" };
+      if (fn === getUserByUserId) return { email: "buyer@example.com" };
+      return null;
+    });
+    mutation.mockResolvedValue({ status: "refunded", refundedAmount: "5.00" });
+    convexServerCall.mockResolvedValue({ closed: true, seatReleased: true });
+
+    const { POST } = await import("../../../apps/platform/app/api/admin/refunds/route");
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "http://localhost/api/admin/refunds",
+        body: {
+          paymentId: "payment_1",
+          refundType: "partial",
+          amount: "1.00",
+          reason: "Requested by customer",
+        },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(sendRefundNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        refundType: "full",
+        packClosed: true,
+        workspaceEnded: true,
+      })
+    );
+  });
+
   it("a partial refund leaves the pack/seat close-out untouched", async () => {
     query.mockImplementation(async (fn: string) => {
       if (fn === getPaymentById) {

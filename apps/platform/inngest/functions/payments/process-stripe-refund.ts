@@ -185,6 +185,7 @@ export const processStripeRefund = inngest.createFunction(
     // seat release and inventory restore, so the admin and webhook paths
     // cannot each add a seat for the same refund.
     let packClosed: boolean | null = null;
+    let workspaceEnded: boolean | null = null;
     if (sessionPack) {
       const closeOut = await step.run("close-out-refund", async () => {
         return await convexServerCall<any>("/session-packs/refund-closeout", {
@@ -192,6 +193,11 @@ export const processStripeRefund = inngest.createFunction(
         });
       });
       packClosed = Boolean(closeOut?.closed);
+      workspaceEnded = closeOut?.alreadyClosed
+        ? null
+        : closeOut?.closed
+          ? Boolean(closeOut.seatReleased)
+          : false;
 
       await step.run("sync-session-pack-updated", async () => {
         await inngest.send({
@@ -215,7 +221,7 @@ export const processStripeRefund = inngest.createFunction(
         refundType: "full",
         ...receiptFields,
         packClosed,
-        workspaceEnded: packClosed,
+        workspaceEnded,
         customReason: "Refunded by Stripe",
       });
     });

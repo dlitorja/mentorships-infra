@@ -55,6 +55,43 @@ describe("buildRefundEmail", () => {
     expect(email.text).not.toContain("Still refundable");
   });
 
+  it("does not claim the workspace ended when a rolled-over pack stayed shared", () => {
+    const email = buildRefundEmail({
+      ...base,
+      provider: "paypal",
+      providerReference: "refund_rollover",
+      refundAmount: "5.00",
+      refundType: "full",
+      originalAmount: "5.00",
+      refundedTotal: "5.00",
+      remainingRefundable: "0.00",
+      packClosed: true,
+      workspaceEnded: false,
+    });
+
+    expect(email.text).toContain("refunded pack has been closed");
+    expect(email.text).toContain("newer pack keep that pack and its workspace available");
+    expect(email.text).not.toContain("workspace ended");
+  });
+
+  it("does not guess the workspace state when it is unknown", () => {
+    const email = buildRefundEmail({
+      ...base,
+      provider: "paypal",
+      providerReference: "refund_unknown",
+      refundAmount: "5.00",
+      refundType: "full",
+      originalAmount: "5.00",
+      refundedTotal: "5.00",
+      remainingRefundable: "0.00",
+      packClosed: true,
+      workspaceEnded: null,
+    });
+
+    expect(email.text).toContain("The session pack has been closed.");
+    expect(email.text).not.toContain("workspace ended");
+  });
+
   it("explains a kept-open pack when a full refund carries sessions", () => {
     const email = buildRefundEmail({
       ...base,

@@ -197,6 +197,11 @@ export async function POST(req: NextRequest) {
     // here must not report the refund as failed (that would invite a retry and
     // a double refund). It is logged and returned so support can finish by hand.
     let bookingClosedOut = false;
+    // Whether the close-out actually ran (vs. no pack / an error), and whether
+    // it released the seat + ended the workspace. A rolled-over pack closes
+    // without ending the newer pack's workspace, so these are separate.
+    let closeOutKnown = false;
+    let workspaceEnded: boolean | null = null;
     // Fetched once: the close-out below and the receipt email both use it.
     let sessionPack: any = null;
     try {
@@ -217,6 +222,14 @@ export async function POST(req: NextRequest) {
             sessionPackId: sessionPack._id,
           });
           bookingClosedOut = Boolean(closeOut?.closed);
+          closeOutKnown = true;
+          // `alreadyClosed` means an earlier close-out did the work; we cannot
+          // verify the workspace from here, so leave it unknown.
+          workspaceEnded = closeOut?.alreadyClosed
+            ? null
+            : closeOut?.closed
+              ? Boolean(closeOut.seatReleased)
+              : false;
         }
       } catch (closeOutError) {
         console.error("Refund recorded but booking close-out failed:", closeOutError);
@@ -242,15 +255,14 @@ export async function POST(req: NextRequest) {
         sessionPack,
         // This route refunds `refundAmountStr` for this request.
         refundAmount: refundAmountStr,
-        refundType,
+        // A "partial" amount equal to the remaining balance fully refunds and
+        // closes the pack, so use the resulting payment state, not the form.
+        refundType: updatedPayment?.status === "refunded" ? "full" : "partial",
         originalAmount: payment.amount,
         refundedTotal,
         remainingRefundable,
-        // The close-out only runs for a full refund, so this is false for a
-        // partial refund and for a full refund whose pack was kept open for
-        // carried sessions.
-        packClosed: bookingClosedOut,
-        workspaceEnded: bookingClosedOut,
+        packClosed: closeOutKnown ? bookingClosedOut : undefined,
+        workspaceEnded: closeOutKnown ? workspaceEnded : undefined,
         customReason:
           reason === "Other"
             ? customReason || "Refund requested"

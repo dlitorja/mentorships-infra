@@ -416,8 +416,10 @@ function CheckoutSuccessContent(): React.JSX.Element {
                 <div className="rounded-md border bg-muted/40 p-3 text-sm">
                   <p className="font-medium">Check your email to open your pack</p>
                   <p className="mt-1 text-muted-foreground">
-                    We&apos;ve sent a sign-in link to the address you used at
-                    checkout. It signs you in directly and stays valid for 30 days.
+                    Open the email we sent to the address you used at checkout. It
+                    contains your receipt; if it includes a sign-in link, that link
+                    opens your pack and stays valid for 30 days. If you don&apos;t
+                    see a link, sign in with your email and we&apos;ll send a code.
                   </p>
                 </div>
                 <p className="text-xs text-muted-foreground text-center">

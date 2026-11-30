@@ -69,14 +69,21 @@ export function buildRefundEmail(args: RefundEmailArgs): RefundEmail {
 
   const refundType = args.refundType ?? "full";
 
+  // Keep "closed", "kept open", and "unknown" separate. A rolled-over pack
+  // closes while the newer pack and its shared workspace stay active, and a
+  // failed close-out must not be described as carried sessions.
   const accessLine =
     refundType === "partial"
       ? "This is a partial refund. Your session pack, seat, and workspace stay active."
-      : args.packClosed === true
+      : args.packClosed === true && args.workspaceEnded === true
         ? "This was a full refund. Your session pack has been closed, the seat released, and the workspace ended."
-        : args.packClosed === false
-          ? "This was a full refund. Any unused sessions carried into a later pack keep that pack open; our team will review the access if anything looks wrong."
-          : "This was a full refund.";
+        : args.packClosed === true && args.workspaceEnded === false
+          ? "This was a full refund. The refunded pack has been closed. Any sessions that moved into a newer pack keep that pack and its workspace available."
+          : args.packClosed === true
+            ? "This was a full refund. The session pack has been closed."
+            : args.packClosed === false
+              ? "This was a full refund. Any unused sessions carried into a later pack keep that pack open."
+              : "This was a full refund.";
 
   const rows: Array<[string, string]> = [];
   rows.push(["Refund amount", formattedAmount]);

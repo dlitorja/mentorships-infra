@@ -227,6 +227,7 @@ export const processPayPalRefund = inngest.createFunction(
       // PayPal echoes a refund the admin route created; if that send was
       // skipped, the echo is the only chance to email the student. The key
       // makes a duplicate a no-op.
+      const fullyRefunded = updatedPayment.status === "refunded";
       await step.run("send-refund-email", async () => {
         return await sendRefundNotification({
           source: "inngest:process-paypal-refund",
@@ -234,10 +235,14 @@ export const processPayPalRefund = inngest.createFunction(
           payment: updatedPayment,
           sessionPack,
           refundAmount: delta.toFixed(2),
-          refundType: "full",
+          // A replayed partial refund must not be described as full.
+          refundType: fullyRefunded ? "full" : "partial",
           ...receiptFields,
-          packClosed: sessionPack?.status === "refunded",
-          workspaceEnded: sessionPack?.status === "refunded",
+          packClosed: fullyRefunded
+            ? sessionPack?.status === "refunded"
+            : false,
+          // Pack status alone cannot prove whether the workspace ended.
+          workspaceEnded: null,
           customReason: "Refunded by PayPal",
         });
       });
@@ -275,6 +280,7 @@ export const processPayPalRefund = inngest.createFunction(
 
     const fullyRefunded = updatedPayment.status === "refunded";
     let packClosed: boolean | null = fullyRefunded ? null : false;
+    let workspaceEnded: boolean | null = fullyRefunded ? null : false;
 
     if (fullyRefunded && sessionPack) {
       // One shared close-out decides whether the pack closes, keeps carried
@@ -288,6 +294,11 @@ export const processPayPalRefund = inngest.createFunction(
       });
 
       packClosed = Boolean(closeOut?.closed);
+      workspaceEnded = closeOut?.alreadyClosed
+        ? null
+        : closeOut?.closed
+          ? Boolean(closeOut.seatReleased)
+          : false;
 
       await step.run("sync-session-pack-updated", async () => {
         await inngest.send({
@@ -311,7 +322,7 @@ export const processPayPalRefund = inngest.createFunction(
         refundType: fullyRefunded ? "full" : "partial",
         ...receiptFields,
         packClosed,
-        workspaceEnded: packClosed,
+        workspaceEnded,
         customReason: "Refunded by PayPal",
       });
     });
