@@ -1,3 +1,4 @@
+import { clerkClient } from "@clerk/nextjs/server";
 import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
 import { convexServerCall } from "@/lib/convex-server-call";
@@ -362,8 +363,32 @@ export const processStripeCheckout = inngest.createFunction(
 
     // Post-purchase confirmation email (Resend) for ALL purchasers with an email address
     await step.run("send-purchase-confirmation-email", async () => {
-      // Prefer Stripe's customer_details.email as the authoritative source; fall back to webhook event data
-      const email = (fullSession.customer_details?.email || studentEmail || "").trim().toLowerCase();
+      // Prefer the order owner (the identity the pack is attached to); fall
+      // back to Stripe's collected email and then the webhook payload.
+      const ownerEmail = await (async () => {
+        const ownerId = typeof resolvedUserId === "string" ? resolvedUserId : "";
+        if (ownerId.startsWith("email:")) return ownerId.slice("email:".length);
+        if (ownerId.startsWith("user_")) {
+          try {
+            const clerk = await clerkClient();
+            const user = await clerk.users.getUser(ownerId);
+            const primary =
+              user.emailAddresses.find(
+                (entry) => entry.id === user.primaryEmailAddressId
+              )?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
+            return primary?.toLowerCase() ?? "";
+          } catch {
+            return "";
+          }
+        }
+        return "";
+      })();
+      const email = (
+        ownerEmail ||
+        fullSession.customer_details?.email ||
+        studentEmail ||
+        ""
+      ).trim().toLowerCase();
       if (!email) return { skipped: true } as const;
 
       const baseUrl = process.env.NEXT_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");

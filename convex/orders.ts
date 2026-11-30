@@ -610,6 +610,33 @@ export const recordReconciliation = internalMutation({
  * inventory. The claim serialises recovery for `windowMs`, and the fulfilment
  * inventory write is independently idempotent per payment.
  */
+/**
+ * Records that a recovery was sent but the order never became paid (for
+ * example because Inngest invoked a dead deployment). Keeps the order pending
+ * while making the stuck state visible in Admin.
+ */
+export const recordFulfilmentError = internalMutation({
+  args: {
+    id: v.id("orders"),
+    code: v.string(),
+    message: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    // The worker may have completed the order between the last poll and this
+    // write; never stamp a failure onto a paid order.
+    if (!order || order.status !== "pending") {
+      return { recorded: false };
+    }
+    await ctx.db.patch(args.id, {
+      failureCode: args.code.slice(0, 120),
+      failureMessage: args.message.slice(0, 500),
+      reconcilingAt: undefined,
+    });
+    return { recorded: true };
+  },
+});
+
 export const releaseReconciliation = internalMutation({
   args: { id: v.id("orders") },
   handler: async (ctx, args) => {
@@ -647,7 +674,14 @@ export const completeOrder = mutation({
   args: { id: v.id("orders"), serviceKey: v.string() },
   handler: async (ctx, args) => {
     assertServiceKey(args.serviceKey);
-    await ctx.db.patch(args.id, { status: "paid" });
+    // A successful fulfilment supersedes any earlier failure/recovery note.
+    await ctx.db.patch(args.id, {
+      status: "paid",
+      failureCode: undefined,
+      failureMessage: undefined,
+      failureDebugId: undefined,
+      reconcilingAt: undefined,
+    });
     return await ctx.db.get(args.id);
   },
 });

@@ -466,12 +466,14 @@ export default function AdminOrdersPage() {
 
       setOrders(data.items);
       setTotal(data.total);
+      return data.items;
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
       // Failure is not "no orders" — say so, and offer a retry.
       setError(err instanceof Error ? err.message : "Failed to load orders");
       setOrders([]);
       setTotal(0);
+      return [] as Order[];
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
@@ -930,6 +932,28 @@ export default function AdminOrdersPage() {
                       const body = await response.json().catch(() => ({}));
                       if (!response.ok) {
                         setDetailMessage(body.error ?? "Could not re-send fulfilment");
+                      } else if (body.fulfilled) {
+                        setDetailMessage(
+                          "Fulfilled. The pack and workspace are now linked."
+                        );
+                        const currentId = detailOrder.id;
+                        const items = await fetchOrders();
+                        const updated = items?.find((row) => row.id === currentId);
+                        if (updated) {
+                          setDetailOrder((current) =>
+                            current && current.id === currentId ? updated : current
+                          );
+                        }
+                      } else if (body.warning) {
+                        setDetailMessage(body.warning);
+                        const currentId = detailOrder.id;
+                        const items = await fetchOrders();
+                        const updated = items?.find((row) => row.id === currentId);
+                        if (updated) {
+                          setDetailOrder((current) =>
+                            current && current.id === currentId ? updated : current
+                          );
+                        }
                       } else {
                         setDetailMessage(
                           body.alreadyFulfilled

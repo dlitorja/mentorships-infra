@@ -82,3 +82,30 @@ test("recovery claims are single-flight until the pass records a result", async 
   });
   expect(third.claimed).toBe(true);
 });
+
+test("a recovery that never fulfils records a visible failure", async () => {
+  const t = convexTest(schema, modules);
+
+  let orderId: string | null = null;
+  await t.run(async (ctx) => {
+    orderId = await ctx.db.insert("orders", {
+      userId: "user_student",
+      status: "pending",
+      provider: "paypal",
+      totalAmount: "5.00",
+      currency: "usd",
+    });
+  });
+
+  await t.mutation(internal.orders.recordFulfilmentError, {
+    id: orderId! as never,
+    code: "fulfilment_not_started",
+    message: "Provider reported COMPLETED, but the order is still pending after re-send.",
+  });
+
+  const order = await t.run(async (ctx) => ctx.db.get(orderId! as never));
+  expect((order as { failureCode?: string })?.failureCode).toBe(
+    "fulfilment_not_started"
+  );
+  expect((order as { status?: string })?.status).toBe("pending");
+});
