@@ -596,8 +596,36 @@ export const recordReconciliation = internalMutation({
     await ctx.db.patch(args.id, {
       providerStatus: args.providerStatus,
       lastReconciledAt: Date.now(),
+      reconcilingAt: undefined,
     });
     return await ctx.db.get(args.id);
+  },
+});
+
+/**
+ * Single-flight claim for the admin recovery action.
+ *
+ * Two admins clicking "Re-send fulfilment" produced two workers for the same
+ * pending order; both could pass the status check and each decrement
+ * inventory. The claim serialises recovery for `windowMs`, and the fulfilment
+ * inventory write is independently idempotent per payment.
+ */
+export const claimReconciliation = internalMutation({
+  args: { id: v.id("orders"), windowMs: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    if (!order) throw new Error("Order not found");
+
+    const windowMs = args.windowMs ?? 120_000;
+    if (
+      order.reconcilingAt !== undefined &&
+      Date.now() - order.reconcilingAt < windowMs
+    ) {
+      return { claimed: false };
+    }
+
+    await ctx.db.patch(args.id, { reconcilingAt: Date.now() });
+    return { claimed: true };
   },
 });
 

@@ -1,0 +1,84 @@
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { expect, test } from "vitest";
+import { internal } from "./_generated/api";
+import schema from "./schema";
+
+const modules = import.meta.glob("./**/*.ts");
+
+test("inventory decrement is idempotent per payment", async () => {
+  const t = convexTest(schema, modules);
+
+  let instructorId: string | null = null;
+  await t.run(async (ctx) => {
+    instructorId = await ctx.db.insert("instructors", {
+      name: "Inv Instructor",
+      slug: "inv-instructor",
+      email: "inv@example.com",
+      isActive: true,
+      isNew: false,
+      oneOnOneInventory: 5,
+      groupInventory: 0,
+    });
+  });
+
+  const args = {
+    id: instructorId! as never,
+    type: "oneOnOne" as const,
+    purchaseId: "checkout:payment_1",
+  };
+
+  const first = await t.mutation(
+    internal.instructors.decrementInventoryForPayment,
+    args
+  );
+  const second = await t.mutation(
+    internal.instructors.decrementInventoryForPayment,
+    args
+  );
+
+  const instructor = await t.run(async (ctx) => ctx.db.get(instructorId! as never));
+  const logs = await t.run(async (ctx) =>
+    ctx.db.query("inventoryChangeLog").collect()
+  );
+
+  expect(first.applied).toBe(true);
+  expect(second.applied).toBe(false);
+  expect((instructor as { oneOnOneInventory?: number })?.oneOnOneInventory).toBe(4);
+  expect(logs).toHaveLength(1);
+});
+
+test("recovery claims are single-flight until the pass records a result", async () => {
+  const t = convexTest(schema, modules);
+
+  let orderId: string | null = null;
+  await t.run(async (ctx) => {
+    orderId = await ctx.db.insert("orders", {
+      userId: "user_student",
+      status: "pending",
+      provider: "paypal",
+      totalAmount: "5.00",
+      currency: "usd",
+    });
+  });
+
+  const first = await t.mutation(internal.orders.claimReconciliation, {
+    id: orderId! as never,
+  });
+  const second = await t.mutation(internal.orders.claimReconciliation, {
+    id: orderId! as never,
+  });
+
+  expect(first.claimed).toBe(true);
+  expect(second.claimed).toBe(false);
+
+  await t.mutation(internal.orders.recordReconciliation, {
+    id: orderId! as never,
+    providerStatus: "COMPLETED/none",
+  });
+
+  const third = await t.mutation(internal.orders.claimReconciliation, {
+    id: orderId! as never,
+  });
+  expect(third.claimed).toBe(true);
+});

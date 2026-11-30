@@ -210,9 +210,11 @@ export const processPayPalCheckout = inngest.createFunction(
       if (!product.instructorId) {
         throw new Error(`Product has no instructorId: ${packId}`);
       }
-      await convexServerCall<any>("/inventory/decrement", {
+      await convexServerCall<any>("/inventory/decrement-once", {
         instructorId: product.instructorId as Id<"instructors">,
         type: paypalInventoryType,
+        // Idempotent per payment (see the Stripe worker).
+        purchaseId: `checkout:${payment._id}`,
       });
     });
 
@@ -366,6 +368,7 @@ export const processPayPalCheckout = inngest.createFunction(
         html,
         headers: { "X-Email-Type": magicLinkSent ? "purchase_confirmation" : "guest_onboarding", "X-Order-Id": orderId, "X-Provider": "paypal" },
         kind: "transactional",
+        idempotencyKey: `checkout-confirmation:${orderId}`,
       });
 
       const parsedResult = parseEmailResult(res);

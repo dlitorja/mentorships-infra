@@ -37,6 +37,18 @@ export async function POST(
     if (order.status === "paid") {
       return NextResponse.json({ alreadyFulfilled: true });
     }
+
+    // Single-flight: two admins must not start two workers for one order.
+    const claim = await convexServerCall<{ claimed: boolean }>(
+      "/orders/claim-reconciliation",
+      { id }
+    );
+    if (!claim?.claimed) {
+      return NextResponse.json(
+        { error: "A recovery is already in progress for this order" },
+        { status: 409 }
+      );
+    }
     // A pasted reference is only a candidate until the provider payload proves
     // it belongs to THIS order; persisting first could attach another buyer's
     // transaction to this row.

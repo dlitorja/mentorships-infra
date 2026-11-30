@@ -321,6 +321,8 @@ export default defineSchema({
     providerOrderId: v.optional(v.string()),
     providerStatus: v.optional(v.string()),
     lastReconciledAt: v.optional(v.number()),
+    // Single-flight claim for the admin recovery action.
+    reconcilingAt: v.optional(v.number()),
     // Provider failure, recorded server-side so a failed checkout is
     // diagnosable without digging through deployment logs. Codes are safe
     // (e.g. `invalid_client`); secrets are never written here.
@@ -1230,7 +1232,9 @@ export default defineSchema({
     ),
     changeType: v.union(
       v.literal("manual_update"),
-      v.literal("kajabi_purchase")
+      v.literal("kajabi_purchase"),
+      // Native checkout purchase; idempotent on the payment id.
+      v.literal("checkout_purchase")
     ),
     oldValue: v.number(),
     newValue: v.number(),
