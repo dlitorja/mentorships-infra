@@ -14,7 +14,16 @@ export const getPaymentById = query({
     if (!user) {
       return null;
     }
-    return await ctx.db.get(args.id);
+
+    const payment = await ctx.db.get(args.id);
+    if (!payment) return null;
+
+    // This used to return any payment to any signed-in caller. The admin
+    // refund route is the only consumer; keep it admin-only and let an order's
+    // own customer read theirs.
+    if (await isAdminUser(ctx, user.subject)) return payment;
+    const order = await ctx.db.get(payment.orderId);
+    return order?.userId === user.subject ? payment : null;
   },
 });
 
@@ -412,6 +421,10 @@ export const applyProviderRefundTotalInternal = internalMutation({
   args: {
     paymentId: v.id("payments"),
     refundedTotal: v.string(),
+    /** Audit actor; lets a PayPal webhook be distinguished from Stripe's. */
+    source: v.optional(
+      v.union(v.literal("stripe:webhook"), v.literal("paypal:webhook"))
+    ),
   },
   handler: async (ctx, args) => {
     const payment = await ctx.db.get(args.paymentId);
@@ -441,7 +454,7 @@ export const applyProviderRefundTotalInternal = internalMutation({
 
     const updated = await applyRefundCumulative(
       ctx,
-      "stripe:webhook",
+      args.source ?? "stripe:webhook",
       { paymentId: args.paymentId, refundAmount: delta.toFixed(2) },
       "system"
     );

@@ -231,3 +231,23 @@ test("adminProcessRefundInternal: still admin-gated", async () => {
   const payment = await t.run((ctx) => ctx.db.get(seedData.paymentId as any));
   expect(payment?.refundedAmount).toBe("10.00");
 });
+
+test("getPaymentById: admin reads any payment, a student only their own", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await t.run((ctx) => seed(ctx));
+
+  const asAdmin = await t
+    .withIdentity({ subject: seedData.adminSubject })
+    .query(api.payments.getPaymentById, { id: seedData.paymentId as any });
+  expect(asAdmin?._id).toBe(seedData.paymentId);
+
+  const asOwner = await t
+    .withIdentity({ subject: seedData.studentSubject })
+    .query(api.payments.getPaymentById, { id: seedData.paymentId as any });
+  expect(asOwner?._id).toBe(seedData.paymentId);
+
+  const asOtherStudent = await t
+    .withIdentity({ subject: "user_someone_else" })
+    .query(api.payments.getPaymentById, { id: seedData.paymentId as any });
+  expect(asOtherStudent).toBeNull();
+});

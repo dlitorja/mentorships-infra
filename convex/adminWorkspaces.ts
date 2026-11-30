@@ -57,9 +57,20 @@ async function enrichWorkspaces(
   const instructorIds = [...new Set(workspaces.map((w) => w.instructorId).filter((id): id is Id<"instructors"> => id !== undefined))];
 
   const ownerDocs = await Promise.all(
-    ownerIds.map((id) =>
-      ctx.db.query("users").withIndex("by_userId", (q) => q.eq("userId", id)).first()
-    )
+    ownerIds.map(async (id) => {
+      // A workspace can be linked to a Clerk subject whose Convex row predates
+      // the guest-buyer upsert (or was written before `clerkId` was repaired),
+      // so fall back to `by_clerkId` instead of showing "Unknown".
+      const byUserId = await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", id))
+        .first();
+      if (byUserId) return byUserId;
+      return await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", id))
+        .first();
+    })
   );
   const ownersMap = new Map<string, Doc<"users">>();
   ownerIds.forEach((id, i) => {

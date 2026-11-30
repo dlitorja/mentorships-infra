@@ -1658,6 +1658,48 @@ test("http /users/create: creates a student placeholder and is idempotent by ema
   expect(await first.json()).toEqual(await second.json());
 });
 
+test("http /users/create: a later Clerk link repairs the placeholder row", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+
+  // Guest checkout first writes the Clerk subject as `userId` but without
+  // `clerkId`, which used to leave a `placeholder_…` link behind. A rerun of
+  // the payment worker sends the real `clerkId` and must repair that row
+  // rather than insert a second one.
+  const first = await t.fetch("/users/create", {
+    method: "POST",
+    headers: bearerHeaders(VALID_KEY),
+    body: JSON.stringify({
+      userId: "user_buyer_1",
+      email: "buyer@example.com",
+      role: "student",
+    }),
+  });
+  expect(first.status).toBe(200);
+
+  const second = await t.fetch("/users/create", {
+    method: "POST",
+    headers: bearerHeaders(VALID_KEY),
+    body: JSON.stringify({
+      userId: "user_buyer_1",
+      clerkId: "user_buyer_1",
+      email: "buyer@example.com",
+      firstName: "Dustin",
+      lastName: "Elle",
+      role: "student",
+    }),
+  });
+  expect(second.status).toBe(200);
+
+  const rows = await t.run(
+    async (ctx) => await ctx.db.query("users").collect()
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0].clerkId).toBe("user_buyer_1");
+  expect(rows[0].firstName).toBe("Dustin");
+  expect(rows[0].lastName).toBe("Elle");
+});
+
 test("http /discord-action-queue/migrate: 401 without Authorization header and with a wrong bearer", async () => {
   const t = convexTest(schema, modules);
   process.env.CONVEX_HTTP_KEY = VALID_KEY;

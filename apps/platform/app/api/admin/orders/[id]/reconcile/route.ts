@@ -77,6 +77,7 @@ export async function POST(
         if (email) {
           await convexServerCall("/users/create", {
             userId: order.userId,
+            clerkId: order.userId,
             email,
             firstName: user.firstName ?? undefined,
             lastName: user.lastName ?? undefined,
@@ -240,7 +241,6 @@ export async function POST(
           captureId: capture.id,
           orderId: id,
           packId: order.productId,
-          studentEmail: (paypalOrder as any)?.payer?.emailAddress,
         },
       });
 
@@ -292,7 +292,6 @@ export async function POST(
           orderId: id,
           userId,
           packId,
-          studentEmail: session.customer_details?.email ?? undefined,
         },
       });
 

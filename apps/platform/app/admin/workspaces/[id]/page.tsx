@@ -173,7 +173,9 @@ export default function WorkspaceDetailPage({ params }: { params: Promise<{ id: 
             {workspace.owner ? (
               <div>
                 <div className="font-medium">
-                  {workspace.owner.firstName || "Unknown"}
+                  {[workspace.owner.firstName, workspace.owner.lastName]
+                    .filter(Boolean)
+                    .join(" ") || workspace.owner.email}
                 </div>
                 <div className="text-sm text-muted-foreground">
                   {workspace.owner.email}

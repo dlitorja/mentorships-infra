@@ -13,6 +13,8 @@ export type { OnboardingStatus };
  */
 export type AdminOnboardingPerInstructor = {
   instructorId: Id<"instructors">;
+  /** Resolved display name (admin detail view); null when the row is missing. */
+  instructorName?: string | null;
   isRenewal: boolean;
   sessionsPerInstructor: number;
   workspaceId?: Id<"workspaces">;
@@ -53,6 +55,8 @@ export type AdminOnboarding = {
   _id: Id<"adminOnboardings">;
   _creationTime: number;
   email: string;
+  /** Resolved student display name from the `users` row, when one exists. */
+  studentName?: string | null;
   // `checkout` = self-serve Stripe/PayPal purchase (PR 3 onboarding parity).
   source: "kajabi" | "manual" | "import" | "api" | "checkout";
   status: OnboardingStatus;
@@ -113,6 +117,8 @@ export type AdminOnboardingListItem = Pick<
   | "cancelledAt"
 > & {
   instructorNames: string[];
+  /** Resolved student display name (null when no `users` row matches). */
+  studentName: string | null;
 };
 
 /**

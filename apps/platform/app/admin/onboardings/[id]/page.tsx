@@ -184,8 +184,12 @@ export default function AdminOnboardingDetailPage(): React.JSX.Element {
               </CardHeader>
               <CardContent className="space-y-3 text-sm">
                 <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Student</span>
+                  <span>{data.studentName ?? "No name on file"}</span>
+                </div>
+                <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Email</span>
-                  <span className="font-mono">{data.email}</span>
+                  <span className="font-mono text-xs">{data.email}</span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Status</span>
@@ -280,8 +284,13 @@ export default function AdminOnboardingDetailPage(): React.JSX.Element {
                       key={`${p.instructorId}-${idx}`}
                       className="rounded-md border p-3 text-sm space-y-1"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs">{p.instructorId}</span>
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div>{p.instructorName ?? "Unknown instructor"}</div>
+                          <div className="font-mono text-xs text-muted-foreground">
+                            {p.instructorId}
+                          </div>
+                        </div>
                         <Badge variant={p.isRenewal ? "secondary" : "outline"}>
                           {p.isRenewal ? "Renewal" : "New workspace"}
                         </Badge>

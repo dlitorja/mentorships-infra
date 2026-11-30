@@ -1187,7 +1187,26 @@ export const getAdminOnboarding = query({
     if (!identity) return null;
     const gate = await isAdminOrSupport(ctx, identity.subject);
     if (!gate.ok) return null;
-    return await ctx.db.get(args.id);
+    const row = await ctx.db.get(args.id);
+    if (!row) return null;
+
+    // Admins debug by person, not by Clerk id: resolve the student and the
+    // assigned instructors to names, keeping the ids as secondary metadata.
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", row.email.toLowerCase()))
+      .first();
+    const studentName =
+      [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || null;
+
+    const perInstructor = await Promise.all(
+      row.perInstructor.map(async (entry) => {
+        const instructor = await ctx.db.get(entry.instructorId);
+        return { ...entry, instructorName: instructor?.name ?? null };
+      })
+    );
+
+    return { ...row, studentName, perInstructor };
   },
 });
 
@@ -1321,7 +1340,19 @@ export const listAdminOnboardingsInternal = internalQuery({
             return inst?.name ?? "";
           })
         );
-        return { ...row, instructorNames: names.filter((n) => n.length > 0) };
+        // Resolve the student's display name from the `users` row so the list
+        // does not show an inbox where a person is expected.
+        const user = await ctx.db
+          .query("users")
+          .withIndex("by_email", (q) => q.eq("email", row.email.toLowerCase()))
+          .first();
+        const studentName =
+          [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || null;
+        return {
+          ...row,
+          instructorNames: names.filter((n) => n.length > 0),
+          studentName,
+        };
       })
     );
 

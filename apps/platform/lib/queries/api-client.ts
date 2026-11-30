@@ -1442,6 +1442,8 @@ export type AdminOrder = {
   id: string;
   userId: string;
   userEmail: string | null;
+  /** Resolved Clerk name for the buyer; null when no `users` row matches. */
+  userName: string | null;
   status: string;
   provider: string;
   totalAmount: string;
@@ -1502,6 +1504,8 @@ export async function createAdminRefund(data: {
       customReason: string | null;
       providerRefundId: string | null;
       provider: string;
+      /** True when a full refund also closed the pack/seat/workspace. */
+      bookingClosedOut?: boolean;
     };
   }>(ApiRoutes.adminRefunds, {
     method: "POST",

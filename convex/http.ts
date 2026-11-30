@@ -784,14 +784,16 @@ const httpRefundPayment = httpAction(async (ctx, request) => {
 
 const httpApplyProviderRefund = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
-  const { paymentId, refundedTotal, refundAmount } = await request.json();
+  const { paymentId, refundedTotal, refundAmount, source } = await request.json();
 
-  // `refundedTotal` is the concurrency-safe form (Stripe's cumulative amount).
-  // `refundAmount` is kept for older callers that send a delta.
+  // `refundedTotal` is the concurrency-safe form (provider's cumulative
+  // amount). `refundAmount` is kept for older callers that send a delta.
   const result = refundedTotal !== undefined
     ? await ctx.runMutation(internal.payments.applyProviderRefundTotalInternal, {
         paymentId,
         refundedTotal,
+        source:
+          source === "paypal:webhook" ? ("paypal:webhook" as const) : ("stripe:webhook" as const),
       })
     : await ctx.runMutation(internal.payments.applyProviderRefundInternal, {
         paymentId,

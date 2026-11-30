@@ -145,10 +145,28 @@ export const getOrdersForAdmin = query({
           ctx.db.query("users").withIndex("by_userId", (q) => q.eq("userId", userId)).first()
         )
       );
+      const resolvedCandidates = await Promise.all(
+        candidates.map(async (user, index) => {
+          if (user) return user;
+          // Same clerkId fallback as the page join below.
+          const userId = candidateUserIds[index];
+          return await ctx.db
+            .query("users")
+            .withIndex("by_clerkId", (q) => q.eq("clerkId", userId))
+            .first();
+        })
+      );
       matchedUserIds = new Set(
-        candidates
-          .filter((user) => user?.email?.toLowerCase().includes(search))
-          .map((user) => user!.userId)
+        resolvedCandidates.flatMap((user, index) => {
+          if (!user) return [];
+          const name = [user.firstName, user.lastName]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return user.email.toLowerCase().includes(search) || name.includes(search)
+            ? [candidateUserIds[index]]
+            : [];
+        })
       );
     }
 
@@ -167,14 +185,32 @@ export const getOrdersForAdmin = query({
     // Batch the shared lookups for the page instead of one query per order.
     const pageUserIds = Array.from(new Set(pageOrders.map((order) => order.userId)));
     const pageUsers = await Promise.all(
-      pageUserIds.map((userId) =>
-        ctx.db.query("users").withIndex("by_userId", (q) => q.eq("userId", userId)).first()
-      )
+      pageUserIds.map(async (userId) => {
+        // `userId` is the Convex id convention, but rows created for a Clerk
+        // subject before the guest-buyer upsert can only be linked by
+        // `clerkId`. Try both so a paid order never renders as "Unknown".
+        const byUserId = await ctx.db
+          .query("users")
+          .withIndex("by_userId", (q) => q.eq("userId", userId))
+          .first();
+        if (byUserId) return byUserId;
+        return await ctx.db
+          .query("users")
+          .withIndex("by_clerkId", (q) => q.eq("clerkId", userId))
+          .first();
+      })
     );
+    // Key both maps by the order's userId (the lookup key), not the user row's
+    // own userId: a legacy row can be linked only through `clerkId`.
     const emailByUserId = new Map<string, string>();
-    for (const user of pageUsers) {
-      if (user?.email) emailByUserId.set(user.userId, user.email);
-    }
+    const nameByUserId = new Map<string, string>();
+    pageUserIds.forEach((userId, index) => {
+      const user = pageUsers[index];
+      if (!user) return;
+      if (user.email) emailByUserId.set(userId, user.email);
+      const name = [user.firstName, user.lastName].filter(Boolean).join(" ").trim();
+      if (name) nameByUserId.set(userId, name);
+    });
 
     // Session packs are what a refund actually affects. Read them per customer
     // for the orders on this page (bounded by the page size) and filter to the
@@ -292,6 +328,7 @@ export const getOrdersForAdmin = query({
           id: order._id,
           userId: order.userId,
           userEmail: emailByUserId.get(order.userId) ?? null,
+          userName: nameByUserId.get(order.userId) ?? null,
           status: order.status,
           provider: order.provider,
           totalAmount: order.totalAmount,

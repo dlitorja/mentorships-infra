@@ -135,6 +135,61 @@ describe("orders.getOrdersForAdmin", () => {
     expect(result.hasMore).toBe(false);
   });
 
+  test("resolves the buyer name for the Admin list", async () => {
+    const t = await seedOrders();
+    await t.run(async (ctx) => {
+      const alice = await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", "user_alice"))
+        .first();
+      await ctx.db.patch(alice!._id, { firstName: "Alice", lastName: "Anderson" });
+    });
+
+    const result = await t
+      .withIdentity({ subject: "user_admin" })
+      .query(api.orders.getOrdersForAdmin, { search: "Alice", limit: 20, offset: 0 });
+
+    expect(result.total).toBe(2);
+    expect(result.items[0].userName).toBe("Alice Anderson");
+    expect(result.items[0].userEmail).toBe("alice@example.com");
+  });
+
+  test("finds a buyer linked only by clerkId, so a paid order is not Unknown", async () => {
+    const t = convexTest(schema, modules);
+    await t.run(async (ctx) => {
+      await ctx.db.insert("users", {
+        userId: "user_admin",
+        clerkId: "user_admin",
+        email: "admin@example.com",
+        role: "admin",
+      });
+      // Legacy row: the Convex userId differs from the Clerk subject the order
+      // carries, and only `clerkId` links them.
+      await ctx.db.insert("users", {
+        userId: "legacy_row_id",
+        clerkId: "user_clerkonly",
+        email: "legacy@example.com",
+        firstName: "Legacy",
+        lastName: "Buyer",
+        role: "student",
+      });
+      await ctx.db.insert("orders", {
+        userId: "user_clerkonly",
+        status: "paid",
+        provider: "paypal",
+        totalAmount: "5.00",
+        currency: "usd",
+      });
+    });
+
+    const result = await t
+      .withIdentity({ subject: "user_admin" })
+      .query(api.orders.getOrdersForAdmin, { limit: 20, offset: 0 });
+
+    expect(result.items[0].userEmail).toBe("legacy@example.com");
+    expect(result.items[0].userName).toBe("Legacy Buyer");
+  });
+
   test("joins each order to the session packs its payment created", async () => {
     const t = await seedOrders();
     const asAdmin = t.withIdentity({ subject: "user_admin" });

@@ -191,6 +191,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       try {
         await convexServerCall("/users/create", {
           userId: userIdForOrder,
+          clerkId: userIdForOrder,
           email: customerEmail,
           firstName: firstName || undefined,
           lastName: rest.join(" ") || undefined,
