@@ -34,6 +34,10 @@ type Order = {
   provider: string;
   totalAmount: string;
   currency: string;
+  productId?: string | null;
+  failureCode?: string | null;
+  failureMessage?: string | null;
+  failureDebugId?: string | null;
   createdAt: string;
   payments: {
     id: string;
@@ -596,6 +600,7 @@ export default function AdminOrdersPage() {
                     <th className="text-left py-3 px-4 font-medium">Customer</th>
                     <th className="text-left py-3 px-4 font-medium">Amount</th>
                     <th className="text-left py-3 px-4 font-medium">Status</th>
+                    <th className="text-left py-3 px-4 font-medium">Failure</th>
                     <th className="text-left py-3 px-4 font-medium">Provider</th>
                     <th className="text-left py-3 px-4 font-medium">Date</th>
                     <th className="text-left py-3 px-4 font-medium">Actions</th>
@@ -647,6 +652,30 @@ export default function AdminOrdersPage() {
                             <Badge variant={getStatusBadgeVariant(order.status)}>
                               {order.status}
                             </Badge>
+                          </td>
+                          <td className="py-3 px-4">
+                            {order.failureCode || order.failureMessage ? (
+                              <div className="max-w-[220px]">
+                                <Badge variant="destructive">
+                                  {order.failureCode ?? "error"}
+                                </Badge>
+                                {order.failureMessage ? (
+                                  <div
+                                    className="mt-1 text-xs text-muted-foreground line-clamp-3"
+                                    title={order.failureMessage}
+                                  >
+                                    {order.failureMessage}
+                                  </div>
+                                ) : null}
+                                {order.failureDebugId ? (
+                                  <div className="mt-1 text-[10px] font-mono text-muted-foreground/70">
+                                    debug: {order.failureDebugId}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : (
+                              "—"
+                            )}
                           </td>
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-2">

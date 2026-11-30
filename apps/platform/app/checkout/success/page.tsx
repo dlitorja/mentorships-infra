@@ -46,7 +46,10 @@ function CheckoutSuccessContent(): React.JSX.Element {
   // (`session_id`, PayPal's `order_id`) are only used for the provider call.
   const orderId =
     searchParams?.get("checkout_order_id") || searchParams?.get("order_id") || null;
-  const paypalOrderId = searchParams?.get("order_id") || null;
+  // PayPal appends `token` (the order id) and `PayerID` to the return URL.
+  // Older links used `order_id`; keep it as a fallback.
+  const paypalOrderId =
+    searchParams?.get("token") || searchParams?.get("order_id") || null;
   const stripeSessionId = searchParams?.get("session_id") || null;
   const isNew = searchParams?.get("new") === "1";
   const isGuest = searchParams?.get("guest") === "1";

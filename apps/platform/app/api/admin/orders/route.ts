@@ -63,6 +63,10 @@ export async function GET(req: NextRequest) {
         provider: order.provider,
         totalAmount: order.totalAmount,
         currency: order.currency,
+        productId: order.productId ?? null,
+        failureCode: order.failureCode ?? null,
+        failureMessage: order.failureMessage ?? null,
+        failureDebugId: order.failureDebugId ?? null,
         createdAt: new Date(order.createdAt).toISOString(),
         payments: order.payments.map((p) => ({
           id: p.id,
