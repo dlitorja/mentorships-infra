@@ -189,7 +189,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       provider: "stripe",
       totalAmount: finalPrice,
       currency: "usd",
-      // Collapse a double-submit into one pending order.
+      productId: packId,
+      // Collapse a double-submit into one pending order. The provider
+      // idempotency key below also reuses the Stripe session.
       dedupeWindowMs: 60_000,
     });
 
@@ -256,7 +258,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         sessionParams.customer_email = customerEmail;
       }
 
-      session = await stripe.checkout.sessions.create(sessionParams);
+      // Same idempotency key on a retry returns the original session, so a
+      // double-submit cannot produce two payable pages for one order.
+      session = await stripe.checkout.sessions.create(sessionParams, {
+        idempotencyKey: `checkout-session:${orderId}`,
+      });
 
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest
     } catch (stripeError) {

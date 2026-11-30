@@ -55,6 +55,19 @@ describe("GET /api/health/paypal", () => {
     expect(body.data.paypal.debugId).toBe("debug-123");
   });
 
+  it("rejects an invalid PAYPAL_MODE instead of treating it as sandbox", async () => {
+    vi.stubEnv("PAYPAL_MODE", "production");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await GET();
+    const body = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(body.data.paypal.error).toBe("invalid_mode");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("returns 503 without attempting a call when config is missing", async () => {
     vi.stubEnv("PAYPAL_CLIENT_ID", "");
     const fetchMock = vi.fn();

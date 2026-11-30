@@ -154,6 +154,9 @@ describe("POST /api/checkout/stripe", () => {
           order_id: "order_1",
           pack_id: "pack_1",
         }),
+      }),
+      expect.objectContaining({
+        idempotencyKey: "checkout-session:order_1",
       })
     );
   });
@@ -167,6 +170,9 @@ describe("POST /api/checkout/stripe", () => {
     expect(mockStripeCheckoutCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({ user_id: "clerk_user_123" }),
+      }),
+      expect.objectContaining({
+        idempotencyKey: expect.stringContaining("checkout-session:"),
       })
     );
   });

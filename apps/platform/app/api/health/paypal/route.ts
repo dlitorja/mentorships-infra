@@ -17,6 +17,26 @@ export async function GET(): Promise<NextResponse> {
   const clientId = process.env.PAYPAL_CLIENT_ID;
   const clientSecret = process.env.PAYPAL_CLIENT_SECRET;
 
+  // Checkout's client rejects anything other than sandbox/live; a typo such
+  // as `production` must not report healthy here.
+  if (mode !== "sandbox" && mode !== "live") {
+    return NextResponse.json(
+      {
+        success: false,
+        data: {
+          status: "unhealthy",
+          timestamp: new Date().toISOString(),
+          paypal: {
+            connected: false,
+            mode,
+            error: "invalid_mode",
+          },
+        },
+      },
+      { status: 503 }
+    );
+  }
+
   if (!clientId || !clientSecret) {
     return NextResponse.json(
       {

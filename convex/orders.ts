@@ -377,6 +377,7 @@ const createOrderArgs = {
   provider: v.union(v.literal("stripe"), v.literal("paypal")),
   totalAmount: v.string(),
   currency: v.optional(v.string()),
+  productId: v.optional(v.id("products")),
   /**
    * Reuse a pending order for the same user/provider/amount created within this
    * window. A double-submit (or a client retry) otherwise leaves two identical
@@ -391,7 +392,9 @@ export const createOrderInternal = internalMutation({
     const currency = args.currency ?? "usd";
     const { dedupeWindowMs, ...order } = args;
 
-    if (dedupeWindowMs && dedupeWindowMs > 0) {
+    // The literal `guest` owner is shared by every failed Clerk fallback; never
+    // dedupe across buyers.
+    if (dedupeWindowMs && dedupeWindowMs > 0 && args.userId !== "guest") {
       const cutoff = Date.now() - dedupeWindowMs;
       const pending = await ctx.db
         .query("orders")
@@ -406,6 +409,7 @@ export const createOrderInternal = internalMutation({
             row.provider === args.provider &&
             row.totalAmount === args.totalAmount &&
             row.currency === currency &&
+            row.productId === args.productId &&
             row._creationTime >= cutoff
         )
         .sort((a, b) => b._creationTime - a._creationTime)[0];

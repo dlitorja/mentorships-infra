@@ -123,8 +123,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       provider: "paypal",
       totalAmount: pack.price,
       currency: "usd",
+      productId: packId,
       // A double-click (or a client retry) created two identical pending
-      // orders per attempt. Reuse one inside a short window.
+      // orders per attempt. Reuse one inside a short window; the provider
+      // request id below reuses the PayPal order as well.
       dedupeWindowMs: 60_000,
     });
 
@@ -170,7 +172,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         // `order_id` is PayPal's order id (used by the capture call);
         // `checkout_order_id` is our Convex order id (used to poll fulfilment).
         `${baseUrl}/checkout/success?order_id={ORDER_ID}&checkout_order_id=${encodeURIComponent(orderId)}${createdNewUser ? "&new=1" : ""}${userIdForOrder === "guest" ? "&guest=1" : ""}`,
-        cancelUrl
+        cancelUrl,
+        { paypalRequestId: orderId }
       );
 
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest

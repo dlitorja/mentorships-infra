@@ -313,6 +313,8 @@ export default defineSchema({
     currency: v.string(),
     deletedAt: v.optional(v.number()),
     legacyId: v.optional(v.string()),
+    // What was bought. Checkout dedupe and revenue reporting both need it.
+    productId: v.optional(v.id("products")),
     // Provider failure, recorded server-side so a failed checkout is
     // diagnosable without digging through deployment logs. Codes are safe
     // (e.g. `invalid_client`); secrets are never written here.
