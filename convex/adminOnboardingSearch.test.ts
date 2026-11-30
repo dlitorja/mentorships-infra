@@ -55,20 +55,21 @@ test("finds a completed submission ranked 11th in its status", async () => {
   await seedAdmin(t);
 
   await t.run(async (ctx) => {
-    // 12 queued rows (the default tab) and 12 completed rows. The target is the
-    // 11th newest completed row: the old per-status window was 10.
-    for (let i = 0; i < 12; i++) {
+    // 60 newer queued rows put the target outside the newest 50 across all
+    // statuses, and it is also the 11th newest completed row (the old
+    // per-status window was 10). Searching must still find it.
+    for (let i = 0; i < 60; i++) {
       await seedOnboarding(ctx, {
         email: `queued-${i}@example.com`,
         status: "queued",
-        createdAt: 1_000 + i,
+        createdAt: 10_000 + i,
       });
     }
     for (let i = 0; i < 12; i++) {
       await seedOnboarding(ctx, {
         email: i === 10 ? "target-student@example.com" : `completed-${i}@example.com`,
         status: "completed",
-        createdAt: 2_000 + i,
+        createdAt: 1_000 + i,
       });
     }
   });

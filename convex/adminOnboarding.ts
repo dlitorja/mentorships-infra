@@ -1327,10 +1327,13 @@ export const listAdminOnboardingsInternal = internalQuery({
             .take(perStatus)
         )
       );
-      return buckets
-        .flat()
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, limit);
+      const merged = buckets.flat().sort((a, b) => b.createdAt - a.createdAt);
+      // A search must see the whole fetched window: slicing to `limit` here
+      // drops older rows before the filter runs, which is how a submission
+      // outside the newest 50 (across all statuses) became unfindable.
+      return isSearching
+        ? merged
+        : merged.slice(0, limit);
     };
 
     const rows = await fetchRows();
@@ -1374,7 +1377,7 @@ export const listAdminOnboardingsInternal = internalQuery({
     // the query. The missing-side default of `true` is what makes this
     // work — when only one filter is provided, the other side is a
     // no-op so the OR reduces to the single check.
-    return enriched.filter((r) => {
+    const filtered = enriched.filter((r) => {
       const haystack = [r.email, r.studentName ?? ""].join(" ").toLowerCase();
       const emailHit = emailQ ? haystack.includes(emailQ) : true;
       const instructorHit = instructorQ
@@ -1382,6 +1385,8 @@ export const listAdminOnboardingsInternal = internalQuery({
         : true;
       return emailHit || instructorHit;
     });
+
+    return filtered.slice(0, limit);
   },
 });
 
