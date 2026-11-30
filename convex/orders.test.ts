@@ -260,3 +260,19 @@ test("getOrderPublicStatus does not leak userId, totalAmount, currency, or syste
   expect((result as Record<string, unknown>)._id).toBeUndefined();
   expect((result as Record<string, unknown>)._creationTime).toBeUndefined();
 });
+
+test("cancelOrderInternal cancels a pending order and refuses a paid one", async () => {
+  const { internal } = await import("./_generated/api");
+  const t = convexTest(schema, modules);
+
+  const pendingId = await seedOrder(t, { status: "pending" });
+  const canceled = await t.mutation(internal.orders.cancelOrderInternal, {
+    id: pendingId,
+  });
+  expect(canceled?.status).toBe("canceled");
+
+  const paidId = await seedOrder(t, { status: "paid" });
+  await expect(
+    t.mutation(internal.orders.cancelOrderInternal, { id: paidId })
+  ).rejects.toThrow(/only "pending" orders/i);
+});

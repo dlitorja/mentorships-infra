@@ -6,6 +6,11 @@ type PurchaseConfirmationInput = {
   pricePaid: string | null;
   currency: string;
   baseUrl: string;
+  /** Convex order id, so a buyer/support can match the email to an order. */
+  orderId?: string | null;
+  /** Provider payment/capture id (PayPal capture, Stripe payment intent). */
+  paymentReference?: string | null;
+  paymentProvider?: "stripe" | "paypal";
   /**
    * Clerk sign-in ticket URL. When present the email signs the buyer in
    * directly, which is required for guest-checkout accounts: they are created
@@ -26,6 +31,9 @@ export function buildPurchaseConfirmationEmail({
   pricePaid,
   currency,
   baseUrl,
+  orderId,
+  paymentReference,
+  paymentProvider,
   signInUrl,
 }: PurchaseConfirmationInput): { subject: string; html: string; hasSignInLink: boolean } {
   const hasSignInLink = Boolean(signInUrl);
@@ -45,6 +53,18 @@ export function buildPurchaseConfirmationEmail({
               </tr>
             </table>`;
 
+  const providerName = paymentProvider === "stripe" ? "Stripe" : "PayPal";
+  const referenceParts = [
+    orderId ? `Order ${orderId}` : null,
+    paymentReference ? `${providerName} payment ${paymentReference}` : null,
+  ].filter(Boolean);
+  const referenceLine =
+    referenceParts.length > 0
+      ? `<p style="margin:16px 0 0;font-size:12px;color:#6b7280">${escapeHtml(
+          referenceParts.join(" · ")
+        )}</p>`
+      : "";
+
   const html = hasSignInLink
     ? `<div style="font-family:Arial,sans-serif;color:#111">
             <h2 style="margin:0 0 12px">Your mentorship purchase is confirmed</h2>
@@ -52,6 +72,7 @@ export function buildPurchaseConfirmationEmail({
             ${table}
             <p style="margin:0 0 16px"><a href="${signInUrl}" style="background:#111;color:#fff;padding:10px 14px;border-radius:6px;text-decoration:none">Open my dashboard</a></p>
             <p style="margin:8px 0 0;font-size:14px">This link is valid for 30 days. If it has expired, request a new one at <a href="${baseUrl}/sign-in">${baseUrl}/sign-in</a> using this email address.</p>
+            ${referenceLine}
           </div>`
     : `<div style="font-family:Arial,sans-serif;color:#111">
             <h2 style="margin:0 0 12px">Your mentorship purchase is confirmed</h2>
@@ -59,6 +80,7 @@ export function buildPurchaseConfirmationEmail({
             ${table}
             <p style="margin:0 0 16px"><a href="${baseUrl}/sign-up" style="background:#111;color:#fff;padding:10px 14px;border-radius:6px;text-decoration:none">Create your account</a></p>
             <p style="margin:8px 0 0;font-size:14px">Already have an account? <a href="${baseUrl}/sign-in">Sign in</a></p>
+            ${referenceLine}
           </div>`;
 
   return {

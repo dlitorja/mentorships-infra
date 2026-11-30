@@ -454,6 +454,7 @@ export default function AdminOrdersPage() {
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [detailMessage, setDetailMessage] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [manualProviderId, setManualProviderId] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1054,11 +1055,52 @@ export default function AdminOrdersPage() {
                     }
                   }}
                 >
-                  {reconciling
-                    ? "Working…"
-                    : detailOrder.status === "paid"
-                      ? "Repair buyer / re-check"
-                      : "Re-send fulfilment"}
+                  {reconciling ? "Working…" : "Re-send fulfilment"}
+                </Button>
+              ) : null}
+              {detailOrder.status === "pending" ? (
+                <Button
+                  variant="outline"
+                  disabled={canceling || reconciling}
+                  onClick={async () => {
+                    if (
+                      !window.confirm(
+                        "Cancel this pending order? It has not been paid. This cannot be undone."
+                      )
+                    ) {
+                      return;
+                    }
+                    setCanceling(true);
+                    setDetailMessage(null);
+                    try {
+                      const response = await fetch(
+                        `/api/admin/orders/${detailOrder.id}/cancel`,
+                        { method: "POST" }
+                      );
+                      const body = await response.json().catch(() => ({}));
+                      if (!response.ok) {
+                        setDetailMessage(body.error ?? "Could not cancel the order");
+                      } else {
+                        setDetailMessage("Order canceled.");
+                        const currentId = detailOrder.id;
+                        // The list is filtered by status, so the canceled row
+                        // may vanish from it; update the open details directly
+                        // instead of relying on `fetchOrders`.
+                        setDetailOrder((current) =>
+                          current && current.id === currentId
+                            ? { ...current, status: "canceled" }
+                            : current
+                        );
+                        await fetchOrders();
+                      }
+                    } catch {
+                      setDetailMessage("Could not cancel the order");
+                    } finally {
+                      setCanceling(false);
+                    }
+                  }}
+                >
+                  {canceling ? "Canceling…" : "Cancel order"}
                 </Button>
               ) : null}
               <Button variant="outline" onClick={() => setDetailOrder(null)}>

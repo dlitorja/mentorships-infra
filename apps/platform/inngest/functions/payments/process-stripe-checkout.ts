@@ -420,6 +420,12 @@ export const processStripeCheckout = inngest.createFunction(
         currency,
         baseUrl,
         signInUrl: signIn.ok ? signIn.url : null,
+        orderId,
+        paymentReference:
+          (typeof fullSession.payment_intent === "string"
+            ? fullSession.payment_intent
+            : null) ?? sessionId,
+        paymentProvider: "stripe",
       });
 
       const res = await sendEmail({

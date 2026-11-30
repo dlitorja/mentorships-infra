@@ -126,10 +126,14 @@ export function EmailMetricsTrendCard({ overlay }: Props): React.JSX.Element {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <TrendingUp className="h-5 w-5" />
-          Daily Volume Trend
+          Broadcast Volume Trend
         </CardTitle>
         <CardDescription>
-          Resend API counts over the last {overlay.windowDays} days. Each row
+          Resend <strong>broadcast</strong> metrics over the last{" "}
+          {overlay.windowDays} days. Resend&apos;s metrics API does not include
+          transactional emails sent by the app (purchase confirmations, refund
+          receipts, renewal notices), so a zero here is not proof that no email
+          was delivered — use Resend → Emails for a specific send. Each row
           below the chart compares the API bounce+complaint count against the
           webhook bounce+complaint count. Rows where the two counts differ by at
           least 10% are flagged yellow; at least 25% are red. The webhook count
@@ -144,7 +148,7 @@ export function EmailMetricsTrendCard({ overlay }: Props): React.JSX.Element {
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
           <div>
             <p className="text-xs uppercase text-muted-foreground tracking-wide">
-              API Delivery
+              Broadcast Delivery
             </p>
             <p className="text-2xl font-semibold">
               {overlay.totals.apiDelivery}
@@ -201,7 +205,7 @@ export function EmailMetricsTrendCard({ overlay }: Props): React.JSX.Element {
               <tr className="border-b text-left">
                 <th className="py-2 pr-4">Date</th>
                 <th className="py-2 pr-4">Severity</th>
-                <th className="py-2 pr-4 text-right">Delivery</th>
+                <th className="py-2 pr-4 text-right">Broadcast</th>
                 <th className="py-2 pr-4 text-right">Bounce %</th>
                 <th className="py-2 pr-4 text-right">Complaint %</th>
                 <th className="py-2 pr-4 text-right">Open %</th>
