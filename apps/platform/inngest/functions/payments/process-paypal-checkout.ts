@@ -315,6 +315,9 @@ export const processPayPalCheckout = inngest.createFunction(
         currency,
         baseUrl,
         signInUrl: signIn.ok ? signIn.url : null,
+        orderId,
+        paymentReference: captureId ?? null,
+        paymentProvider: "paypal",
       });
 
       const res = await sendEmail({

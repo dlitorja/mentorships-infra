@@ -90,6 +90,20 @@ export default async function AdminEmailHealthPage({
             </span>
           )}
         </p>
+        <div className="mt-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+          <strong>Scope:</strong> this page tracks Resend suppression events and{" "}
+          <em>broadcast</em> metrics. Transactional emails sent by the app
+          (purchase confirmations, refund receipts, renewal notices) are not
+          included in Resend&apos;s metrics API, so a zero delivery count here
+          is not proof that a specific email failed. Use Resend → Emails to
+          verify one send.
+          {overlay.sources.apiLatestIngestedAt > 0 ? (
+            <span className="block mt-1 text-xs text-muted-foreground">
+              API metrics last ingested{" "}
+              {formatTimestamp(overlay.sources.apiLatestIngestedAt)} (UTC).
+            </span>
+          ) : null}
+        </div>
         <div className="mt-4">
           <EmailHealthWindowPicker
             current={windowDays}

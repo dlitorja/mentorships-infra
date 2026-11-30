@@ -23,6 +23,19 @@ describe("buildPurchaseConfirmationEmail", () => {
     expect(html).not.toContain(">Sign in to your account</a>");
   });
 
+  it("includes the order id and payment reference", () => {
+    const { html } = buildPurchaseConfirmationEmail({
+      ...base,
+      signInUrl: "https://clerk.example.com/v1/tickets/accept?ticket=abc",
+      orderId: "js7ahgp23ra5y37cswb31mmdp18k6gf8",
+      paymentReference: "7UW8712139939904U",
+      paymentProvider: "paypal",
+    });
+
+    expect(html).toContain("Order js7ahgp23ra5y37cswb31mmdp18k6gf8");
+    expect(html).toContain("PayPal payment 7UW8712139939904U");
+  });
+
   it("falls back to account creation when no ticket URL is available", () => {
     const { html, hasSignInLink } = buildPurchaseConfirmationEmail({
       ...base,
