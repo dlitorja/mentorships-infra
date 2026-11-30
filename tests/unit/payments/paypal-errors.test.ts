@@ -31,6 +31,30 @@ describe("PayPal error surfacing", () => {
     expect(failure.message).toBe("Client Authentication failed");
   });
 
+  it("captures field details and the debug id from a 400", () => {
+    const failure = describeProviderError({
+      statusCode: 400,
+      result: {
+        name: "INVALID_REQUEST",
+        message: "Request is not well-formed, syntactically incorrect, or violates schema.",
+        debug_id: "debug-abc",
+        details: [
+          {
+            field: "/application_context/return_url",
+            issue: "INVALID_PARAMETER_VALUE",
+            description: "The URL is not valid.",
+          },
+        ],
+      },
+    });
+
+    expect(failure.code).toBe("INVALID_REQUEST");
+    expect(failure.statusCode).toBe(400);
+    expect(failure.debugId).toBe("debug-abc");
+    expect(failure.details[0]).toContain("/application_context/return_url");
+    expect(failure.details[0]).toContain("INVALID_PARAMETER_VALUE");
+  });
+
   it("falls back safely when the provider gives nothing", () => {
     const failure = describeProviderError({});
     expect(failure.code).toBeNull();

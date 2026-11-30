@@ -280,6 +280,10 @@ export const getOrdersForAdmin = query({
           provider: order.provider,
           totalAmount: order.totalAmount,
           currency: order.currency,
+          productId: order.productId ?? null,
+          failureCode: order.failureCode ?? null,
+          failureMessage: order.failureMessage ?? null,
+          failureDebugId: order.failureDebugId ?? null,
           createdAt: order._creationTime,
           payments: payments.map((p) => ({
             id: p._id,
@@ -342,6 +346,10 @@ export const getOrdersForAdminInternal = internalQuery({
           provider: order.provider,
           totalAmount: order.totalAmount,
           currency: order.currency,
+          productId: order.productId ?? null,
+          failureCode: order.failureCode ?? null,
+          failureMessage: order.failureMessage ?? null,
+          failureDebugId: order.failureDebugId ?? null,
           createdAt: order._creationTime,
           payments: payments.map((p) => ({
             id: p._id,
@@ -396,16 +404,34 @@ export const createOrderInternal = internalMutation({
     // dedupe across buyers.
     if (dedupeWindowMs && dedupeWindowMs > 0 && args.userId !== "guest") {
       const cutoff = Date.now() - dedupeWindowMs;
-      const pending = await ctx.db
-        .query("orders")
-        .withIndex("by_userId_status", (q) =>
-          q.eq("userId", args.userId).eq("status", "pending")
-        )
-        .collect();
+      // Include recent `failed` orders: a fast provider failure used to leave
+      // the first attempt non-pending, so a second click created a second
+      // failed order. Reusing and resetting it keeps one order (and one
+      // provider idempotency key) per click.
+      // Bound the read: pending orders are few, and only the newest failed
+      // ones can fall inside the window. Collecting the buyer's whole history
+      // made checkout work grow with every past purchase.
+      const [pending, failed] = await Promise.all([
+        ctx.db
+          .query("orders")
+          .withIndex("by_userId_status", (q) =>
+            q.eq("userId", args.userId).eq("status", "pending")
+          )
+          .order("desc")
+          .take(10),
+        ctx.db
+          .query("orders")
+          .withIndex("by_userId_status", (q) =>
+            q.eq("userId", args.userId).eq("status", "failed")
+          )
+          .order("desc")
+          .take(10),
+      ]);
 
-      const match = pending
+      const match = [...pending, ...failed]
         .filter(
           (row) =>
+            (row.status === "pending" || row.status === "failed") &&
             row.provider === args.provider &&
             row.totalAmount === args.totalAmount &&
             row.currency === currency &&
@@ -414,7 +440,18 @@ export const createOrderInternal = internalMutation({
         )
         .sort((a, b) => b._creationTime - a._creationTime)[0];
 
-      if (match) return match;
+      if (match) {
+        if (match.status === "failed") {
+          await ctx.db.patch(match._id, {
+            status: "pending",
+            failureCode: undefined,
+            failureMessage: undefined,
+            failureDebugId: undefined,
+          });
+          return await ctx.db.get(match._id);
+        }
+        return match;
+      }
     }
 
     const id = await ctx.db.insert("orders", {
@@ -450,6 +487,7 @@ export const updateOrder = mutation({
     status: v.optional(v.literal("failed")),
     failureCode: v.optional(v.string()),
     failureMessage: v.optional(v.string()),
+    failureDebugId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const order = await ctx.db.get(args.id);
@@ -464,6 +502,7 @@ export const updateOrder = mutation({
       ...updates,
       failureCode: updates.failureCode?.slice(0, 120),
       failureMessage: updates.failureMessage?.slice(0, 500),
+      failureDebugId: updates.failureDebugId?.slice(0, 200),
     });
     return await ctx.db.get(id);
   },

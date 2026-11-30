@@ -347,6 +347,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       code: failure.code,
       statusCode: failure.statusCode,
       message: failure.message,
+      details: failure.details,
+      debugId: failure.debugId,
     });
 
     if (orderId) {
@@ -356,7 +358,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           id: orderId as Id<"orders">,
           status: "failed",
           failureCode: failure.code ?? undefined,
-          failureMessage: failure.message,
+          failureMessage: failure.details.length
+            ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)
+            : failure.message,
+          failureDebugId: failure.debugId ?? undefined,
         });
       } catch (cleanupError) {
         console.error(`Failed to cleanup order ${orderId}:`, cleanupError);

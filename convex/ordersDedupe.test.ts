@@ -132,3 +132,35 @@ test("a failed order stores the provider failure", async () => {
   expect(updated?.failureCode).toBe("invalid_client");
   expect(updated?.failureMessage).toBe("Client Authentication failed");
 });
+
+test("a recently failed order is reused and reset instead of creating a second", async () => {
+  const t = convexTest(schema, modules);
+  const products = await seedProducts(t);
+
+  const args = {
+    userId: "user_student",
+    provider: "paypal" as const,
+    totalAmount: "5.00",
+    currency: "usd",
+    productId: products.first,
+    dedupeWindowMs: 60_000,
+  };
+
+  const first = await t.mutation(internal.orders.createOrderInternal, args);
+  await t.mutation(api.orders.updateOrder, {
+    id: first!._id,
+    status: "failed",
+    failureCode: "INVALID_REQUEST",
+    failureMessage: "Request is not well-formed",
+  });
+
+  const second = await t.mutation(internal.orders.createOrderInternal, args);
+
+  expect(second?._id).toBe(first?._id);
+  expect(second?.status).toBe("pending");
+  expect(second?.failureCode).toBeUndefined();
+  expect(second?.failureMessage).toBeUndefined();
+
+  const orders = await t.run(async (ctx) => ctx.db.query("orders").collect());
+  expect(orders).toHaveLength(1);
+});

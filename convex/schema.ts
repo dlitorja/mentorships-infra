@@ -320,6 +320,8 @@ export default defineSchema({
     // (e.g. `invalid_client`); secrets are never written here.
     failureCode: v.optional(v.string()),
     failureMessage: v.optional(v.string()),
+    // Provider debug id (PayPal `debug_id`) for support escalation.
+    failureDebugId: v.optional(v.string()),
   }).index("by_userId", ["userId"])
     .index("by_status", ["status"])
     .index("by_userId_status", ["userId", "status"]),

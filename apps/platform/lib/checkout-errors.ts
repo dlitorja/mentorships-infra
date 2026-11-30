@@ -10,6 +10,10 @@ export type ProviderFailure = {
   code: string | null;
   message: string;
   statusCode: number | null;
+  /** Provider field-level issues, e.g. `return_url: invalid_uri`. */
+  details: string[];
+  /** PayPal `debug_id` / Stripe request id, for support escalation. */
+  debugId: string | null;
 };
 
 function firstString(...values: unknown[]): string | null {
@@ -37,14 +41,15 @@ export function describeProviderError(error: unknown): ProviderFailure {
 
   const payload = candidate?.result ?? candidate?.body ?? candidate?.response ?? null;
 
-  const details = Array.isArray((payload as { details?: unknown } | null)?.details)
-    ? ((payload as { details: Array<Record<string, unknown>> }).details)
+  const rawDetails = (payload as { details?: unknown } | null)?.details;
+  const detailEntries: Array<Record<string, unknown>> = Array.isArray(rawDetails)
+    ? (rawDetails as Array<Record<string, unknown>>)
     : [];
 
   const code = firstString(
     (payload as Record<string, unknown> | null)?.name,
     (payload as Record<string, unknown> | null)?.error,
-    details[0]?.issue,
+    detailEntries[0]?.issue,
     candidate?.code
   );
 
@@ -52,7 +57,7 @@ export function describeProviderError(error: unknown): ProviderFailure {
     firstString(
       (payload as Record<string, unknown> | null)?.message,
       (payload as Record<string, unknown> | null)?.error_description,
-      details[0]?.description,
+      detailEntries[0]?.description,
       candidate?.message
     ) ?? "Provider request failed";
 
@@ -63,5 +68,24 @@ export function describeProviderError(error: unknown): ProviderFailure {
         ? candidate.status
         : null;
 
-  return { code, message: message.slice(0, 500), statusCode };
+  const details = detailEntries.slice(0, 5).map((row) => {
+    const field = firstString(row.field, row.parameter);
+    const issue = firstString(row.issue, row.code);
+    const description = firstString(row.description, row.message);
+    return [field, issue, description].filter(Boolean).join(": ");
+  });
+
+  const debugId = firstString(
+    (payload as Record<string, unknown> | null)?.debug_id,
+    (payload as Record<string, unknown> | null)?.request_id,
+    (candidate as { requestId?: unknown } | null)?.requestId
+  );
+
+  return {
+    code,
+    message: message.slice(0, 500),
+    statusCode,
+    details,
+    debugId,
+  };
 }

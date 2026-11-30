@@ -175,7 +175,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         },
         // `order_id` is PayPal's order id (used by the capture call);
         // `checkout_order_id` is our Convex order id (used to poll fulfilment).
-        `${baseUrl}/checkout/success?order_id={ORDER_ID}&checkout_order_id=${encodeURIComponent(orderId)}${createdNewUser ? "&new=1" : ""}${userIdForOrder === "guest" ? "&guest=1" : ""}`,
+        // PayPal appends `token` (the PayPal order id) and `PayerID` to this
+        // URL itself. Embedding a literal `{ORDER_ID}` here made `return_url`
+        // fail PayPal's `uri` format check and rejected the whole order with
+        // INVALID_REQUEST.
+        `${baseUrl}/checkout/success?checkout_order_id=${encodeURIComponent(orderId)}${createdNewUser ? "&new=1" : ""}${userIdForOrder === "guest" ? "&guest=1" : ""}`,
         cancelUrl,
         { paypalRequestId: orderId }
       );
@@ -202,6 +206,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       code: failure.code,
       statusCode: failure.statusCode,
       message: failure.message,
+      details: failure.details,
+      debugId: failure.debugId,
     });
 
     if (orderId) {
@@ -211,7 +217,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           id: orderId as Id<"orders">,
           status: "failed",
           failureCode: failure.code ?? undefined,
-          failureMessage: failure.message,
+          failureMessage: failure.details.length
+            ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)
+            : failure.message,
+          failureDebugId: failure.debugId ?? undefined,
         });
       } catch (cleanupError) {
         console.error(`Failed to cleanup order ${orderId}:`, cleanupError);

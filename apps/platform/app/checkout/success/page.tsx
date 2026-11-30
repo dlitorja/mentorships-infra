@@ -19,6 +19,7 @@ import Link from "next/link";
 import { queryKeys } from "@/lib/queries/query-keys";
 import { getCheckoutStatus } from "@/lib/queries/api-client";
 import { useUser } from "@clerk/nextjs";
+import { resolveCheckoutParams } from "./params";
 
 type Phase = "processing" | "ready" | "closed" | "failed" | "timeout";
 
@@ -42,16 +43,14 @@ async function capturePayPalOrder(orderId: string): Promise<{ success: boolean; 
 function CheckoutSuccessContent(): React.JSX.Element {
   const searchParams = useSearchParams();
 
-  // Our Convex order id drives every status read. The provider-specific ids
-  // (`session_id`, PayPal's `order_id`) are only used for the provider call.
-  const orderId =
-    searchParams?.get("checkout_order_id") || searchParams?.get("order_id") || null;
-  const paypalOrderId = searchParams?.get("order_id") || null;
-  const stripeSessionId = searchParams?.get("session_id") || null;
-  const isNew = searchParams?.get("new") === "1";
-  const isGuest = searchParams?.get("guest") === "1";
-  const magicLinkFailed = searchParams?.get("magic_link_failed") === "1";
-  const isPayPalReturn = Boolean(paypalOrderId) && !stripeSessionId;
+  const {
+    orderId,
+    paypalOrderId,
+    isPayPalReturn,
+    isNew,
+    isGuest,
+    magicLinkFailed,
+  } = resolveCheckoutParams(searchParams);
 
   const { isSignedIn } = useUser();
   const [phase, setPhase] = useState<Phase>("processing");
