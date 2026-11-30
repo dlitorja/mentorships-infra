@@ -66,6 +66,41 @@ describe("StudentsPage", () => {
     expect(screen.getByText("Showing 1–2 of 22")).toBeInTheDocument();
   });
 
+  it("shows a refunded pack as refunded, not as remaining sessions", async () => {
+    mocks.getAdminStudents.mockResolvedValue(
+      response(
+        [
+          student({
+            userId: "user_refunded",
+            email: "refunded@example.com",
+            firstName: "Refunded",
+            lastName: "Student",
+            sessionPacks: [
+              {
+                id: "pack_refunded",
+                instructorId: "inst_1",
+                instructorName: "Peter Mohrbacher",
+                instructorSlug: "peter",
+                totalSessions: 1,
+                remainingSessions: 1,
+                status: "refunded",
+                purchasedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+              },
+            ],
+          }),
+        ],
+        1
+      )
+    );
+
+    renderWithProviders(<StudentsPage />);
+
+    expect(await screen.findByText(/Peter Mohrbacher: Refunded/)).toBeInTheDocument();
+    // A closed pack must not advertise remaining sessions.
+    expect(screen.queryByText(/1\/1 remaining/)).not.toBeInTheDocument();
+  });
+
   it("never renders a raw Clerk id as the headline", async () => {
     mocks.getAdminStudents.mockResolvedValue(
       response([student({ userId: "user_no_name_9Q", email: null })], 1)

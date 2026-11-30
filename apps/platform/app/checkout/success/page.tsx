@@ -84,7 +84,6 @@ function CheckoutSuccessContent(): React.JSX.Element {
     orderId,
     paypalOrderId,
     isPayPalReturn,
-    isNew,
     isGuest,
     magicLinkFailed,
   } = resolveCheckoutParams(searchParams);
@@ -367,76 +366,71 @@ function CheckoutSuccessContent(): React.JSX.Element {
 
         {!missingOrder && effectivePhase === "ready" && (
           <>
-            {magicLinkFailed && (
-              <div className="bg-destructive/10 border border-destructive/20 text-destructive text-sm p-3 rounded-lg">
-                We couldn&apos;t send your login link automatically. Sign in or create an
-                account with the email you used at checkout.
-              </div>
-            )}
-
             <div className="bg-muted/50 p-4 rounded-lg space-y-2 text-sm">
               <p className="font-medium">What&apos;s next</p>
               <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                <li>Check your email for the confirmation and onboarding invite</li>
+                <li>Open the sign-in link in your email</li>
                 <li>Complete the short questionnaire so your instructor knows where to start</li>
                 <li>Book your first session from the dashboard</li>
               </ul>
             </div>
 
-            <div className="flex flex-col gap-2">
-              {!isSignedIn ? (
-                isNew && !isGuest ? (
-                  <>
-                    <div className="text-sm text-muted-foreground">
-                      {magicLinkFailed ? (
-                        <p>Sign in or create an account to open your pack.</p>
-                      ) : (
-                        <p>
-                          Check your email — we&apos;ve sent you a login link to open your
-                          pack.
-                        </p>
-                      )}
-                    </div>
-                    <Button asChild className="w-full">
-                      <Link href="/sign-in">
-                        {magicLinkFailed ? "Sign In" : "Check your email for login link"}
-                      </Link>
-                    </Button>
-                    <Button asChild variant="outline" className="w-full">
-                      <Link href="/sign-up">Create an account instead</Link>
-                    </Button>
-                  </>
-                ) : isGuest ? (
-                  <>
-                    <div className="text-sm text-muted-foreground">
-                      <p>
-                        Check your email — we&apos;ve sent you a login link to open your
-                        pack.
-                      </p>
-                    </div>
-                    <Button asChild className="w-full">
-                      <Link href="/sign-in">Sign In</Link>
-                    </Button>
-                    <Button asChild variant="outline" className="w-full">
-                      <Link href="/sign-up">Create an account instead</Link>
-                    </Button>
-                  </>
-                ) : (
-                  <>
-                    <Button asChild className="w-full">
-                      <Link href="/sign-in">Sign In to Your Account</Link>
-                    </Button>
-                    <Button asChild variant="outline" className="w-full">
-                      <Link href="/sign-up">Create an Account</Link>
-                    </Button>
-                  </>
-                )
-              ) : (
+            {isSignedIn ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-muted-foreground">
+                  Your pack is linked to this account.
+                </p>
                 <Button asChild className="w-full">
                   <Link href="/dashboard">Go to Dashboard</Link>
                 </Button>
-              )}
-            </div>
+              </div>
+            ) : isGuest ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-muted-foreground">
+                  Checkout completed as a guest, so this purchase isn&apos;t attached
+                  to a sign-in yet. Create your account with the email you paid with
+                  to open it.
+                </p>
+                <Button asChild className="w-full">
+                  <Link href="/sign-up">Create your account</Link>
+                </Button>
+                <p className="text-xs text-muted-foreground text-center">
+                  Already have an account?{" "}
+                  <Link href="/sign-in" className="underline">
+                    Sign in
+                  </Link>
+                </p>
+              </div>
+            ) : magicLinkFailed ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-muted-foreground">
+                  We couldn&apos;t send the sign-in link automatically. Sign in
+                  with the email you paid with and we&apos;ll send you a code.
+                </p>
+                <Button asChild className="w-full">
+                  <Link href="/sign-in">Sign in with your email</Link>
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="rounded-md border bg-muted/40 p-3 text-sm">
+                  <p className="font-medium">Check your email to open your pack</p>
+                  <p className="mt-1 text-muted-foreground">
+                    Open the email we sent to the address you used at checkout. It
+                    contains your receipt; if it includes a sign-in link, that link
+                    opens your pack and stays valid for 30 days. If you don&apos;t
+                    see a link, sign in with your email and we&apos;ll send a code.
+                  </p>
+                </div>
+                <p className="text-xs text-muted-foreground text-center">
+                  Link expired or didn&apos;t arrive?{" "}
+                  <Link href="/sign-in" className="underline">
+                    Sign in
+                  </Link>{" "}
+                  with your email.
+                </p>
+              </div>
+            )}
           </>
         )}
 

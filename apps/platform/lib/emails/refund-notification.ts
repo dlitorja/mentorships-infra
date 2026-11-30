@@ -17,6 +17,16 @@ type RefundNotificationInput = {
   sessionPack: { instructorId?: string | null } | null;
   /** The amount returned by THIS refund, not the running total. */
   refundAmount: string;
+  refundType?: "full" | "partial";
+  /** The payment's original amount, before any refund. */
+  originalAmount?: string | null;
+  /** Total refunded including this one. */
+  refundedTotal?: string | null;
+  /** Still refundable after this one. */
+  remainingRefundable?: string | null;
+  /** Whether a full refund closed the pack (undefined when unknown). */
+  packClosed?: boolean | null;
+  workspaceEnded?: boolean | null;
   customReason: string;
   /** Provider refund / charge id for the student's records. */
   providerReference: string | null;
@@ -46,6 +56,12 @@ export async function sendRefundNotification({
   payment,
   sessionPack,
   refundAmount,
+  refundType,
+  originalAmount,
+  refundedTotal,
+  remainingRefundable,
+  packClosed,
+  workspaceEnded,
   customReason,
   providerReference,
   idempotencyKey,
@@ -93,6 +109,12 @@ export async function sendRefundNotification({
       studentName: studentName ?? email,
       instructorName: instructorName ?? "your instructor",
       refundAmount,
+      refundType,
+      originalAmount,
+      refundedTotal,
+      remainingRefundable,
+      packClosed,
+      workspaceEnded,
       currency: (payment.currency ?? "usd").toString(),
       reason: "Other",
       customReason,
