@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pickInstructorName } from "@/lib/admin/refund-instructor-name";
 import { z } from "zod";
 import { api } from "@/convex/_generated/api";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
@@ -8,8 +7,7 @@ import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { requireRoleForApi } from "@/lib/auth-helpers";
 import { stripe } from "@/lib/stripe";
 import { createPayPalRefund } from "@mentorships/payments";
-import { buildRefundEmail } from "@/lib/emails/refund-email";
-import { sendEmail } from "@/lib/email";
+import { sendRefundNotification } from "@/lib/emails/refund-notification";
 import { convexServerCall } from "@/lib/convex-server-call";
 
 const refundReasons = [
@@ -199,12 +197,18 @@ export async function POST(req: NextRequest) {
     // here must not report the refund as failed (that would invite a retry and
     // a double refund). It is logged and returned so support can finish by hand.
     let bookingClosedOut = false;
+    // Fetched once: the close-out below and the receipt email both use it.
+    let sessionPack: any = null;
+    try {
+      sessionPack = await convexServerCall<any>("/session-packs/get-by-payment-id", {
+        paymentId,
+      });
+    } catch (packError) {
+      console.error("Refund recorded but the pack lookup failed:", packError);
+    }
+
     if (updatedPayment?.status === "refunded") {
       try {
-        const sessionPack = await convexServerCall<any>("/session-packs/get-by-payment-id", {
-          paymentId,
-        });
-
         if (sessionPack) {
           // Shared with the provider webhook. It owns the pack state, seat
           // release, and inventory restore, and is idempotent — so the admin
@@ -219,60 +223,24 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Resolve the student from the ORDER OWNER (Clerk id / `email:`
+    // placeholder), not from the Convex `users` row. An order placed before the
+    // guest-buyer upsert existed has no row, and the old check silently skipped
+    // the receipt — which is what happened to refund 3YC92431KK770832H.
     try {
-      const order = await convex.query(api.orders.getOrderById, {
-        id: payment.orderId as Id<"orders">,
+      await sendRefundNotification({
+        source: "admin/refunds",
+        provider: payment.provider,
+        payment: updatedPayment ?? payment,
+        sessionPack,
+        // This route refunds `refundAmountStr` for this request.
+        refundAmount: refundAmountStr,
+        customReason:
+          reason === "Other"
+            ? customReason || "Refund requested"
+            : reason,
+        providerReference: providerRefundId,
       });
-
-      if (order) {
-        const user = await convex.query(api.users.getUserByUserId, {
-          userId: order.userId,
-        });
-
-        if (user?.email) {
-          // The student is a person, not an inbox: greet them by name when we
-          // have one. The instructor comes from the pack this payment created —
-          // "Your Instructor" made a papered-over email look automated.
-          const studentName =
-            [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email;
-          let instructorName = "your instructor";
-          try {
-            const packs = await convex.query(api.admin.getStudentsForAdmin, {
-              userIds: [order.userId],
-            });
-            instructorName = pickInstructorName(
-              (packs?.items ?? []).flatMap((student) =>
-                (student.sessionPacks ?? []).map((pack) => pack.instructorName)
-              )
-            );
-          } catch (err) {
-            console.error("[admin/refunds] Could not resolve instructor name:", err);
-          }
-
-          const refundEmail = buildRefundEmail({
-            studentName,
-            instructorName,
-            refundAmount: refundAmountStr,
-            currency,
-            reason,
-            customReason: customReason || null,
-            dashboardUrl: process.env.NEXT_PUBLIC_URL
-              ? `${process.env.NEXT_PUBLIC_URL}/dashboard`
-              : "https://huckleberry.art/dashboard",
-            provider: payment.provider,
-            providerReference: providerRefundId,
-          });
-
-          await sendEmail({
-            to: user.email,
-            subject: refundEmail.subject,
-            html: refundEmail.html,
-            text: refundEmail.text,
-            headers: refundEmail.headers,
-            kind: "transactional",
-          });
-        }
-      }
     } catch (emailError) {
       console.error("Failed to send refund email:", emailError);
     }

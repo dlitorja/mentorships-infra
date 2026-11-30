@@ -8,6 +8,47 @@ import { isForbiddenError, isUnauthorizedError } from "@/lib/errors";
 import { inngest } from "@/inngest/client";
 import { stripe } from "@/lib/stripe";
 
+type BuyerRepair = { email: string; userId: string } | null;
+
+/**
+ * Upserts the Convex `users` row for an order's Clerk owner.
+ *
+ * Guest checkout used to write the order without a Convex row (the upsert
+ * landed later), and the fulfilment worker exits on paid orders, so a rerun
+ * never repaired it. Resolving the Clerk user here fixes Admin, the workspace
+ * owner, and the refund receipt recipient for those orders.
+ */
+async function repairBuyer(order: { userId?: string }): Promise<BuyerRepair> {
+  if (typeof order.userId !== "string" || !order.userId.startsWith("user_")) {
+    return null;
+  }
+
+  try {
+    const clerk = await clerkClient();
+    const user = await clerk.users.getUser(order.userId);
+    const email =
+      user.emailAddresses.find(
+        (entry) => entry.id === user.primaryEmailAddressId
+      )?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
+
+    if (!email) return null;
+
+    await convexServerCall("/users/create", {
+      userId: order.userId,
+      clerkId: order.userId,
+      email,
+      firstName: user.firstName ?? undefined,
+      lastName: user.lastName ?? undefined,
+      role: "student",
+    });
+
+    return { email, userId: order.userId };
+  } catch (error) {
+    console.error("Recovery could not upsert the buyer:", error);
+    return null;
+  }
+}
+
 /**
  * POST /api/admin/orders/[id]/reconcile
  *
@@ -35,8 +76,37 @@ export async function POST(
     if (!order) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
+    // Older orders can predate the checkout-time buyer upsert; resolve the
+    // Clerk user now so Admin stops showing "Unknown". This must run for paid
+    // orders too — the fulfilment worker exits at `status === "paid"`, so the
+    // only way to repair a stuck buyer record is from here.
+    const buyer = await repairBuyer(order);
+
     if (order.status === "paid") {
-      return NextResponse.json({ alreadyFulfilled: true });
+      // Re-sending fulfilment would be a no-op (the worker returns early on a
+      // paid order), so report the real entitlement state instead of pretending
+      // to send something.
+      const status = await convexServerCall<any>("/orders/checkout-status", {
+        id,
+      }).catch(() => null);
+      const ready =
+        status?.orderStatus === "paid" &&
+        status?.paymentStatus === "completed" &&
+        status?.packStatus === "active" &&
+        status?.hasWorkspace &&
+        (status?.seatStatus === "active" || status?.seatStatus === "grace");
+
+      return NextResponse.json({
+        alreadyFulfilled: true,
+        buyerRepaired: Boolean(buyer?.email),
+        fulfilled: ready,
+        ...(ready
+          ? {}
+          : {
+              warning:
+                "Order is paid but its entitlement is incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
+            }),
+      });
     }
 
     // Single-flight: two admins must not start two workers for one order.
@@ -64,31 +134,6 @@ export async function POST(
       }
       return NextResponse.json({ error }, { status });
     }
-    // Older orders can predate the checkout-time buyer upsert; resolve the
-    // Clerk user now so Admin stops showing "Unknown" after a recovery.
-    if (typeof order.userId === "string" && order.userId.startsWith("user_")) {
-      try {
-        const clerk = await clerkClient();
-        const user = await clerk.users.getUser(order.userId);
-        const email =
-          user.emailAddresses.find(
-            (entry) => entry.id === user.primaryEmailAddressId
-          )?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
-        if (email) {
-          await convexServerCall("/users/create", {
-            userId: order.userId,
-            clerkId: order.userId,
-            email,
-            firstName: user.firstName ?? undefined,
-            lastName: user.lastName ?? undefined,
-            role: "student",
-          });
-        }
-      } catch (error) {
-        console.error("Recovery could not upsert the buyer:", error);
-      }
-    }
-
     // A pasted reference is only a candidate until the provider payload proves
     // it belongs to THIS order; persisting first could attach another buyer's
     // transaction to this row.

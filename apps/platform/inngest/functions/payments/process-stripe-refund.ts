@@ -2,7 +2,7 @@ import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportInfo } from "@/lib/observability";
-import { sendRefundNotification } from "./refund-notification";
+import { sendRefundNotification } from "@/lib/emails/refund-notification";
 
 /**
  * Processes a Stripe refund for a mentorship purchase.

@@ -3,7 +3,7 @@ import { Id } from "@/convex/_generated/dataModel";
 import { getPayPalRefund } from "@mentorships/payments";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError, reportInfo } from "@/lib/observability";
-import { sendRefundNotification } from "./refund-notification";
+import { sendRefundNotification } from "@/lib/emails/refund-notification";
 
 /**
  * Processes a PayPal refund for a mentorship purchase.
@@ -137,10 +137,33 @@ export const processPayPalRefund = inngest.createFunction(
     const updatedPayment = recorded.payment;
     const appliedDelta = Number(recorded.applied ?? 0);
 
+    const sessionPack = await step.run("get-session-pack", async () => {
+      return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+        paymentId: payment._id,
+      });
+    });
+
+    // Send the receipt even when this event was already recorded. PayPal echoes
+    // a refund the admin route created; if the admin route's own send was
+    // skipped (e.g. no Convex `users` row), the echo is the only chance to
+    // email the student. The helper's idempotency key makes a duplicate a
+    // no-op.
+    await step.run("send-refund-email", async () => {
+      return await sendRefundNotification({
+        source: "inngest:process-paypal-refund",
+        provider: "paypal",
+        payment: updatedPayment,
+        sessionPack,
+        refundAmount: delta.toFixed(2),
+        customReason: "Refunded by PayPal",
+        providerReference: refundId ?? captureId,
+      });
+    });
+
     if (!Number.isFinite(appliedDelta) || appliedDelta <= 0) {
       await reportInfo({
         source: "inngest:process-paypal-refund",
-        message: "Refund already recorded; skipping",
+        message: "Refund already recorded; skipping money/close-out steps",
         level: "info",
         context: {
           captureId,
@@ -166,24 +189,6 @@ export const processPayPalRefund = inngest.createFunction(
           refundedAmount: updatedPayment.refundedAmount ?? null,
           updatedAt: Date.now(),
         },
-      });
-    });
-
-    const sessionPack = await step.run("get-session-pack", async () => {
-      return await convexServerCall<any>("/session-packs/get-by-payment-id", {
-        paymentId: payment._id,
-      });
-    });
-
-    await step.run("send-refund-email", async () => {
-      return await sendRefundNotification({
-        source: "inngest:process-paypal-refund",
-        provider: "paypal",
-        payment: updatedPayment,
-        sessionPack,
-        refundAmount: appliedDelta.toFixed(2),
-        customReason: "Refunded by PayPal",
-        providerReference: refundId ?? captureId,
       });
     });
 

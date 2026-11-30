@@ -62,7 +62,10 @@ type Order = {
     status: string;
     expiresAt: number | null;
     seatId?: string | null;
+    seatStatus?: string | null;
     workspaceId?: string | null;
+    workspaceName?: string | null;
+    workspaceEndedAt?: number | null;
   }[];
 };
 
@@ -837,6 +840,15 @@ export default function AdminOrdersPage() {
                       {buyerSecondary(detailOrder)}
                     </div>
                   ) : null}
+                  {!detailOrder.userName && !detailOrder.userEmail ? (
+                    <div className="mt-1 text-[11px] text-muted-foreground">
+                      No Convex buyer record yet — use “Repair buyer” below.
+                    </div>
+                  ) : null}
+                  {/* Clerk id stays secondary, per the display convention. */}
+                  <div className="mt-1 font-mono text-[10px] text-muted-foreground/70 break-all">
+                    {detailOrder.userId}
+                  </div>
                 </div>
                 <div>
                   <div className="text-xs text-muted-foreground">Amount</div>
@@ -902,13 +914,28 @@ export default function AdminOrdersPage() {
                       <li key={pack.id}>
                         {pack.instructorName ?? "Instructor"}:{" "}
                         {pack.remainingSessions}/{pack.totalSessions} · {pack.status}
+                        {pack.seatStatus ? (
+                          <span className="text-muted-foreground">
+                            {" "}· seat {pack.seatStatus}
+                          </span>
+                        ) : null}
                         {pack.workspaceId ? (
-                          <a
-                            className="ml-2 text-blue-600 hover:underline"
-                            href={`/admin/workspaces/${pack.workspaceId}`}
-                          >
-                            Workspace
-                          </a>
+                          <span className="ml-2">
+                            <a
+                              className="text-blue-600 hover:underline"
+                              href={`/admin/workspaces/${pack.workspaceId}`}
+                            >
+                              Workspace
+                            </a>
+                            {pack.workspaceEndedAt ? (
+                              <span className="text-muted-foreground">
+                                {" "}· ended{" "}
+                                {new Date(pack.workspaceEndedAt).toLocaleDateString()}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground"> · active</span>
+                            )}
+                          </span>
                         ) : null}
                       </li>
                     ))}
@@ -940,12 +967,14 @@ export default function AdminOrdersPage() {
               ) : null}
             </div>
             <DialogFooter>
-              {detailOrder.status === "pending" ? (
+              {detailOrder.status === "pending" || detailOrder.status === "paid" ? (
                 <Button
                   variant="secondary"
                   disabled={
                     reconciling ||
-                    (!detailOrder.providerOrderId && !manualProviderId.trim())
+                    (detailOrder.status === "pending" &&
+                      !detailOrder.providerOrderId &&
+                      !manualProviderId.trim())
                   }
                   onClick={async () => {
                     setReconciling(true);
@@ -967,6 +996,25 @@ export default function AdminOrdersPage() {
                       const body = await response.json().catch(() => ({}));
                       if (!response.ok) {
                         setDetailMessage(body.error ?? "Could not re-send fulfilment");
+                      } else if (body.alreadyFulfilled) {
+                        // Paid order: the worker exits before re-running, so
+                        // this path only repairs the buyer and re-checks the
+                        // entitlement.
+                        setDetailMessage(
+                          body.warning
+                            ? body.warning
+                            : body.buyerRepaired
+                              ? "Buyer record repaired. The order was already fulfilled."
+                              : "Already fulfilled."
+                        );
+                        const currentId = detailOrder.id;
+                        const items = await fetchOrders();
+                        const updated = items?.find((row) => row.id === currentId);
+                        if (updated) {
+                          setDetailOrder((current) =>
+                            current && current.id === currentId ? updated : current
+                          );
+                        }
                       } else if (body.fulfilled) {
                         setDetailMessage(
                           "Fulfilled. The pack and workspace are now linked."
@@ -1003,7 +1051,11 @@ export default function AdminOrdersPage() {
                     }
                   }}
                 >
-                  {reconciling ? "Re-sending…" : "Re-send fulfilment"}
+                  {reconciling
+                    ? "Working…"
+                    : detailOrder.status === "paid"
+                      ? "Repair buyer / re-check"
+                      : "Re-send fulfilment"}
                 </Button>
               ) : null}
               <Button variant="outline" onClick={() => setDetailOrder(null)}>

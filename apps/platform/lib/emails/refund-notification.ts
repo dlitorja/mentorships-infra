@@ -53,7 +53,7 @@ export async function sendRefundNotification({
     let studentName: string | null = null;
 
     if (order.userId.startsWith("email:")) {
-      email = order.userId.slice("email:".length);
+      email = order.userId.slice("email:".length).trim().toLowerCase();
     } else if (order.userId.startsWith("user_")) {
       const clerk = await resolveClerkClient();
       const user = await clerk.users.getUser(order.userId);
@@ -62,7 +62,9 @@ export async function sendRefundNotification({
           user.emailAddresses.find(
             (entry) => entry.id === user.primaryEmailAddressId
           )?.emailAddress ?? user.emailAddresses[0]?.emailAddress
-        ) ?? null;
+        )
+          ?.trim()
+          .toLowerCase() ?? null;
       studentName =
         [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || null;
     }
