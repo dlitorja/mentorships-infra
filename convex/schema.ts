@@ -315,6 +315,12 @@ export default defineSchema({
     legacyId: v.optional(v.string()),
     // What was bought. Checkout dedupe and revenue reporting both need it.
     productId: v.optional(v.id("products")),
+    // Provider-side identifier: PayPal order id or Stripe Checkout session id.
+    // Lets support match an order to a dashboard record and lets the admin
+    // re-send fulfilment for a stuck pending order.
+    providerOrderId: v.optional(v.string()),
+    providerStatus: v.optional(v.string()),
+    lastReconciledAt: v.optional(v.number()),
     // Provider failure, recorded server-side so a failed checkout is
     // diagnosable without digging through deployment logs. Codes are safe
     // (e.g. `invalid_client`); secrets are never written here.

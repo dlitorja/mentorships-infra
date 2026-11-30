@@ -258,19 +258,35 @@ export const getOrdersForAdmin = query({
         const payments = paymentsByOrderId.get(order._id as string) ?? [];
         const paymentIds = new Set(payments.map((payment) => payment._id as string));
 
-        const packs = packsForOrder(order, paymentIds).map((pack) => {
-          const instructor = instructorById.get(pack.instructorId as string);
-          return {
-            id: pack._id,
-            instructorId: pack.instructorId,
-            instructorName: instructor?.name ?? null,
-            instructorSlug: instructor?.slug ?? null,
-            totalSessions: pack.totalSessions,
-            remainingSessions: pack.remainingSessions,
-            status: pack.status,
-            expiresAt: pack.expiresAt ?? null,
-          };
-        });
+        const packs = await Promise.all(
+          packsForOrder(order, paymentIds).map(async (pack) => {
+            const instructor = instructorById.get(pack.instructorId as string);
+            const seat = await ctx.db
+              .query("seatReservations")
+              .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", pack._id))
+              .first();
+            const workspace = seat
+              ? await ctx.db
+                  .query("workspaces")
+                  .withIndex("by_seatReservationId", (q) =>
+                    q.eq("seatReservationId", seat._id)
+                  )
+                  .first()
+              : null;
+            return {
+              id: pack._id,
+              instructorId: pack.instructorId,
+              instructorName: instructor?.name ?? null,
+              instructorSlug: instructor?.slug ?? null,
+              totalSessions: pack.totalSessions,
+              remainingSessions: pack.remainingSessions,
+              status: pack.status,
+              expiresAt: pack.expiresAt ?? null,
+              seatId: seat?._id ?? null,
+              workspaceId: workspace?._id ?? null,
+            };
+          })
+        );
 
         return {
           id: order._id,
@@ -281,10 +297,13 @@ export const getOrdersForAdmin = query({
           totalAmount: order.totalAmount,
           currency: order.currency,
           productId: order.productId ?? null,
+          providerOrderId: order.providerOrderId ?? null,
+          providerStatus: order.providerStatus ?? null,
           failureCode: order.failureCode ?? null,
           failureMessage: order.failureMessage ?? null,
           failureDebugId: order.failureDebugId ?? null,
           createdAt: order._creationTime,
+          packs,
           payments: payments.map((p) => ({
             id: p._id,
             provider: p.provider,
@@ -294,7 +313,6 @@ export const getOrdersForAdmin = query({
             status: p.status,
             refundedAmount: p.refundedAmount,
           })),
-          packs,
         };
       })
     );
@@ -338,6 +356,42 @@ export const getOrdersForAdminInternal = internalQuery({
           .withIndex("by_orderId", (q) => q.eq("orderId", order._id))
           .collect();
 
+        // Pack/seat/workspace links so an admin can move from a stuck order to
+        // the entitlement it should have created.
+        const packs = [];
+        for (const payment of payments) {
+          const pack = await ctx.db
+            .query("sessionPacks")
+            .withIndex("by_paymentId", (q) => q.eq("paymentId", payment._id))
+            .first();
+          if (!pack) continue;
+
+          const instructor = await ctx.db.get(pack.instructorId);
+          const seat = await ctx.db
+            .query("seatReservations")
+            .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", pack._id))
+            .first();
+          const workspace = seat
+            ? await ctx.db
+                .query("workspaces")
+                .withIndex("by_seatReservationId", (q) =>
+                  q.eq("seatReservationId", seat._id)
+                )
+                .first()
+            : null;
+
+          packs.push({
+            id: pack._id,
+            instructorId: pack.instructorId,
+            instructorName: instructor?.name ?? null,
+            remainingSessions: pack.remainingSessions,
+            totalSessions: pack.totalSessions,
+            status: pack.status,
+            seatId: seat?._id ?? null,
+            workspaceId: workspace?._id ?? null,
+          });
+        }
+
         return {
           id: order._id,
           userId: order.userId,
@@ -347,10 +401,13 @@ export const getOrdersForAdminInternal = internalQuery({
           totalAmount: order.totalAmount,
           currency: order.currency,
           productId: order.productId ?? null,
+          providerOrderId: order.providerOrderId ?? null,
+          providerStatus: order.providerStatus ?? null,
           failureCode: order.failureCode ?? null,
           failureMessage: order.failureMessage ?? null,
           failureDebugId: order.failureDebugId ?? null,
           createdAt: order._creationTime,
+          packs,
           payments: payments.map((p) => ({
             id: p._id,
             provider: p.provider,
@@ -505,6 +562,42 @@ export const updateOrder = mutation({
       failureDebugId: updates.failureDebugId?.slice(0, 200),
     });
     return await ctx.db.get(id);
+  },
+});
+
+/**
+ * Stores the provider-side reference for an order. Service-key only: the
+ * checkout routes call it right after creating the Stripe session / PayPal
+ * order, so support can match a stuck order to the provider dashboard and the
+ * admin reconcile action can re-fetch it.
+ */
+export const setProviderOrderReference = internalMutation({
+  args: {
+    id: v.id("orders"),
+    providerOrderId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, {
+      providerOrderId: args.providerOrderId,
+    });
+    return await ctx.db.get(args.id);
+  },
+});
+
+/**
+ * Records the result of an admin reconciliation pass.
+ */
+export const recordReconciliation = internalMutation({
+  args: {
+    id: v.id("orders"),
+    providerStatus: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, {
+      providerStatus: args.providerStatus,
+      lastReconciledAt: Date.now(),
+    });
+    return await ctx.db.get(args.id);
   },
 });
 

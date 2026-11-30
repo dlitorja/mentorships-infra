@@ -268,6 +268,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         idempotencyKey: `checkout-session:${orderId}`,
       });
 
+      if (session?.id && orderId) {
+        try {
+          await convexServerCall("/orders/set-provider-order", {
+            id: orderId,
+            providerOrderId: session.id,
+          });
+        } catch (error) {
+          console.error("Failed to store Stripe session id on the order:", error);
+        }
+      }
+
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest
     } catch (stripeError) {
       if (orderId) {

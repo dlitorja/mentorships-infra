@@ -336,7 +336,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
           </div>
         )}
 
-        {!missingOrder && (phase === "failed" || phase === "timeout") && (
+        {!missingOrder && phase === "failed" && (
           <div className="flex flex-col gap-2">
             {canRetry && !attemptsExhausted && (
               <Button
@@ -358,6 +358,24 @@ function CheckoutSuccessContent(): React.JSX.Element {
               Please don&apos;t pay again until we confirm this order.
               {orderId ? ` Reference: ${orderId.slice(-8)}` : ""}
             </p>
+          </div>
+        )}
+
+        {!missingOrder && phase === "timeout" && (
+          <div className="flex flex-col gap-2">
+            <div className="bg-muted/50 p-4 rounded-lg text-sm text-muted-foreground">
+              Check your inbox (including spam) for the confirmation and sign-in
+              link. If it doesn&apos;t arrive within a few minutes, contact support
+              with the reference below — don&apos;t pay again.
+            </div>
+            <Button asChild variant="outline" className="w-full">
+              <a href="mailto:support@huckleberry.art">Contact support</a>
+            </Button>
+            {orderId ? (
+              <p className="text-xs text-muted-foreground text-center">
+                Reference: {orderId.slice(-8)}
+              </p>
+            ) : null}
           </div>
         )}
       </CardContent>
