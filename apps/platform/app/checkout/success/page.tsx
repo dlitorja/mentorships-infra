@@ -68,6 +68,10 @@ function captureFailureMessage(result: { error?: string; code?: string }): strin
       return "PayPal needs one more action from you. Please retry the payment confirmation.";
     case "ORDER_ALREADY_CAPTURED":
       return "This payment was already captured. We're checking your order — please don't pay again.";
+    case "DUPLICATE_INVOICE_ID":
+      return "This payment matched an earlier transaction, so PayPal refused it. Please contact support with the reference below — don't pay again.";
+    case "UNPROCESSABLE_ENTITY":
+      return "PayPal could not complete this payment. Please contact support with the reference below — don't pay again.";
     default:
       return result.error ?? "We could not complete the PayPal payment.";
   }
@@ -145,17 +149,13 @@ function CheckoutSuccessContent(): React.JSX.Element {
       return;
     }
 
-    capture.mutate(
-      { orderId: paypalOrderId, checkoutOrderId: orderId ?? undefined },
-      {
-        onSuccess: (result) => {
-          if (!result.success) {
-            setPhase("failed");
-          }
-        },
-        onError: () => setPhase("failed"),
-      }
-    );
+    // Failure is derived from `captureError` in `effectiveCheckoutPhase`; do
+    // not also overwrite `phase` here. A late failure callback could otherwise
+    // clobber a `ready` phase the status poll already confirmed.
+    capture.mutate({
+      orderId: paypalOrderId,
+      checkoutOrderId: orderId ?? undefined,
+    });
     // `capture` is stable for the lifetime of this component; re-running on
     // identity changes would double-capture the order.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -237,12 +237,10 @@ function CheckoutSuccessContent(): React.JSX.Element {
   }, [status, deadlineAt]);
 
   useEffect(() => {
-    if (!captureError) return;
-    setPhase("failed");
-  }, [captureError]);
-
-  useEffect(() => {
-    if (statusError) setPhase("failed");
+    if (!statusError) return;
+    setPhase((current) =>
+      current === "ready" || current === "closed" ? current : "failed"
+    );
   }, [statusError]);
 
   // Polling stops at the deadline, so a timeout has to be raised independently
