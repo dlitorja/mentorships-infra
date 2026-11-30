@@ -55,6 +55,38 @@ describe("PayPal error surfacing", () => {
     expect(failure.details[0]).toContain("INVALID_PARAMETER_VALUE");
   });
 
+  it("captures a 422 capture decline with the actionable issue", () => {
+    const wrapped = toPayPalOrderError(
+      {
+        statusCode: 422,
+        // The SDK throws with an empty message and the provider body in result.
+        message: "",
+        result: {
+          name: "UNPROCESSABLE_ENTITY",
+          message: "The requested action could not be performed.",
+          debug_id: "debug-decline",
+          details: [
+            {
+              issue: "INSTRUMENT_DECLINED",
+              description: "The instrument presented was declined.",
+            },
+          ],
+        },
+      },
+      "capture"
+    );
+
+    expect(wrapped.message).toContain("Failed to capture PayPal order");
+    expect(wrapped.message).toContain("HTTP 422");
+    expect(wrapped.message).toContain("debug_id=debug-decline");
+
+    const failure = describeProviderError(wrapped);
+    expect(failure.statusCode).toBe(422);
+    expect(failure.code).toBe("UNPROCESSABLE_ENTITY");
+    expect(failure.issue).toBe("INSTRUMENT_DECLINED");
+    expect(failure.debugId).toBe("debug-decline");
+  });
+
   it("falls back safely when the provider gives nothing", () => {
     const failure = describeProviderError({});
     expect(failure.code).toBeNull();

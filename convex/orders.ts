@@ -319,7 +319,12 @@ export const getOrdersForAdmin = query({
               status: pack.status,
               expiresAt: pack.expiresAt ?? null,
               seatId: seat?._id ?? null,
+              seatStatus: seat?.status ?? null,
               workspaceId: workspace?._id ?? null,
+              // Admin should not have to open the workspace to know a refund
+              // ended it.
+              workspaceName: workspace?.name ?? null,
+              workspaceEndedAt: workspace?.endedAt ?? null,
             };
           })
         );
@@ -657,6 +662,8 @@ export const recordFulfilmentError = internalMutation({
     id: v.id("orders"),
     code: v.string(),
     message: v.string(),
+    /** Provider debug/request id (PayPal `debug_id`), for support escalation. */
+    debugId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const order = await ctx.db.get(args.id);
@@ -668,6 +675,7 @@ export const recordFulfilmentError = internalMutation({
     await ctx.db.patch(args.id, {
       failureCode: args.code.slice(0, 120),
       failureMessage: args.message.slice(0, 500),
+      ...(args.debugId ? { failureDebugId: args.debugId.slice(0, 200) } : {}),
       reconcilingAt: undefined,
     });
     return { recorded: true };

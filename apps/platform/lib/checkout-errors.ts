@@ -8,6 +8,12 @@
  */
 export type ProviderFailure = {
   code: string | null;
+  /**
+   * The field-level issue from `details[0].issue`, when the provider supplies
+   * one. PayPal returns `name: "UNPROCESSABLE_ENTITY"` for a declined capture
+   * with the actionable reason (e.g. `INSTRUMENT_DECLINED`) here.
+   */
+  issue: string | null;
   message: string;
   statusCode: number | null;
   /** Provider field-level issues, e.g. `return_url: invalid_uri`. */
@@ -46,6 +52,8 @@ export function describeProviderError(error: unknown): ProviderFailure {
     ? (rawDetails as Array<Record<string, unknown>>)
     : [];
 
+  const issue = firstString(detailEntries[0]?.issue);
+
   const code = firstString(
     (payload as Record<string, unknown> | null)?.name,
     (payload as Record<string, unknown> | null)?.error,
@@ -70,9 +78,9 @@ export function describeProviderError(error: unknown): ProviderFailure {
 
   const details = detailEntries.slice(0, 5).map((row) => {
     const field = firstString(row.field, row.parameter);
-    const issue = firstString(row.issue, row.code);
+    const fieldIssue = firstString(row.issue, row.code);
     const description = firstString(row.description, row.message);
-    return [field, issue, description].filter(Boolean).join(": ");
+    return [field, fieldIssue, description].filter(Boolean).join(": ");
   });
 
   const debugId = firstString(
@@ -83,6 +91,7 @@ export function describeProviderError(error: unknown): ProviderFailure {
 
   return {
     code,
+    issue,
     message: message.slice(0, 500),
     statusCode,
     details,
