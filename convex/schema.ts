@@ -313,6 +313,11 @@ export default defineSchema({
     currency: v.string(),
     deletedAt: v.optional(v.number()),
     legacyId: v.optional(v.string()),
+    // Provider failure, recorded server-side so a failed checkout is
+    // diagnosable without digging through deployment logs. Codes are safe
+    // (e.g. `invalid_client`); secrets are never written here.
+    failureCode: v.optional(v.string()),
+    failureMessage: v.optional(v.string()),
   }).index("by_userId", ["userId"])
     .index("by_status", ["status"])
     .index("by_userId_status", ["userId", "status"]),

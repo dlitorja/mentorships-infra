@@ -4,6 +4,7 @@ import { api } from "@/convex/_generated/api";
 import { getConvexClient } from "@/lib/convex";
 import { Id } from "@/convex/_generated/dataModel";
 import { createPayPalOrder } from "@mentorships/payments";
+import { describeProviderError } from "@/lib/checkout-errors";
 import crypto from "node:crypto";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
@@ -122,6 +123,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       provider: "paypal",
       totalAmount: pack.price,
       currency: "usd",
+      // A double-click (or a client retry) created two identical pending
+      // orders per attempt. Reuse one inside a short window.
+      dedupeWindowMs: 60_000,
     });
 
     if (!order) {
@@ -186,7 +190,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ url: paypalOrder.approvalUrl, orderId: paypalOrder.orderId });
   } catch (error) {
-    console.error("PayPal checkout error:", error);
+    const failure = describeProviderError(error);
+    console.error("PayPal checkout error:", {
+      code: failure.code,
+      statusCode: failure.statusCode,
+      message: failure.message,
+    });
 
     if (orderId) {
       try {
@@ -194,15 +203,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         await convex.mutation(api.orders.updateOrder, {
           id: orderId as Id<"orders">,
           status: "failed",
+          failureCode: failure.code ?? undefined,
+          failureMessage: failure.message,
         });
-              } catch (cleanupError) {
+      } catch (cleanupError) {
         console.error(`Failed to cleanup order ${orderId}:`, cleanupError);
       }
     }
 
     return NextResponse.json(
-      { error: "Checkout failed" },
-      { status: 500 }
+      {
+        error: "Checkout failed",
+        // Safe provider code for the client/support; never the raw body.
+        code: failure.code ?? undefined,
+      },
+      { status: 502 }
     );
   }
 }
