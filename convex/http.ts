@@ -784,21 +784,37 @@ const httpRefundPayment = httpAction(async (ctx, request) => {
 
 const httpApplyProviderRefund = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
-  const { paymentId, refundedTotal, refundAmount, source } = await request.json();
+  const { paymentId, refundedTotal, refundAmount, refundId, source } =
+    await request.json();
 
-  // `refundedTotal` is the concurrency-safe form (provider's cumulative
-  // amount). `refundAmount` is kept for older callers that send a delta.
-  const result = refundedTotal !== undefined
-    ? await ctx.runMutation(internal.payments.applyProviderRefundTotalInternal, {
-        paymentId,
-        refundedTotal,
-        source:
-          source === "paypal:webhook" ? ("paypal:webhook" as const) : ("stripe:webhook" as const),
-      })
-    : await ctx.runMutation(internal.payments.applyProviderRefundInternal, {
-        paymentId,
-        refundAmount,
-      });
+  // Three calling shapes, in order of preference:
+  //   - `refundId` + `refundAmount`: a provider refund event, applied once per
+  //     provider id (PayPal echoes refunds the admin route already recorded).
+  //   - `refundedTotal`: Stripe's cumulative amount, concurrency-safe without
+  //     needing a refund id.
+  //   - `refundAmount`: legacy delta callers.
+  const result =
+    typeof refundId === "string" && refundId.length > 0
+      ? await ctx.runMutation(internal.payments.applyProviderRefundEventInternal, {
+          paymentId,
+          refundId,
+          refundAmount,
+          source:
+            source === "stripe:webhook"
+              ? ("stripe:webhook" as const)
+              : ("paypal:webhook" as const),
+        })
+      : refundedTotal !== undefined
+        ? await ctx.runMutation(internal.payments.applyProviderRefundTotalInternal, {
+            paymentId,
+            refundedTotal,
+            source:
+              source === "paypal:webhook" ? ("paypal:webhook" as const) : ("stripe:webhook" as const),
+          })
+        : await ctx.runMutation(internal.payments.applyProviderRefundInternal, {
+            paymentId,
+            refundAmount,
+          });
 
   return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
 });

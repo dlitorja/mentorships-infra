@@ -184,6 +184,9 @@ export async function POST(req: NextRequest) {
     const updatedPayment = await convex.mutation(api.payments.adminProcessRefund, {
       paymentId: paymentId as Id<"payments">,
       refundAmount: refundAmountStr,
+      // The provider will echo this refund on its webhook; recording the id
+      // here makes that echo a no-op instead of a second refund.
+      providerRefundId: providerRefundId ?? undefined,
     });
 
     // Close out the booking when the refund is complete. Previously the admin

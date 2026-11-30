@@ -73,6 +73,18 @@ export const processPayPalRefund = inngest.createFunction(
     );
 
     const recorded = await step.run("record-refund", async () => {
+      // Keyed by the provider's refund id: PayPal echoes refunds the admin
+      // route just recorded, and counting the same id twice would turn a $50
+      // partial into a full refund. Fall back to the cumulative form only for
+      // old deliveries without an id.
+      if (typeof refundId === "string" && refundId.length > 0) {
+        return await convexServerCall<any>("/payments/apply-refund", {
+          paymentId: payment._id as Id<"payments">,
+          refundId,
+          refundAmount: delta.toFixed(2),
+          source: "paypal:webhook",
+        });
+      }
       return await convexServerCall<any>("/payments/apply-refund", {
         paymentId: payment._id as Id<"payments">,
         refundedTotal: cumulativeRefunded.toFixed(2),
@@ -92,7 +104,12 @@ export const processPayPalRefund = inngest.createFunction(
         source: "inngest:process-paypal-refund",
         message: "Refund already recorded; skipping",
         level: "info",
-        context: { captureId, paymentId: payment._id, cumulativeRefunded },
+        context: {
+          captureId,
+          refundId,
+          paymentId: payment._id,
+          cumulativeRefunded,
+        },
       });
       return {
         success: true,

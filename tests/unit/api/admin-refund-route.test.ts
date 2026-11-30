@@ -122,6 +122,13 @@ describe("POST /api/admin/refunds", () => {
       "5.00",
       "USD"
     );
+    // The provider refund id is recorded on the payment so PayPal's webhook
+    // echo of this same refund is not counted a second time.
+    expect(mutation).toHaveBeenCalledWith(adminProcessRefund, {
+      paymentId: "payment_1",
+      refundAmount: "5.00",
+      providerRefundId: "refund_123",
+    });
     // The close-out (pack, seat, workspace) runs for a full refund.
     expect(convexServerCall).toHaveBeenCalledWith("/session-packs/refund-closeout", {
       sessionPackId: "pack_1",

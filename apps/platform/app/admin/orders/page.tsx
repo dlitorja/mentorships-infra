@@ -242,11 +242,11 @@ function RefundModal({
             </div>
             <p className="text-xs text-muted-foreground">
               Keep this id for reconciliation with {receipt.provider}.{" "}
-              {receipt.fullRefund
-                ? receipt.bookingClosedOut
-                  ? "The pack was closed, one seat was returned to the instructor's inventory, the seat reservation was released, and the workspace was ended."
-                  : "The money was refunded. No pack was closed automatically (it may still carry unused sessions, or no pack was linked) — review the student's pack."
-                : "This was a partial refund: the pack, seat, and workspace stay active."}
+              {receipt.bookingClosedOut
+                ? "The pack was closed, one seat was returned to the instructor's inventory, the seat reservation was released, and the workspace was ended."
+                : receipt.fullRefund
+                  ? "The money was refunded. No pack was closed automatically (it may still carry unused sessions, or no pack was linked) — review the student's pack."
+                  : "This was a partial refund: the pack, seat, and workspace stay active."}
             </p>
             <DialogFooter>
               <Button onClick={onClose}>Done</Button>

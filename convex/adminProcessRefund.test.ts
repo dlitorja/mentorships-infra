@@ -251,3 +251,69 @@ test("getPaymentById: admin reads any payment, a student only their own", async 
     .query(api.payments.getPaymentById, { id: seedData.paymentId as any });
   expect(asOtherStudent).toBeNull();
 });
+
+test("provider refund events are applied once per provider refund id", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await t.run((ctx) => seed(ctx));
+  const paymentId = seedData.paymentId as any;
+
+  const first = await t.mutation(internal.payments.applyProviderRefundEventInternal, {
+    paymentId,
+    refundId: "refund_partial_1",
+    refundAmount: "50.00",
+    source: "paypal:webhook",
+  });
+  expect(first.applied).toBe(50);
+  expect(first.alreadyRecorded).toBe(false);
+  expect(first.payment?.refundedAmount).toBe("50.00");
+  expect(first.payment?.status).toBe("completed");
+
+  // PayPal echoes the same refund; it must not be counted twice.
+  const echo = await t.mutation(internal.payments.applyProviderRefundEventInternal, {
+    paymentId,
+    refundId: "refund_partial_1",
+    refundAmount: "50.00",
+    source: "paypal:webhook",
+  });
+  expect(echo.applied).toBe(0);
+  expect(echo.alreadyRecorded).toBe(true);
+  expect(echo.payment?.refundedAmount).toBe("50.00");
+  expect(echo.payment?.status).toBe("completed");
+
+  // A distinct refund id still adds, and completes the payment.
+  const second = await t.mutation(internal.payments.applyProviderRefundEventInternal, {
+    paymentId,
+    refundId: "refund_partial_2",
+    refundAmount: "50.00",
+    source: "paypal:webhook",
+  });
+  expect(second.applied).toBe(50);
+  expect(second.payment?.refundedAmount).toBe("100.00");
+  expect(second.payment?.status).toBe("refunded");
+  expect(second.fullyRefunded).toBe(true);
+});
+
+test("an admin refund records its provider id so the webhook echo is a no-op", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await t.run((ctx) => seed(ctx));
+
+  await t
+    .withIdentity({ subject: seedData.adminSubject })
+    .mutation(api.payments.adminProcessRefund, {
+      paymentId: seedData.paymentId as any,
+      refundAmount: "50.00",
+      providerRefundId: "refund_admin_1",
+    });
+
+  const echo = await t.mutation(internal.payments.applyProviderRefundEventInternal, {
+    paymentId: seedData.paymentId as any,
+    refundId: "refund_admin_1",
+    refundAmount: "50.00",
+    source: "paypal:webhook",
+  });
+
+  expect(echo.applied).toBe(0);
+  expect(echo.alreadyRecorded).toBe(true);
+  expect(echo.payment?.refundedAmount).toBe("50.00");
+  expect(echo.payment?.status).toBe("completed");
+});

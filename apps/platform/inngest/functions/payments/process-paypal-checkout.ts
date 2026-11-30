@@ -289,12 +289,16 @@ export const processPayPalCheckout = inngest.createFunction(
       // A Clerk sign-in ticket is embedded in the email so a guest-checkout
       // buyer (created without a password) can actually open the pack. Orders
       // whose owner is an `email:` placeholder are resolved through Clerk.
-      const signInUserId = buyer?.userId.startsWith("user_")
-        ? buyer.userId
-        : await findClerkUserIdByEmail(email);
+      // Only issue a ticket when the recipient and the ticket target are the
+      // same resolved owner.
+      const signInUserId = buyer?.email
+        ? buyer.userId.startsWith("user_")
+          ? buyer.userId
+          : await findClerkUserIdByEmail(buyer.email)
+        : null;
       const signIn = signInUserId
         ? await createSignInUrlForUser(signInUserId, `${baseUrl}/dashboard`)
-        : { ok: false as const, error: "no_clerk_user" };
+        : { ok: false as const, error: "no_resolved_owner" };
       if (!signIn.ok) {
         await reportInfo({
           source: "inngest:process-paypal-checkout",

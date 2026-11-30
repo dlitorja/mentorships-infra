@@ -1196,8 +1196,9 @@ export const getAdminOnboarding = query({
       .query("users")
       .withIndex("by_email", (q) => q.eq("email", row.email.toLowerCase()))
       .first();
-    const studentName =
+    const fromUsers =
       [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || null;
+    const studentName = row.studentName?.trim() || fromUsers;
 
     const perInstructor = await Promise.all(
       row.perInstructor.map(async (entry) => {
@@ -1297,6 +1298,11 @@ export const listAdminOnboardingsInternal = internalQuery({
 
     const emailQ = args.emailSearch?.toLowerCase();
     const instructorQ = args.instructorSearch?.toLowerCase();
+    // A search must see a full window per status before the result limit is
+    // applied. Splitting `limit` across five statuses left only `limit / 5`
+    // rows per status, so a completed submission ranked 11th–50th was no
+    // longer findable from any tab.
+    const isSearching = Boolean(emailQ || instructorQ);
 
     const fetchRows = async () => {
       if (args.status) {
@@ -1309,7 +1315,9 @@ export const listAdminOnboardingsInternal = internalQuery({
       // No status filter: take latest across all statuses via the same index.
       // Use the by_status_createdAt index by iterating known statuses.
       const allStatuses = ["queued", "processing", "completed", "failed", "cancelled"] as const;
-      const perStatus = Math.max(1, Math.ceil(limit / allStatuses.length));
+      const perStatus = isSearching
+        ? limit
+        : Math.max(1, Math.ceil(limit / allStatuses.length));
       const buckets = await Promise.all(
         allStatuses.map(async (status) =>
           ctx.db
@@ -1346,12 +1354,14 @@ export const listAdminOnboardingsInternal = internalQuery({
           .query("users")
           .withIndex("by_email", (q) => q.eq("email", row.email.toLowerCase()))
           .first();
-        const studentName =
+        const fromUsers =
           [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || null;
+        // A Kajabi row carries the member name it imported; never replace it
+        // with a null from a missing `users` row.
         return {
           ...row,
           instructorNames: names.filter((n) => n.length > 0),
-          studentName,
+          studentName: row.studentName?.trim() || fromUsers,
         };
       })
     );
@@ -1365,7 +1375,8 @@ export const listAdminOnboardingsInternal = internalQuery({
     // work — when only one filter is provided, the other side is a
     // no-op so the OR reduces to the single check.
     return enriched.filter((r) => {
-      const emailHit = emailQ ? r.email.toLowerCase().includes(emailQ) : true;
+      const haystack = [r.email, r.studentName ?? ""].join(" ").toLowerCase();
+      const emailHit = emailQ ? haystack.includes(emailQ) : true;
       const instructorHit = instructorQ
         ? r.instructorNames.some((n) => n.toLowerCase().includes(instructorQ))
         : true;

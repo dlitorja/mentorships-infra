@@ -237,6 +237,7 @@ async function applyRefundCumulative(
   actorId: string,
   args: { paymentId: Id<"payments">; refundAmount: string },
   actorRole: "admin" | "system" = "admin",
+  providerRefundId?: string | null,
 ) {
   const payment = await ctx.db.get(args.paymentId);
   if (!payment) throw new Error("Payment not found");
@@ -269,9 +270,14 @@ async function applyRefundCumulative(
 
   const isFullyRefunded = Number(newRefundedAmount) >= originalAmount;
 
+  const providerRefundIds = providerRefundId
+    ? Array.from(new Set([...(payment.providerRefundIds ?? []), providerRefundId]))
+    : payment.providerRefundIds;
+
   await ctx.db.patch(args.paymentId, {
     status: isFullyRefunded ? "refunded" : "completed",
     refundedAmount: newRefundedAmount,
+    ...(providerRefundIds !== undefined ? { providerRefundIds } : {}),
   });
 
   await ctx.db.patch(payment.orderId, {
@@ -306,10 +312,17 @@ export const adminProcessRefundInternal = internalMutation({
   args: {
     paymentId: v.id("payments"),
     refundAmount: v.string(),
+    providerRefundId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const actorId = await requireAdminActor(ctx);
-    return await applyRefundCumulative(ctx, actorId, args);
+    return await applyRefundCumulative(
+      ctx,
+      actorId,
+      args,
+      "admin",
+      args.providerRefundId
+    );
   },
 });
 
@@ -326,10 +339,19 @@ export const adminProcessRefund = mutation({
   args: {
     paymentId: v.id("payments"),
     refundAmount: v.string(),
+    // Stripe / PayPal refund id, so the provider webhook echo of this same
+    // refund dedupes instead of being counted a second time.
+    providerRefundId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const actorId = await requireAdminActor(ctx);
-    return await applyRefundCumulative(ctx, actorId, args);
+    return await applyRefundCumulative(
+      ctx,
+      actorId,
+      args,
+      "admin",
+      args.providerRefundId
+    );
   },
 });
 
@@ -462,6 +484,55 @@ export const applyProviderRefundTotalInternal = internalMutation({
     return {
       payment: updated,
       applied: delta,
+      fullyRefunded: updated?.status === "refunded",
+    };
+  },
+});
+
+/**
+ * Records one provider refund event exactly once, keyed by the provider's
+ * refund id.
+ *
+ * PayPal's webhook echoes a refund created by the admin route, and the same
+ * `refundId` can be delivered more than once. Adding its amount to
+ * `refundedAmount` every time turned a recorded $50 partial into a $100 full
+ * refund. Deduping on the id makes the echo a no-op and keeps concurrent
+ * distinct refunds additive.
+ */
+export const applyProviderRefundEventInternal = internalMutation({
+  args: {
+    paymentId: v.id("payments"),
+    refundId: v.string(),
+    refundAmount: v.string(),
+    source: v.optional(
+      v.union(v.literal("stripe:webhook"), v.literal("paypal:webhook"))
+    ),
+  },
+  handler: async (ctx, args) => {
+    const payment = await ctx.db.get(args.paymentId);
+    if (!payment) throw new Error("Payment not found");
+
+    if ((payment.providerRefundIds ?? []).includes(args.refundId)) {
+      return {
+        payment,
+        applied: 0,
+        alreadyRecorded: true,
+        fullyRefunded: payment.status === "refunded",
+      };
+    }
+
+    const updated = await applyRefundCumulative(
+      ctx,
+      args.source ?? "paypal:webhook",
+      { paymentId: args.paymentId, refundAmount: args.refundAmount },
+      "system",
+      args.refundId
+    );
+
+    return {
+      payment: updated,
+      applied: Number(args.refundAmount),
+      alreadyRecorded: false,
       fullyRefunded: updated?.status === "refunded",
     };
   },

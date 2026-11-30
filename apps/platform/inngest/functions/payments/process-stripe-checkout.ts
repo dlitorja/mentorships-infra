@@ -391,16 +391,19 @@ export const processStripeCheckout = inngest.createFunction(
         (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
 
       // A Clerk sign-in ticket is embedded in the email so a guest-checkout
-      // buyer (created without a password) can actually open the pack. Older
-      // Stripe guest orders used an `email:` placeholder, so resolve the Clerk
-      // user by email when the owner is not a Clerk id.
-      const ownerId = buyer?.userId ?? resolvedUserId;
-      const signInUserId = ownerId.startsWith("user_")
-        ? ownerId
-        : await findClerkUserIdByEmail(email);
+      // buyer (created without a password) can actually open the pack. Only
+      // issue one when the recipient and the ticket target were resolved from
+      // the same Clerk account: the `customer_details.email` fallback is not
+      // necessarily the owner's address, and mailing it a ticket into the
+      // owner's session would be an account takeover.
+      const signInUserId = buyer?.email
+        ? buyer.userId.startsWith("user_")
+          ? buyer.userId
+          : await findClerkUserIdByEmail(buyer.email)
+        : null;
       const signIn = signInUserId
         ? await createSignInUrlForUser(signInUserId, `${baseUrl}/dashboard`)
-        : { ok: false as const, error: "no_clerk_user" };
+        : { ok: false as const, error: "no_resolved_owner" };
       if (!signIn.ok) {
         await reportInfo({
           source: "inngest:process-stripe-checkout",
