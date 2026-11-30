@@ -4,6 +4,7 @@ import { api } from "@/convex/_generated/api";
 import { getConvexClient } from "@/lib/convex";
 import { Id } from "@/convex/_generated/dataModel";
 import { createPayPalOrder } from "@mentorships/payments";
+import { describeProviderError } from "@/lib/checkout-errors";
 import crypto from "node:crypto";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
@@ -117,11 +118,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const order = await convexServerCall<{ _id: string }>("/orders/create", {
+    const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
       userId: userIdForOrder!,
       provider: "paypal",
       totalAmount: pack.price,
       currency: "usd",
+      productId: packId,
+      // A double-click (or a client retry) created two identical pending
+      // orders per attempt. Reuse one inside a short window; the provider
+      // request id below reuses the PayPal order as well.
+      dedupeWindowMs: 60_000,
     });
 
     if (!order) {
@@ -145,7 +151,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     let paypalOrder;
     try {
       // Build signed cancel URL
-      const ts = Date.now().toString();
+      // Deterministic per order: a retry reuses the same provider session via
+      // idempotency, and Stripe/PayPal reject the reuse when the parameters
+      // (including this cancel URL) changed. Using the order's creation time
+      // keeps the signed URL identical across retries.
+      const ts = String(order._creationTime ?? Date.now());
       const secret = process.env.CANCEL_TOKEN_SECRET;
       const base = `${orderId}:${ts}`;
       const token = secret ? crypto.createHmac("sha256", secret).update(base).digest("hex") : undefined;
@@ -166,7 +176,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         // `order_id` is PayPal's order id (used by the capture call);
         // `checkout_order_id` is our Convex order id (used to poll fulfilment).
         `${baseUrl}/checkout/success?order_id={ORDER_ID}&checkout_order_id=${encodeURIComponent(orderId)}${createdNewUser ? "&new=1" : ""}${userIdForOrder === "guest" ? "&guest=1" : ""}`,
-        cancelUrl
+        cancelUrl,
+        { paypalRequestId: orderId }
       );
 
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest
@@ -186,7 +197,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ url: paypalOrder.approvalUrl, orderId: paypalOrder.orderId });
   } catch (error) {
-    console.error("PayPal checkout error:", error);
+    const failure = describeProviderError(error);
+    console.error("PayPal checkout error:", {
+      code: failure.code,
+      statusCode: failure.statusCode,
+      message: failure.message,
+    });
 
     if (orderId) {
       try {
@@ -194,15 +210,21 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         await convex.mutation(api.orders.updateOrder, {
           id: orderId as Id<"orders">,
           status: "failed",
+          failureCode: failure.code ?? undefined,
+          failureMessage: failure.message,
         });
-              } catch (cleanupError) {
+      } catch (cleanupError) {
         console.error(`Failed to cleanup order ${orderId}:`, cleanupError);
       }
     }
 
     return NextResponse.json(
-      { error: "Checkout failed" },
-      { status: 500 }
+      {
+        error: "Checkout failed",
+        // Safe provider code for the client/support; never the raw body.
+        code: failure.code ?? undefined,
+      },
+      { status: 502 }
     );
   }
 }

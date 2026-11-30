@@ -19,12 +19,63 @@ import type { PayPalOrderMetadata, PayPalOrderResult } from "./types";
  * @param cancelUrl - URL to redirect if payment is canceled
  * @returns PayPal order with approval URL
  */
+/**
+ * OAuth failures (e.g. `invalid_client`) are thrown by the SDK before a
+ * response object exists, and the bare error message is often empty. Keep the
+ * provider's code/status so the checkout route can store a usable
+ * `orders.failureCode` instead of logging "Error:".
+ *
+ * Exported for the regression test.
+ */
+export function toPayPalOrderError(error: unknown): Error & {
+  statusCode?: number | null;
+  code?: string | null;
+  result?: unknown;
+} {
+  const candidate = error as {
+    statusCode?: number;
+    status?: number;
+    message?: string;
+    code?: string;
+    result?: Record<string, unknown>;
+  };
+  const statusCode = candidate?.statusCode ?? candidate?.status ?? null;
+  const result = candidate?.result ?? null;
+  const code =
+    (result?.name as string | undefined) ??
+    (result?.error as string | undefined) ??
+    ((result?.details as Array<Record<string, unknown>> | undefined)?.[0]?.issue as
+      | string
+      | undefined) ??
+    candidate?.code ??
+    null;
+  const message =
+    (result?.message as string | undefined) ??
+    (result?.error_description as string | undefined) ??
+    candidate?.message ??
+    "Unknown PayPal error";
+
+  const wrapped = new Error(
+    `Failed to create PayPal order${statusCode ? ` (HTTP ${statusCode})` : ""}` +
+      `${code ? ` ${code}` : ""}: ${message}`
+  ) as Error & {
+    statusCode?: number | null;
+    code?: string | null;
+    result?: unknown;
+  };
+  wrapped.statusCode = statusCode;
+  wrapped.code = code;
+  wrapped.result = result;
+  return wrapped;
+}
+
 export async function createPayPalOrder(
   amount: string,
   currency: string,
   metadata: PayPalOrderMetadata,
   returnUrl: string,
-  cancelUrl: string
+  cancelUrl: string,
+  options?: { paypalRequestId?: string }
 ): Promise<PayPalOrderResult> {
   const client = getPayPalClient();
 
@@ -80,17 +131,39 @@ export async function createPayPalOrder(
   };
 
   const ordersController = new OrdersController(client);
-  const response = await ordersController.createOrder({
-    body: orderRequest,
-    prefer: "return=representation",
-  });
+
+  let response;
+  try {
+    response = await ordersController.createOrder({
+      body: orderRequest,
+      prefer: "return=representation",
+      // PayPal stores this key for 6 hours and returns the original order for
+      // a duplicate request, so a retried checkout cannot open a second
+      // payment page against the same Convex order.
+      paypalRequestId: options?.paypalRequestId,
+    });
+  } catch (error) {
+    throw toPayPalOrderError(error);
+  }
 
   if (response.statusCode !== 201 || !response.result) {
     const debugId = (response.result as { debug_id?: string } | undefined)?.debug_id;
-    throw new Error(
+    const errorName = (response.result as { name?: string } | undefined)?.name;
+    const errorMessage = (response.result as { message?: string } | undefined)?.message;
+    const wrapped = new Error(
       `Failed to create PayPal order: ${response.statusCode}` +
-      (debugId ? ` (debug_id=${debugId})` : "")
-    );
+        `${errorName ? ` ${errorName}` : ""}` +
+        `${errorMessage ? `: ${errorMessage}` : ""}` +
+        (debugId ? ` (debug_id=${debugId})` : "")
+    ) as Error & {
+      statusCode?: number | null;
+      code?: string | null;
+      result?: unknown;
+    };
+    wrapped.statusCode = response.statusCode;
+    wrapped.code = errorName ?? null;
+    wrapped.result = response.result;
+    throw wrapped;
   }
 
   const order = response.result;

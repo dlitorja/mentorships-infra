@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import React, { Suspense, useState, useEffect, useCallback } from "react";
+import React, { Suspense, useState, useEffect, useCallback, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -133,14 +133,27 @@ function CheckoutContent(): React.JSX.Element {
     },
   });
 
+  // A ref closes the gap between the click and `isPending` flipping, which let
+  // a fast double-click create two pending orders (and two provider sessions).
+  const submittingRef = useRef(false);
+
   const handleCheckout = () => {
     if (!selectedProduct) return;
+    if (submittingRef.current || checkoutMutation.isPending) return;
     setFormError(null);
     if (!validateGuestDetails()) {
       setFormError("Please fill in your details before continuing.");
       return;
     }
-    checkoutMutation.mutate({ productId: selectedProduct._id, paymentMethod });
+    submittingRef.current = true;
+    checkoutMutation.mutate(
+      { productId: selectedProduct._id, paymentMethod },
+      {
+        onSettled: () => {
+          submittingRef.current = false;
+        },
+      }
+    );
   };
 
   const guestDetailsValid =

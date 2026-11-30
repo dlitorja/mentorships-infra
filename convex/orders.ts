@@ -377,15 +377,50 @@ const createOrderArgs = {
   provider: v.union(v.literal("stripe"), v.literal("paypal")),
   totalAmount: v.string(),
   currency: v.optional(v.string()),
+  productId: v.optional(v.id("products")),
+  /**
+   * Reuse a pending order for the same user/provider/amount created within this
+   * window. A double-submit (or a client retry) otherwise leaves two identical
+   * failed/pending orders per click.
+   */
+  dedupeWindowMs: v.optional(v.number()),
 };
 
 export const createOrderInternal = internalMutation({
   args: createOrderArgs,
   handler: async (ctx, args) => {
+    const currency = args.currency ?? "usd";
+    const { dedupeWindowMs, ...order } = args;
+
+    // The literal `guest` owner is shared by every failed Clerk fallback; never
+    // dedupe across buyers.
+    if (dedupeWindowMs && dedupeWindowMs > 0 && args.userId !== "guest") {
+      const cutoff = Date.now() - dedupeWindowMs;
+      const pending = await ctx.db
+        .query("orders")
+        .withIndex("by_userId_status", (q) =>
+          q.eq("userId", args.userId).eq("status", "pending")
+        )
+        .collect();
+
+      const match = pending
+        .filter(
+          (row) =>
+            row.provider === args.provider &&
+            row.totalAmount === args.totalAmount &&
+            row.currency === currency &&
+            row.productId === args.productId &&
+            row._creationTime >= cutoff
+        )
+        .sort((a, b) => b._creationTime - a._creationTime)[0];
+
+      if (match) return match;
+    }
+
     const id = await ctx.db.insert("orders", {
-      ...args,
+      ...order,
       status: "pending",
-      currency: args.currency ?? "usd",
+      currency,
     });
     return await ctx.db.get(id);
   },
@@ -413,6 +448,8 @@ export const updateOrder = mutation({
   args: {
     id: v.id("orders"),
     status: v.optional(v.literal("failed")),
+    failureCode: v.optional(v.string()),
+    failureMessage: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const order = await ctx.db.get(args.id);
@@ -423,7 +460,11 @@ export const updateOrder = mutation({
       );
     }
     const { id, ...updates } = args;
-    await ctx.db.patch(id, updates);
+    await ctx.db.patch(id, {
+      ...updates,
+      failureCode: updates.failureCode?.slice(0, 120),
+      failureMessage: updates.failureMessage?.slice(0, 500),
+    });
     return await ctx.db.get(id);
   },
 });

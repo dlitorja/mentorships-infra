@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
+import { describeProviderError } from "@/lib/checkout-errors";
 
 const checkoutSchema = z.object({
   packId: z.string().min(1, "packId is required"),
@@ -183,11 +184,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const order = await convexServerCall<{ _id: string }>("/orders/create", {
+    const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
       userId: userIdForOrder!,
       provider: "stripe",
       totalAmount: finalPrice,
       currency: "usd",
+      productId: packId,
+      // Collapse a double-submit into one pending order. The provider
+      // idempotency key below also reuses the Stripe session.
+      dedupeWindowMs: 60_000,
     });
 
     if (!order) {
@@ -216,7 +221,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     let session: Stripe.Checkout.Session;
     try {
-      const ts = Date.now().toString();
+      // Deterministic per order: a retry reuses the same provider session via
+      // idempotency, and Stripe/PayPal reject the reuse when the parameters
+      // (including this cancel URL) changed. Using the order's creation time
+      // keeps the signed URL identical across retries.
+      const ts = String(order._creationTime ?? Date.now());
       const secret = process.env.CANCEL_TOKEN_SECRET;
       const base = `${orderId}:${ts}`;
       const token = secret ? crypto.createHmac("sha256", secret).update(base).digest("hex") : undefined;
@@ -253,7 +262,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         sessionParams.customer_email = customerEmail;
       }
 
-      session = await stripe.checkout.sessions.create(sessionParams);
+      // Same idempotency key on a retry returns the original session, so a
+      // double-submit cannot produce two payable pages for one order.
+      session = await stripe.checkout.sessions.create(sessionParams, {
+        idempotencyKey: `checkout-session:${orderId}`,
+      });
 
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest
     } catch (stripeError) {
@@ -315,6 +328,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await convex.mutation(api.orders.updateOrder, {
             id: orderId as Id<"orders">,
             status: "failed",
+            failureCode: error.code ?? "clerk_error",
+            failureMessage: "Clerk user creation failed during checkout",
           });
         } catch (cleanupError) {
           console.error(`Failed to cleanup order ${orderId}:`, cleanupError);
@@ -327,13 +342,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       );
     }
 
-    try {
-      const status = (error as any)?.status ?? (error as any)?.statusCode;
-      const code = (error as any)?.code ?? (typeof (error as any)?.message === "string" ? (error as any).message : undefined);
-      console.error("Checkout error:", { status, code });
-    } catch {
-      console.error("Checkout error (raw):", error);
-    }
+    const failure = describeProviderError(error);
+    console.error("Checkout error:", {
+      code: failure.code,
+      statusCode: failure.statusCode,
+      message: failure.message,
+    });
 
     if (orderId) {
       try {
@@ -341,12 +355,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         await convex.mutation(api.orders.updateOrder, {
           id: orderId as Id<"orders">,
           status: "failed",
+          failureCode: failure.code ?? undefined,
+          failureMessage: failure.message,
         });
-              } catch (cleanupError) {
+      } catch (cleanupError) {
         console.error(`Failed to cleanup order ${orderId}:`, cleanupError);
       }
     }
 
-    return NextResponse.json({ error: "Checkout failed" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Checkout failed", code: failure.code ?? undefined },
+      { status: 502 }
+    );
   }
 }
