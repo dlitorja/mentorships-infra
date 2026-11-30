@@ -58,36 +58,59 @@ export const processPayPalRefund = inngest.createFunction(
       };
     }
 
-    const originalAmount = Number(payment.amount);
     const priorRefunded = Number(payment.refundedAmount || "0");
-    // Older webhook deliveries (and the TEST_WEBHOOK_BYPASS fixture) omit the
-    // amount. Treating that as a full refund matches the previous behaviour
-    // rather than silently recording zero.
+
+    // Never guess a refund amount. Every real PayPal refund event carries the
+    // refund resource's id and amount; an event without an id (the test bypass,
+    // or a malformed delivery) is left for a human instead of being recorded as
+    // a full refund — that guess is exactly what turned a recorded $50 partial
+    // into a $100 full refund and closed the pack.
+    if (typeof refundId !== "string" || refundId.length === 0) {
+      await reportInfo({
+        source: "inngest:process-paypal-refund",
+        message: "Refund event has no refund id; not recording money",
+        level: "warn",
+        context: { captureId, paymentId: payment._id },
+      });
+      return {
+        success: false,
+        skipped: "missing_refund_id" as const,
+        paymentId: payment._id,
+        refundedAmount: priorRefunded.toFixed(2),
+      };
+    }
+
     const delta =
       typeof refundAmount === "string" && refundAmount.length > 0
         ? Number(refundAmount)
-        : originalAmount - priorRefunded;
-    const cumulativeRefunded = Math.min(
-      originalAmount,
-      priorRefunded + (Number.isFinite(delta) && delta > 0 ? delta : 0)
-    );
+        : // The id-bearing event should always carry the amount. If it does
+          // not, the mutation's over-refund cap still protects the total, but
+          // do not invent a full refund.
+          Number.NaN;
+
+    if (!Number.isFinite(delta) || delta <= 0) {
+      await reportInfo({
+        source: "inngest:process-paypal-refund",
+        message: "Refund event has no usable amount; not recording money",
+        level: "warn",
+        context: { captureId, refundId, paymentId: payment._id },
+      });
+      return {
+        success: false,
+        skipped: "missing_refund_amount" as const,
+        paymentId: payment._id,
+        refundedAmount: priorRefunded.toFixed(2),
+      };
+    }
 
     const recorded = await step.run("record-refund", async () => {
       // Keyed by the provider's refund id: PayPal echoes refunds the admin
       // route just recorded, and counting the same id twice would turn a $50
-      // partial into a full refund. Fall back to the cumulative form only for
-      // old deliveries without an id.
-      if (typeof refundId === "string" && refundId.length > 0) {
-        return await convexServerCall<any>("/payments/apply-refund", {
-          paymentId: payment._id as Id<"payments">,
-          refundId,
-          refundAmount: delta.toFixed(2),
-          source: "paypal:webhook",
-        });
-      }
+      // partial into a full refund.
       return await convexServerCall<any>("/payments/apply-refund", {
         paymentId: payment._id as Id<"payments">,
-        refundedTotal: cumulativeRefunded.toFixed(2),
+        refundId,
+        refundAmount: delta.toFixed(2),
         source: "paypal:webhook",
       });
     });
@@ -108,7 +131,6 @@ export const processPayPalRefund = inngest.createFunction(
           captureId,
           refundId,
           paymentId: payment._id,
-          cumulativeRefunded,
         },
       });
       return {
