@@ -1171,6 +1171,21 @@ http.route({
 });
 
 http.route({
+  path: "/orders/release-reconciliation",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const { id } = await request.json();
+    const result = await ctx.runMutation(internal.orders.releaseReconciliation, {
+      id,
+    });
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
   path: "/orders/record-reconciliation",
   method: "POST",
   handler: httpAction(async (ctx, request) => {

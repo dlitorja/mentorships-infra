@@ -49,6 +49,20 @@ export async function POST(
         { status: 409 }
       );
     }
+
+    // Release the single-flight claim when we reject before recording a
+    // provider result. Otherwise a wrong pasted id would block the corrected
+    // request for the whole claim window.
+    let claimHeld = true;
+    async function reject(error: string, status = 409) {
+      if (claimHeld) {
+        await convexServerCall("/orders/release-reconciliation", { id }).catch(
+          () => undefined
+        );
+        claimHeld = false;
+      }
+      return NextResponse.json({ error }, { status });
+    }
     // A pasted reference is only a candidate until the provider payload proves
     // it belongs to THIS order; persisting first could attach another buyer's
     // transaction to this row.
@@ -56,10 +70,7 @@ export async function POST(
       suppliedProviderOrderId ?? order.providerOrderId ?? null;
 
     if (!candidateProviderOrderId) {
-      return NextResponse.json(
-        { error: "No provider order id stored for this order" },
-        { status: 409 }
-      );
+      return reject("No provider order id stored for this order");
     }
 
     const providerOrderId = String(candidateProviderOrderId);
@@ -95,16 +106,10 @@ export async function POST(
       }
 
       if (!custom || custom.orderId !== id) {
-        return NextResponse.json(
-          { error: "This PayPal order does not belong to the selected order" },
-          { status: 409 }
-        );
+        return reject("This PayPal order does not belong to the selected order");
       }
       if (order.productId && custom.packId && custom.packId !== order.productId) {
-        return NextResponse.json(
-          { error: "This PayPal order was created for a different product" },
-          { status: 409 }
-        );
+        return reject("This PayPal order was created for a different product");
       }
 
       await persistProviderOrderIdIfChanged();
@@ -151,6 +156,7 @@ export async function POST(
         },
       });
 
+      claimHeld = false;
       return NextResponse.json({ sent: true, providerStatus: "COMPLETED" });
     }
 
@@ -158,20 +164,14 @@ export async function POST(
       const session = await stripe.checkout.sessions.retrieve(providerOrderId);
 
       if (session.metadata?.order_id !== id) {
-        return NextResponse.json(
-          { error: "This Stripe session does not belong to the selected order" },
-          { status: 409 }
-        );
+        return reject("This Stripe session does not belong to the selected order");
       }
       if (
         order.productId &&
         session.metadata?.pack_id &&
         session.metadata.pack_id !== order.productId
       ) {
-        return NextResponse.json(
-          { error: "This Stripe session was created for a different product" },
-          { status: 409 }
-        );
+        return reject("This Stripe session was created for a different product");
       }
 
       await persistProviderOrderIdIfChanged();
@@ -209,10 +209,11 @@ export async function POST(
         },
       });
 
+      claimHeld = false;
       return NextResponse.json({ sent: true, providerStatus: "paid" });
     }
 
-    return NextResponse.json({ error: "Unsupported provider" }, { status: 400 });
+    return reject("Unsupported provider", 400);
   } catch (error) {
     if (isUnauthorizedError(error)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

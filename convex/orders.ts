@@ -610,6 +610,14 @@ export const recordReconciliation = internalMutation({
  * inventory. The claim serialises recovery for `windowMs`, and the fulfilment
  * inventory write is independently idempotent per payment.
  */
+export const releaseReconciliation = internalMutation({
+  args: { id: v.id("orders") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, { reconcilingAt: undefined });
+    return { released: true };
+  },
+});
+
 export const claimReconciliation = internalMutation({
   args: { id: v.id("orders"), windowMs: v.optional(v.number()) },
   handler: async (ctx, args) => {
