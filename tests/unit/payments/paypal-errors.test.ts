@@ -93,3 +93,42 @@ describe("PayPal error surfacing", () => {
     expect(failure.message).toBe("Provider request failed");
   });
 });
+
+import { resolvePayPalInvoiceId } from "../../../packages/payments/src/paypal/orders";
+
+describe("PayPal invoice id", () => {
+  it("uses the Convex order id from the JSON-encoded custom id", () => {
+    expect(
+      resolvePayPalInvoiceId({
+        orderId: JSON.stringify({ orderId: "js73vd25yzvw4qmv37b4s1v2yx8k6rnz", packId: "pack_1" }),
+        paypalProductId: "PROD-STATIC",
+      })
+    ).toBe("js73vd25yzvw4qmv37b4s1v2yx8k6rnz");
+  });
+
+  it("accepts a raw order id", () => {
+    expect(
+      resolvePayPalInvoiceId({
+        orderId: "js73vd25yzvw4qmv37b4s1v2yx8k6rnz",
+      })
+    ).toBe("js73vd25yzvw4qmv37b4s1v2yx8k6rnz");
+  });
+
+  it("never falls back to the static product id", () => {
+    const a = resolvePayPalInvoiceId({ paypalProductId: "PROD-STATIC" });
+    const b = resolvePayPalInvoiceId({ paypalProductId: "PROD-STATIC" });
+
+    expect(a).not.toBe("PROD-STATIC");
+    // Two orders must not share an invoice id.
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/^[A-Za-z0-9._-]{1,127}$/);
+    expect(b).toMatch(/^[A-Za-z0-9._-]{1,127}$/);
+  });
+
+  it("sanitizes an id PayPal would reject", () => {
+    const id = resolvePayPalInvoiceId({ orderId: "order #1/with spaces" });
+    expect(id).toMatch(/^[A-Za-z0-9._-]{1,127}$/);
+    expect(id).not.toContain("#");
+    expect(id).not.toContain("/");
+  });
+});

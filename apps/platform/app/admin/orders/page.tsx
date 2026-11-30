@@ -967,12 +967,14 @@ export default function AdminOrdersPage() {
               ) : null}
             </div>
             <DialogFooter>
-              {detailOrder.status === "pending" || detailOrder.status === "paid" ? (
+              {detailOrder.status === "pending" ||
+              detailOrder.status === "paid" ||
+              detailOrder.status === "failed" ? (
                 <Button
                   variant="secondary"
                   disabled={
                     reconciling ||
-                    (detailOrder.status === "pending" &&
+                    (detailOrder.status !== "paid" &&
                       !detailOrder.providerOrderId &&
                       !manualProviderId.trim())
                   }

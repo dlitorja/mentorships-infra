@@ -8,9 +8,8 @@ export interface PayPalOrderMetadata {
   productId?: string; // Mentorship product UUID (optional)
   /**
    * PayPal catalog product id for this pack (`products.paypalProductId`).
-   * Sent as the purchase unit's `invoice_id` so it appears in PayPal's
-   * transaction and settlement reports. Before this, the field only gated the
-   * checkout button and never reached PayPal.
+   * Retained for callers/reporting; it is NOT used as `invoice_id` any more
+   * (that must be unique per order — see `resolvePayPalInvoiceId`).
    */
   paypalProductId?: string;
   orderId?: string; // Order UUID (optional, if order created before checkout)

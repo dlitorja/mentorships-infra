@@ -86,6 +86,43 @@ export function toPayPalOrderError(
   return buildPayPalError(action, statusCode, result, candidate?.message);
 }
 
+/**
+ * PayPal rejects a capture when `invoice_id` duplicates an earlier transaction
+ * and the merchant account requires unique invoice ids (our sandbox account
+ * does). The pack's `paypalProductId` was used here, so every repeat purchase
+ * of the same pack failed at capture with `DUPLICATE_INVOICE_ID`.
+ *
+ * Derive a per-order invoice id from the Convex order id instead. It is stable
+ * across a retry of the same checkout (PayPal's `PayPal-Request-Id` returns the
+ * original order) and unique for every new order. Exported for the test.
+ */
+export function resolvePayPalInvoiceId(
+  metadata: Pick<PayPalOrderMetadata, "orderId" | "paypalProductId">
+): string {
+  const raw = metadata.orderId;
+
+  if (raw) {
+    let candidate = raw;
+    try {
+      const parsed = JSON.parse(raw) as { orderId?: unknown };
+      if (typeof parsed?.orderId === "string" && parsed.orderId.length > 0) {
+        candidate = parsed.orderId;
+      }
+    } catch {
+      // Not JSON; use the raw value.
+    }
+
+    // PayPal allows alphanumerics plus `-`, `_`, `.` (max 127 chars).
+    if (/^[A-Za-z0-9._-]{1,127}$/.test(candidate)) return candidate;
+  }
+
+  // No order id (legacy/manual call): a random id is still unique per order.
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `order-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  ).replace(/[^A-Za-z0-9._-]/g, "");
+}
+
 export async function createPayPalOrder(
   amount: string,
   currency: string,
@@ -140,7 +177,9 @@ export async function createPayPalOrder(
           value: amountValue,
         },
         customId,
-        invoiceId: metadata.paypalProductId,
+        // Unique per order. See resolvePayPalInvoiceId: reusing the product id
+        // here broke every repeat purchase with DUPLICATE_INVOICE_ID.
+        invoiceId: resolvePayPalInvoiceId(metadata),
         description: "Mentorship Session Pack",
       },
     ],
