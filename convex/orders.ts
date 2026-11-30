@@ -761,6 +761,27 @@ export const cancelOrder = mutation({
 });
 
 /**
+ * Cancels a pending order from the admin surface.
+ *
+ * Same state guard as `cancelOrder`, but without the service-key argument:
+ * the bearer-gated HTTP route (`/orders/cancel`) is the trusted caller.
+ */
+export const cancelOrderInternal = internalMutation({
+  args: { id: v.id("orders") },
+  handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    if (!order) throw new Error("Order not found");
+    if (order.status !== "pending") {
+      throw new Error(
+        `Cannot cancel order in status "${order.status}"; only "pending" orders can be canceled.`,
+      );
+    }
+    await ctx.db.patch(args.id, { status: "canceled" });
+    return await ctx.db.get(args.id);
+  },
+});
+
+/**
  * Marks an order as refunded.
  *
  * SERVER-ONLY: gated by the service key. Called from verified refund webhook

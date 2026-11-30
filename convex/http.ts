@@ -1245,6 +1245,21 @@ http.route({
 });
 
 http.route({
+  path: "/orders/cancel",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const { id } = await request.json();
+    const result = await ctx.runMutation(internal.orders.cancelOrderInternal, {
+      id,
+    });
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
   path: "/orders/refund",
   method: "POST",
   handler: httpRefundOrder,
