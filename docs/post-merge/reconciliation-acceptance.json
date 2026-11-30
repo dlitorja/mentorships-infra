@@ -51,7 +51,7 @@
     "reason": "Admin form writes to `instructors` only post-PR 3. Instructor has the newer canonical text (curly quotes + trailing whitespace); profile has the older text (straight quotes + LF newlines).",
     "profileValue": "Daniel wants to help you build your personal project. You know, the one you keep avoiding because it's scary. The one you keep overthinking because you care too much. The one you can't stop thinking about because deep down you know it's what you're meant to do... your dream. That one.\n\nLet's get started.\n\nDaniel began pursuing his own personal project a few years ago called Figure8. He is an Artist, Youtuber and Entrepreneur."
   },
-{
+  {
     "slug": "daniel-new",
     "field": "specialties",
     "reason": "Admin form writes to `instructors` only post-PR 3. Instructor has the curated canonical list.",
@@ -103,5 +103,17 @@
       "kg2b36m03kmnfanjs9ea0ywgp58cqg06",
       "kg2c0b6wnjkhfkqg5nfhrq57a18cq9jd"
     ]
+  },
+  {
+    "slug": "andrea-sipl",
+    "field": "profileImageUrl",
+    "reason": "Profile's legacy local path is superseded by instructor's Convex storage URL. No data lost on drop.",
+    "profileValue": "/instructors/andrea-sipl/profile.png"
+  },
+  {
+    "slug": "kim-myatt",
+    "field": "isActive",
+    "reason": "Instructor is canonical: the legacy profile row still says active, but kim-myatt was deactivated on the canonical `instructors` row.",
+    "profileValue": true
   }
-]  
+]
