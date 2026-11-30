@@ -622,12 +622,18 @@ export const recordFulfilmentError = internalMutation({
     message: v.string(),
   },
   handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    // The worker may have completed the order between the last poll and this
+    // write; never stamp a failure onto a paid order.
+    if (!order || order.status !== "pending") {
+      return { recorded: false };
+    }
     await ctx.db.patch(args.id, {
       failureCode: args.code.slice(0, 120),
       failureMessage: args.message.slice(0, 500),
       reconcilingAt: undefined,
     });
-    return await ctx.db.get(args.id);
+    return { recorded: true };
   },
 });
 

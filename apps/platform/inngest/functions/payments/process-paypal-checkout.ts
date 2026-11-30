@@ -267,7 +267,11 @@ export const processPayPalCheckout = inngest.createFunction(
           try {
             const clerk = await clerkClient();
             const user = await clerk.users.getUser(ownerId);
-            const ownerEmail = user.emailAddresses[0]?.emailAddress?.toLowerCase();
+            const ownerEmail = (
+              user.emailAddresses.find(
+                (entry) => entry.id === user.primaryEmailAddressId
+              )?.emailAddress ?? user.emailAddresses[0]?.emailAddress
+            )?.toLowerCase();
             if (ownerEmail) return ownerEmail;
           } catch {
             // fall through to the provider payload

@@ -466,12 +466,14 @@ export default function AdminOrdersPage() {
 
       setOrders(data.items);
       setTotal(data.total);
+      return data.items;
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
       // Failure is not "no orders" — say so, and offer a retry.
       setError(err instanceof Error ? err.message : "Failed to load orders");
       setOrders([]);
       setTotal(0);
+      return [] as Order[];
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
@@ -934,10 +936,18 @@ export default function AdminOrdersPage() {
                         setDetailMessage(
                           "Fulfilled. The pack and workspace are now linked."
                         );
-                        await fetchOrders();
+                        const items = await fetchOrders();
+                        const updated = items?.find(
+                          (row) => row.id === detailOrder.id
+                        );
+                        if (updated) setDetailOrder(updated);
                       } else if (body.warning) {
                         setDetailMessage(body.warning);
-                        await fetchOrders();
+                        const items = await fetchOrders();
+                        const updated = items?.find(
+                          (row) => row.id === detailOrder.id
+                        );
+                        if (updated) setDetailOrder(updated);
                       } else {
                         setDetailMessage(
                           body.alreadyFulfilled

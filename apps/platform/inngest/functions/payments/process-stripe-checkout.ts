@@ -372,7 +372,11 @@ export const processStripeCheckout = inngest.createFunction(
           try {
             const clerk = await clerkClient();
             const user = await clerk.users.getUser(ownerId);
-            return user.emailAddresses[0]?.emailAddress?.toLowerCase() ?? "";
+            const primary =
+              user.emailAddresses.find(
+                (entry) => entry.id === user.primaryEmailAddressId
+              )?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
+            return primary?.toLowerCase() ?? "";
           } catch {
             return "";
           }

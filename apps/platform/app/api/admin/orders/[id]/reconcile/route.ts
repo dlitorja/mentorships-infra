@@ -70,7 +70,10 @@ export async function POST(
       try {
         const clerk = await clerkClient();
         const user = await clerk.users.getUser(order.userId);
-        const email = user.emailAddresses[0]?.emailAddress;
+        const email =
+          user.emailAddresses.find(
+            (entry) => entry.id === user.primaryEmailAddressId
+          )?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
         if (email) {
           await convexServerCall("/users/create", {
             userId: order.userId,
@@ -109,16 +112,26 @@ export async function POST(
       }
     }
 
-    // Give the worker a few seconds to flip the order before reporting. A slow
-    // success clears the note via `completeOrder`; a 404'd Inngest invocation
-    // (dead deployment URL) leaves the order pending and surfaces the reason.
+    // "Paid" is set before the payment/pack/seat/workspace steps, so it is not
+    // proof that fulfilment finished. Poll the aggregate status until the
+    // entitlement exists, or report that the worker is still running.
     async function finish(providerStatus: string) {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
+      let paidButNotReady = false;
+
+      for (let attempt = 0; attempt < 10; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
-        const fresh = await convexServerCall<any>("/orders/get-by-id-internal", {
+        const status = await convexServerCall<any>("/orders/checkout-status", {
           id,
         });
-        if (fresh?.status === "paid") {
+
+        const ready =
+          status?.orderStatus === "paid" &&
+          status?.paymentStatus === "completed" &&
+          status?.packStatus === "active" &&
+          status?.hasWorkspace &&
+          (status?.seatStatus === "active" || status?.seatStatus === "grace");
+
+        if (ready) {
           claimHeld = false;
           return NextResponse.json({
             sent: true,
@@ -126,23 +139,39 @@ export async function POST(
             providerStatus,
           });
         }
+
+        if (status?.orderStatus === "paid") paidButNotReady = true;
+      }
+
+      if (paidButNotReady) {
+        claimHeld = false;
+        return NextResponse.json({
+          sent: true,
+          fulfilled: false,
+          pending: true,
+          providerStatus,
+          warning:
+            "Payment recorded; fulfilment is still running. Refresh in a moment.",
+        });
       }
 
       const message =
         `Provider reported ${providerStatus}, but the order is still pending after re-send. ` +
         "Check the Inngest app URL and run logs (a stale deployment URL returns 404).";
-      await convexServerCall("/orders/record-fulfilment-error", {
-        id,
-        code: "fulfilment_not_started",
-        message,
-      }).catch(() => undefined);
+      const recorded = await convexServerCall<{ recorded: boolean }>(
+        "/orders/record-fulfilment-error",
+        { id, code: "fulfilment_not_started", message }
+      ).catch(() => null);
       claimHeld = false;
 
       return NextResponse.json({
         sent: true,
         fulfilled: false,
         providerStatus,
-        warning: message,
+        warning:
+          recorded?.recorded === false
+            ? "Order state changed; refresh the order."
+            : message,
       });
     }
 
