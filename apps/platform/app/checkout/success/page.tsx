@@ -20,8 +20,16 @@ import { queryKeys } from "@/lib/queries/query-keys";
 import { getCheckoutStatus } from "@/lib/queries/api-client";
 import { useUser } from "@clerk/nextjs";
 import { resolveCheckoutParams } from "./params";
+import {
+  clearCaptureError,
+  effectiveCheckoutPhase,
+  readCaptureError,
+  shouldAutoCapture,
+  writeCaptureError,
+  type CheckoutPhase,
+} from "./display";
 
-type Phase = "processing" | "ready" | "closed" | "failed" | "timeout";
+type Phase = CheckoutPhase;
 
 const POLL_INTERVAL_MS = 2000;
 const GIVE_UP_MS = 60_000;
@@ -60,6 +68,10 @@ function captureFailureMessage(result: { error?: string; code?: string }): strin
       return "PayPal needs one more action from you. Please retry the payment confirmation.";
     case "ORDER_ALREADY_CAPTURED":
       return "This payment was already captured. We're checking your order — please don't pay again.";
+    case "DUPLICATE_INVOICE_ID":
+      return "This payment matched an earlier transaction, so PayPal refused it. Please contact support with the reference below — don't pay again.";
+    case "UNPROCESSABLE_ENTITY":
+      return "PayPal could not complete this payment. Please contact support with the reference below — don't pay again.";
     default:
       return result.error ?? "We could not complete the PayPal payment.";
   }
@@ -82,41 +94,78 @@ function CheckoutSuccessContent(): React.JSX.Element {
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [attemptsExhausted, setAttemptsExhausted] = useState(false);
   const captureStarted = useRef(false);
-  const startedAt = useRef(Date.now());
+  const [deadlineAt, setDeadlineAt] = useState(() => Date.now() + GIVE_UP_MS);
+
+  function storage(): Storage | null {
+    try {
+      return window.sessionStorage;
+    } catch {
+      return null;
+    }
+  }
 
   const capture = useMutation({
     mutationFn: capturePayPalOrder,
-    onError: () => setCaptureError("We could not complete the PayPal payment."),
+    onError: () => {
+      const message = "We could not complete the PayPal payment.";
+      setCaptureError(message);
+      if (paypalOrderId) writeCaptureError(storage(), paypalOrderId, message);
+    },
     onSuccess: (result) => {
       if (!result.success) {
-        setCaptureError(captureFailureMessage(result));
+        const message = captureFailureMessage(result);
+        setCaptureError(message);
+        if (paypalOrderId) writeCaptureError(storage(), paypalOrderId, message);
+        return;
       }
+      setCaptureError(null);
+      if (paypalOrderId) clearCaptureError(storage(), paypalOrderId);
     },
   });
 
+  // A reload must still show the failure (not "Check your email") even before
+  // the order's own failure fields are read back from the status poll.
+  useEffect(() => {
+    if (!paypalOrderId) return;
+    const stored = readCaptureError(storage(), paypalOrderId);
+    if (stored) setCaptureError((current) => current ?? stored);
+  }, [paypalOrderId]);
+
   // PayPal returns an APPROVED order; it is not paid until captured. Capture
-  // exactly once per page load, then let the status poll observe fulfilment.
+  // once per tab/order, then let the status poll observe fulfilment. A reload
+  // must NOT re-attempt capture (it creates a second provider call and, before
+  // #1088's fix, a second debug id); the buyer can retry explicitly.
   useEffect(() => {
     if (!isPayPalReturn || !paypalOrderId || captureStarted.current) return;
     captureStarted.current = true;
 
-    capture.mutate(
-      { orderId: paypalOrderId, checkoutOrderId: orderId ?? undefined },
-      {
-        onSuccess: (result) => {
-          if (!result.success) {
-            setPhase("failed");
-          }
-        },
-        onError: () => setPhase("failed"),
-      }
-    );
+    if (
+      !shouldAutoCapture({
+        isPayPalReturn,
+        paypalOrderId,
+        storage: storage(),
+      })
+    ) {
+      return;
+    }
+
+    // Failure is derived from `captureError` in `effectiveCheckoutPhase`; do
+    // not also overwrite `phase` here. A late failure callback could otherwise
+    // clobber a `ready` phase the status poll already confirmed.
+    capture.mutate({
+      orderId: paypalOrderId,
+      checkoutOrderId: orderId ?? undefined,
+    });
     // `capture` is stable for the lifetime of this component; re-running on
     // identity changes would double-capture the order.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPayPalReturn, paypalOrderId]);
 
-  const { data: status, isError: statusError } = useQuery({
+  const {
+    data: status,
+    isError: statusError,
+    refetch: refetchStatus,
+  } = useQuery({
     queryKey: queryKeys.checkout.status(orderId ?? ""),
     queryFn: () => getCheckoutStatus(orderId!),
     enabled: Boolean(orderId),
@@ -139,7 +188,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
         if (ready || closed) return false;
         if (current.orderStatus === "failed" || current.orderStatus === "canceled") return false;
       }
-      if (Date.now() - startedAt.current > GIVE_UP_MS) {
+      if (Date.now() > deadlineAt) {
         return false;
       }
       return POLL_INTERVAL_MS;
@@ -179,34 +228,65 @@ function CheckoutSuccessContent(): React.JSX.Element {
       setPhase("failed");
       return;
     }
-    if (Date.now() - startedAt.current > GIVE_UP_MS) {
+    if (Date.now() > deadlineAt) {
       setPhase("timeout");
       setAttemptsExhausted(true);
       return;
     }
     setPhase("processing");
-  }, [status]);
+  }, [status, deadlineAt]);
 
   useEffect(() => {
-    if (!captureError) return;
-    setPhase("failed");
-  }, [captureError]);
-
-  useEffect(() => {
-    if (statusError) setPhase("failed");
+    if (!statusError) return;
+    setPhase((current) =>
+      current === "ready" || current === "closed" ? current : "failed"
+    );
   }, [statusError]);
 
   // Polling stops at the deadline, so a timeout has to be raised independently
-  // of the next status response.
+  // of the next status response. Restart it for every retry window.
   useEffect(() => {
+    const remaining = Math.max(0, deadlineAt - Date.now());
     const timer = setTimeout(() => {
       setPhase((current) => (current === "processing" ? "timeout" : current));
-    }, GIVE_UP_MS);
+    }, remaining);
     return () => clearTimeout(timer);
-  }, []);
+  }, [deadlineAt]);
 
   const missingOrder = !orderId;
   const canRetry = isPayPalReturn;
+
+  // Cross-tab reload: the order carries the recorded failure. Ignore it once
+  // this page has captured successfully — the worker may not have cleared it
+  // yet, and the poll is the authority then.
+  const serverFailure =
+    status?.failureCode && capture.data?.success !== true
+      ? captureFailureMessage({
+          code: status.failureCode,
+          error: status.failureMessage ?? undefined,
+        })
+      : null;
+  const displayError = captureError ?? serverFailure;
+
+  const effectivePhase = effectiveCheckoutPhase({
+    captureError: displayError,
+    capturePending: capture.isPending,
+    phase,
+  });
+
+  // An explicit retry is the only path that may capture more than once. It
+  // restarts the status poll, which may have stopped at the timeout deadline.
+  function retryCapture(): void {
+    if (!paypalOrderId) return;
+    setCaptureError(null);
+    setAttemptsExhausted(false);
+    setPhase("processing");
+    setDeadlineAt(Date.now() + GIVE_UP_MS);
+    capture.mutate(
+      { orderId: paypalOrderId, checkoutOrderId: orderId ?? undefined },
+      { onSettled: () => refetchStatus() }
+    );
+  }
 
   return (
     <Card className="max-w-md w-full">
@@ -220,17 +300,17 @@ function CheckoutSuccessContent(): React.JSX.Element {
               support and we&apos;ll find it for you.
             </CardDescription>
           </>
-        ) : phase === "processing" ? (
+        ) : effectivePhase === "processing" ? (
           <>
             <Loader2 className="h-12 w-12 mx-auto mb-4 animate-spin text-primary" />
-            <CardTitle>Setting up your mentorship</CardTitle>
+            <CardTitle>Check your email</CardTitle>
             <CardDescription>
               {capture.isPending
-                ? "Confirming your payment with PayPal"
-                : "Payment received — creating your session pack"}
+                ? "Confirming your payment with PayPal. Your confirmation and sign-in link will be emailed to you as soon as it is done."
+                : "Payment received. We're setting up your session pack and emailing your confirmation and sign-in link to the address you used at checkout."}
             </CardDescription>
           </>
-        ) : phase === "ready" ? (
+        ) : effectivePhase === "ready" ? (
           <>
             <CheckCircle2 className="h-12 w-12 mx-auto mb-4 text-green-500" />
             <CardTitle>You&apos;re all set</CardTitle>
@@ -239,7 +319,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
               {status?.totalSessions ? ` — ${status.totalSessions} sessions ready to book` : ""}
             </CardDescription>
           </>
-        ) : phase === "closed" ? (
+        ) : effectivePhase === "closed" ? (
           <>
             <AlertCircle className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
             <CardTitle>This purchase is closed</CardTitle>
@@ -248,7 +328,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
               wrong, contact support and we&apos;ll check it.
             </CardDescription>
           </>
-        ) : phase === "timeout" ? (
+        ) : effectivePhase === "timeout" ? (
           <>
             <Clock className="h-12 w-12 mx-auto mb-4 text-amber-500" />
             <CardTitle>Still setting things up</CardTitle>
@@ -262,7 +342,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
             <AlertCircle className="h-12 w-12 mx-auto mb-4 text-destructive" />
             <CardTitle>Something needs attention</CardTitle>
             <CardDescription>
-              {captureError ??
+              {displayError ??
                 (statusError
                   ? "We couldn't read your order status."
                   : "We couldn't complete this purchase.")}
@@ -272,16 +352,20 @@ function CheckoutSuccessContent(): React.JSX.Element {
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {!missingOrder && phase === "processing" && (
+        {!missingOrder && effectivePhase === "processing" && (
           <div className="bg-muted/50 p-4 rounded-lg space-y-2 text-sm text-muted-foreground">
-            <p>You can safely leave this page — we&apos;ll email you when it&apos;s ready.</p>
+            <p>
+              You can safely close this page. The email contains your receipt,
+              your sign-in link, and what to do next.
+            </p>
             <p className="text-xs">
-              This usually takes a few seconds. Do not pay again.
+              It usually arrives within a minute. Check spam if you don&apos;t see
+              it. Do not pay again.
             </p>
           </div>
         )}
 
-        {!missingOrder && phase === "ready" && (
+        {!missingOrder && effectivePhase === "ready" && (
           <>
             {magicLinkFailed && (
               <div className="bg-destructive/10 border border-destructive/20 text-destructive text-sm p-3 rounded-lg">
@@ -356,7 +440,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
           </>
         )}
 
-        {!missingOrder && phase === "closed" && (
+        {!missingOrder && effectivePhase === "closed" && (
           <div className="flex flex-col gap-2">
             <Button asChild className="w-full">
               <a href="mailto:support@huckleberry.art">Contact support</a>
@@ -364,20 +448,13 @@ function CheckoutSuccessContent(): React.JSX.Element {
           </div>
         )}
 
-        {!missingOrder && phase === "failed" && (
+        {!missingOrder && effectivePhase === "failed" && (
           <div className="flex flex-col gap-2">
             {canRetry && !attemptsExhausted && (
               <Button
                 className="w-full"
                 disabled={capture.isPending}
-                onClick={() => {
-                  if (!paypalOrderId) return;
-                  setCaptureError(null);
-                  capture.mutate({
-                    orderId: paypalOrderId,
-                    checkoutOrderId: orderId ?? undefined,
-                  });
-                }}
+                onClick={retryCapture}
               >
                 {capture.isPending ? "Retrying…" : "Retry payment confirmation"}
               </Button>
@@ -392,13 +469,22 @@ function CheckoutSuccessContent(): React.JSX.Element {
           </div>
         )}
 
-        {!missingOrder && phase === "timeout" && (
+        {!missingOrder && effectivePhase === "timeout" && (
           <div className="flex flex-col gap-2">
             <div className="bg-muted/50 p-4 rounded-lg text-sm text-muted-foreground">
               Check your inbox (including spam) for the confirmation and sign-in
               link. If it doesn&apos;t arrive within a few minutes, contact support
               with the reference below — don&apos;t pay again.
             </div>
+            {canRetry ? (
+              <Button
+                className="w-full"
+                disabled={capture.isPending}
+                onClick={retryCapture}
+              >
+                {capture.isPending ? "Retrying…" : "Retry payment confirmation"}
+              </Button>
+            ) : null}
             <Button asChild variant="outline" className="w-full">
               <a href="mailto:support@huckleberry.art">Contact support</a>
             </Button>

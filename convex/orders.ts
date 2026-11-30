@@ -904,6 +904,12 @@ export const getCheckoutStatus = internalQuery({
       totalSessions: pack?.totalSessions ?? null,
       seatStatus: seat?.status ?? null,
       hasWorkspace: Boolean(workspace && workspace.deletedAt === undefined),
+      // A capture failure leaves the order pending, so the success page cannot
+      // tell a normal in-flight fulfilment from a rejected payment without
+      // this. No PII: code/message/debug id only.
+      failureCode: order.failureCode ?? null,
+      failureMessage: order.failureMessage ?? null,
+      failureDebugId: order.failureDebugId ?? null,
       /** Present once PR 3 wires checkout onboarding; null until then. */
       onboardingId: null,
     };
