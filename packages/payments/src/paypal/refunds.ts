@@ -53,6 +53,37 @@ export async function createRefund(
 }
 
 /**
+ * Fetch a refund by its PayPal refund id.
+ *
+ * The refund webhook resource carries the amount on current delivery payloads,
+ * but older producers (and queued events) send only the id. Reading the refund
+ * from PayPal is the authoritative way to recover the amount instead of
+ * assuming the whole capture was returned.
+ */
+export async function getRefund(refundId: string): Promise<Refund> {
+  const client = getPayPalClient();
+  const paymentsController = new PaymentsController(client);
+  const response = await paymentsController
+    .getRefund({ refundId })
+    .catch((error: unknown) => {
+      throw new Error(
+        `Failed to fetch PayPal refund ${refundId}: ` +
+          (error instanceof Error ? error.message : String(error))
+      );
+    });
+
+  if (response.statusCode !== 200 || !response.result) {
+    const debugId = (response.result as { debug_id?: string } | undefined)?.debug_id;
+    throw new Error(
+      `Failed to fetch PayPal refund ${refundId}: ${response.statusCode}` +
+        (debugId ? ` (debug_id=${debugId})` : "")
+    );
+  }
+
+  return response.result;
+}
+
+/**
  * Calculate refund amount based on remaining sessions
  * 
  * Formula: (refundable_sessions / total_sessions) * amount_paid

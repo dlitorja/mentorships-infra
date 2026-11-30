@@ -1,7 +1,8 @@
 import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
+import { getPayPalRefund } from "@mentorships/payments";
 import { convexServerCall } from "@/lib/convex-server-call";
-import { reportInfo } from "@/lib/observability";
+import { reportError, reportInfo } from "@/lib/observability";
 import { sendRefundNotification } from "./refund-notification";
 
 /**
@@ -80,13 +81,27 @@ export const processPayPalRefund = inngest.createFunction(
       };
     }
 
-    const delta =
-      typeof refundAmount === "string" && refundAmount.length > 0
-        ? Number(refundAmount)
-        : // The id-bearing event should always carry the amount. If it does
-          // not, the mutation's over-refund cap still protects the total, but
-          // do not invent a full refund.
-          Number.NaN;
+    // Current producers include the refund amount. Older ones (apps/web, the
+    // edge worker, queued events) send only the id, so read the authoritative
+    // amount from PayPal instead of assuming the whole capture was returned.
+    const delta = await step.run("resolve-refund-amount", async () => {
+      if (typeof refundAmount === "string" && refundAmount.length > 0) {
+        return Number(refundAmount);
+      }
+      try {
+        const refund = await getPayPalRefund(refundId);
+        return Number(refund.amount?.value ?? Number.NaN);
+      } catch (error) {
+        await reportError({
+          source: "inngest:process-paypal-refund",
+          error,
+          message: "Could not read the refund amount from PayPal",
+          level: "warn",
+          context: { captureId, refundId, paymentId: payment._id },
+        });
+        return Number.NaN;
+      }
+    });
 
     if (!Number.isFinite(delta) || delta <= 0) {
       await reportInfo({

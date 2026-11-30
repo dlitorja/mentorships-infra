@@ -17,6 +17,14 @@ const paypalLinkSchema = z.object({
 const paymentResourceSchema = z.object({
   id: z.string(),
   links: z.array(paypalLinkSchema).optional(),
+  // The refund resource carries the amount that was refunded. Forward it so the
+  // worker does not have to assume the whole capture was returned.
+  amount: z
+    .object({
+      value: z.string().optional(),
+      currency_code: z.string().optional(),
+    })
+    .optional(),
 });
 
 const paypalWebhookEnvelopeSchema = z.object({
@@ -207,7 +215,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Invalid event resource" }, { status: 400 });
         }
 
-        const { id: refundId, links } = resourceResult.data;
+        const { id: refundId, links, amount } = resourceResult.data;
         const captureLink = links?.find((link) => link.rel === "up");
 
         if (!captureLink?.href) {
@@ -245,6 +253,7 @@ export async function POST(req: NextRequest) {
           data: {
             captureId,
             refundId,
+            refundAmount: amount?.value,
           },
         });
 
