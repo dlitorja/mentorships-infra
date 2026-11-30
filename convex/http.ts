@@ -1064,6 +1064,22 @@ http.route({
 });
 
 http.route({
+  path: "/inventory/decrement-once",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const { instructorId, type, purchaseId } = await request.json();
+    const result = await ctx.runMutation(
+      internal.instructors.decrementInventoryForPayment,
+      { id: instructorId, type, purchaseId }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
   path: "/inventory/decrement",
   method: "POST",
   handler: httpDecrementInventory,
@@ -1121,6 +1137,68 @@ http.route({
   path: "/orders/get-by-id-internal",
   method: "POST",
   handler: httpGetOrderByIdInternal,
+});
+
+const httpSetProviderOrderReference = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const { id, providerOrderId } = await request.json();
+  const result = await ctx.runMutation(internal.orders.setProviderOrderReference, {
+    id,
+    providerOrderId,
+  });
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/orders/set-provider-order",
+  method: "POST",
+  handler: httpSetProviderOrderReference,
+});
+
+http.route({
+  path: "/orders/claim-reconciliation",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const args = await request.json();
+    const result = await ctx.runMutation(internal.orders.claimReconciliation, args);
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
+  path: "/orders/release-reconciliation",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const { id } = await request.json();
+    const result = await ctx.runMutation(internal.orders.releaseReconciliation, {
+      id,
+    });
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
+  path: "/orders/record-reconciliation",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const { id, providerStatus } = await request.json();
+    const result = await ctx.runMutation(internal.orders.recordReconciliation, {
+      id,
+      providerStatus,
+    });
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
 });
 
 http.route({

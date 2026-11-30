@@ -10,6 +10,7 @@ import {
   Copy,
   AlertTriangle,
   Loader2,
+  Eye,
 } from "lucide-react";
 import {
   Dialog,
@@ -35,6 +36,8 @@ type Order = {
   totalAmount: string;
   currency: string;
   productId?: string | null;
+  providerOrderId?: string | null;
+  providerStatus?: string | null;
   failureCode?: string | null;
   failureMessage?: string | null;
   failureDebugId?: string | null;
@@ -57,6 +60,8 @@ type Order = {
     remainingSessions: number;
     status: string;
     expiresAt: number | null;
+    seatId?: string | null;
+    workspaceId?: string | null;
   }[];
 };
 
@@ -418,6 +423,10 @@ export default function AdminOrdersPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [detailOrder, setDetailOrder] = useState<Order | null>(null);
+  const [detailMessage, setDetailMessage] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [manualProviderId, setManualProviderId] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -709,16 +718,29 @@ export default function AdminOrdersPage() {
                             {formatDate(order.createdAt)}
                           </td>
                           <td className="py-3 px-4">
-                            {order.status !== "canceled" &&
-                              order.payments.some(isRefundable) && (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => setSelectedOrder(order)}
-                                >
-                                  Refund
-                                </Button>
-                              )}
+                            <div className="flex gap-2">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setDetailOrder(order);
+                                  setDetailMessage(null);
+                                }}
+                              >
+                                <Eye className="mr-1 h-3 w-3" />
+                                Details
+                              </Button>
+                              {order.status !== "canceled" &&
+                                order.payments.some(isRefundable) && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setSelectedOrder(order)}
+                                  >
+                                    Refund
+                                  </Button>
+                                )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -760,6 +782,179 @@ export default function AdminOrdersPage() {
       )}
 
       {/* Refund Modal */}
+      {detailOrder && (
+        <Dialog open onOpenChange={(open) => !open && setDetailOrder(null)}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Order details</DialogTitle>
+              <DialogDescription>
+                Provider: {detailOrder.provider} · {detailOrder.status}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3 text-sm">
+              <div>
+                <div className="text-xs text-muted-foreground">Order ID</div>
+                <div className="font-mono text-xs break-all">{detailOrder.id}</div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="text-xs text-muted-foreground">Buyer</div>
+                  <div>{detailOrder.userEmail || "Unknown"}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground">Amount</div>
+                  <div>{formatCurrency(detailOrder.totalAmount, detailOrder.currency)}</div>
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-muted-foreground">Provider order / session</div>
+                <div className="font-mono text-xs break-all">
+                  {detailOrder.providerOrderId || "—"}
+                </div>
+                {detailOrder.providerStatus ? (
+                  <div className="text-xs text-muted-foreground">
+                    Last provider status: {detailOrder.providerStatus}
+                  </div>
+                ) : null}
+              </div>
+
+              {detailOrder.failureCode || detailOrder.failureMessage ? (
+                <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3">
+                  <div className="font-medium text-destructive">
+                    {detailOrder.failureCode ?? "Provider error"}
+                  </div>
+                  {detailOrder.failureMessage ? (
+                    <p className="mt-1 text-xs text-destructive/90">
+                      {detailOrder.failureMessage}
+                    </p>
+                  ) : null}
+                  {detailOrder.failureDebugId ? (
+                    <p className="mt-1 font-mono text-[10px] text-muted-foreground">
+                      debug: {detailOrder.failureDebugId}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div>
+                <div className="text-xs text-muted-foreground">Payments</div>
+                {detailOrder.payments.length === 0 ? (
+                  <div className="text-muted-foreground">None recorded</div>
+                ) : (
+                  <ul className="space-y-1">
+                    {detailOrder.payments.map((payment) => (
+                      <li key={payment.id} className="font-mono text-xs break-all">
+                        {payment.provider} · {payment.providerPaymentId} ·{" "}
+                        {payment.status}
+                        {payment.refundedAmount
+                          ? ` · refunded ${payment.refundedAmount}`
+                          : ""}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div>
+                <div className="text-xs text-muted-foreground">Entitlement</div>
+                {!detailOrder.packs || detailOrder.packs.length === 0 ? (
+                  <div className="text-muted-foreground">No pack created</div>
+                ) : (
+                  <ul className="space-y-1">
+                    {detailOrder.packs.map((pack) => (
+                      <li key={pack.id}>
+                        {pack.instructorName ?? "Instructor"}:{" "}
+                        {pack.remainingSessions}/{pack.totalSessions} · {pack.status}
+                        {pack.workspaceId ? (
+                          <a
+                            className="ml-2 text-blue-600 hover:underline"
+                            href={`/admin/workspaces/${pack.workspaceId}`}
+                          >
+                            Workspace
+                          </a>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {detailOrder.status === "pending" &&
+              !detailOrder.providerOrderId ? (
+                <div>
+                  <div className="text-xs text-muted-foreground">
+                    Provider order id (paste from the PayPal/Stripe dashboard)
+                  </div>
+                  <input
+                    className="mt-1 w-full rounded-md border px-2 py-1 font-mono text-xs"
+                    value={manualProviderId}
+                    onChange={(event) => setManualProviderId(event.target.value)}
+                    placeholder={
+                      detailOrder.provider === "paypal"
+                        ? "PayPal order id"
+                        : "Stripe checkout session id"
+                    }
+                  />
+                </div>
+              ) : null}
+
+              {detailMessage ? (
+                <p className="text-xs text-muted-foreground">{detailMessage}</p>
+              ) : null}
+            </div>
+            <DialogFooter>
+              {detailOrder.status === "pending" ? (
+                <Button
+                  variant="secondary"
+                  disabled={
+                    reconciling ||
+                    (!detailOrder.providerOrderId && !manualProviderId.trim())
+                  }
+                  onClick={async () => {
+                    setReconciling(true);
+                    setDetailMessage(null);
+                    try {
+                      const response = await fetch(
+                        `/api/admin/orders/${detailOrder.id}/reconcile`,
+                        {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            providerOrderId:
+                              detailOrder.providerOrderId ??
+                              manualProviderId.trim() ??
+                              undefined,
+                          }),
+                        }
+                      );
+                      const body = await response.json().catch(() => ({}));
+                      if (!response.ok) {
+                        setDetailMessage(body.error ?? "Could not re-send fulfilment");
+                      } else {
+                        setDetailMessage(
+                          body.alreadyFulfilled
+                            ? "Already fulfilled."
+                            : "Fulfilment re-sent. Refresh in a moment."
+                        );
+                      }
+                    } catch {
+                      setDetailMessage("Could not re-send fulfilment");
+                    } finally {
+                      setReconciling(false);
+                    }
+                  }}
+                >
+                  {reconciling ? "Re-sending…" : "Re-send fulfilment"}
+                </Button>
+              ) : null}
+              <Button variant="outline" onClick={() => setDetailOrder(null)}>
+                Close
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
       {selectedOrder && (
         <RefundModal
           order={selectedOrder}

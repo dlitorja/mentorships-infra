@@ -1,0 +1,230 @@
+import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
+import { getPayPalOrder } from "@mentorships/payments";
+import { convexServerCall } from "@/lib/convex-server-call";
+import { requireRoleForApi } from "@/lib/auth-helpers";
+import { isForbiddenError, isUnauthorizedError } from "@/lib/errors";
+import { inngest } from "@/inngest/client";
+import { stripe } from "@/lib/stripe";
+
+/**
+ * POST /api/admin/orders/[id]/reconcile
+ *
+ * Re-sends fulfilment for a stuck pending order after checking the provider
+ * directly. Covers a lost Inngest event or a webhook that was acknowledged but
+ * never processed; every fulfilment step is idempotent, and the event id is
+ * unique per reconciliation so Inngest does not dedupe it against the original.
+ */
+export async function POST(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+): Promise<NextResponse> {
+  try {
+    await requireRoleForApi("admin");
+    const { id } = await params;
+    const body = await req.json().catch(() => ({}));
+    const suppliedProviderOrderId =
+      typeof body?.providerOrderId === "string" && body.providerOrderId.trim()
+        ? body.providerOrderId.trim()
+        : null;
+
+    let order = await convexServerCall<any>("/orders/get-by-id-internal", {
+      id,
+    });
+    if (!order) {
+      return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    }
+    if (order.status === "paid") {
+      return NextResponse.json({ alreadyFulfilled: true });
+    }
+
+    // Single-flight: two admins must not start two workers for one order.
+    const claim = await convexServerCall<{ claimed: boolean }>(
+      "/orders/claim-reconciliation",
+      { id }
+    );
+    if (!claim?.claimed) {
+      return NextResponse.json(
+        { error: "A recovery is already in progress for this order" },
+        { status: 409 }
+      );
+    }
+
+    // Release the single-flight claim when we reject before recording a
+    // provider result. Otherwise a wrong pasted id would block the corrected
+    // request for the whole claim window.
+    let claimHeld = true;
+    async function reject(error: string, status = 409) {
+      if (claimHeld) {
+        await convexServerCall("/orders/release-reconciliation", { id }).catch(
+          () => undefined
+        );
+        claimHeld = false;
+      }
+      return NextResponse.json({ error }, { status });
+    }
+    // A pasted reference is only a candidate until the provider payload proves
+    // it belongs to THIS order; persisting first could attach another buyer's
+    // transaction to this row.
+    const candidateProviderOrderId =
+      suppliedProviderOrderId ?? order.providerOrderId ?? null;
+
+    if (!candidateProviderOrderId) {
+      return reject("No provider order id stored for this order");
+    }
+
+    const providerOrderId = String(candidateProviderOrderId);
+
+    async function persistProviderOrderIdIfChanged() {
+      if (
+        suppliedProviderOrderId &&
+        suppliedProviderOrderId !== order.providerOrderId
+      ) {
+        await convexServerCall("/orders/set-provider-order", {
+          id,
+          providerOrderId: suppliedProviderOrderId,
+        });
+      }
+    }
+
+    if (order.provider === "paypal") {
+      const paypalOrder = await getPayPalOrder(providerOrderId);
+      const status = (paypalOrder as any)?.status ?? "UNKNOWN";
+      const purchaseUnit = (paypalOrder as any)?.purchaseUnits?.[0];
+      const capture = purchaseUnit?.payments?.captures?.[0];
+
+      // Prove the provider order was created for this Convex order before any
+      // state changes. `customId` is the JSON we wrote at checkout.
+      let custom: { orderId?: string; packId?: string } | null = null;
+      try {
+        custom =
+          typeof purchaseUnit?.customId === "string"
+            ? JSON.parse(purchaseUnit.customId)
+            : null;
+      } catch {
+        custom = null;
+      }
+
+      if (!custom || custom.orderId !== id) {
+        return reject("This PayPal order does not belong to the selected order");
+      }
+      if (order.productId && custom.packId && custom.packId !== order.productId) {
+        return reject("This PayPal order was created for a different product");
+      }
+
+      await persistProviderOrderIdIfChanged();
+
+      await convexServerCall("/orders/record-reconciliation", {
+        id,
+        providerStatus: `${status}/${capture?.status ?? "no_capture"}`,
+      });
+
+      if (status !== "COMPLETED" || capture?.status !== "COMPLETED" || !capture?.id) {
+        return NextResponse.json(
+          {
+            error: `PayPal order is ${status}; capture is ${capture?.status ?? "missing"}`,
+          },
+          { status: 409 }
+        );
+      }
+
+      const capturedCents = Math.round(Number(capture?.amount?.value ?? 0) * 100);
+      const expectedCents = Math.round(Number(order.totalAmount) * 100);
+      if (capturedCents !== expectedCents) {
+        return NextResponse.json(
+          { error: "Captured amount does not match the order" },
+          { status: 409 }
+        );
+      }
+      if (!order.productId) {
+        return NextResponse.json(
+          { error: "Order has no product id; cannot rebuild the pack" },
+          { status: 409 }
+        );
+      }
+
+      await inngest.send({
+        // A deliberate recovery is a new attempt: a fixed id would be deduped
+        // by Inngest after a failed run, while this route reported success.
+        id: `paypal-reconcile-${capture.id}-${id}-${randomUUID()}`,
+        name: "paypal/payment.capture.completed",
+        data: {
+          captureId: capture.id,
+          orderId: id,
+          packId: order.productId,
+          studentEmail: (paypalOrder as any)?.payer?.emailAddress,
+        },
+      });
+
+      claimHeld = false;
+      return NextResponse.json({ sent: true, providerStatus: "COMPLETED" });
+    }
+
+    if (order.provider === "stripe") {
+      const session = await stripe.checkout.sessions.retrieve(providerOrderId);
+
+      if (session.metadata?.order_id !== id) {
+        return reject("This Stripe session does not belong to the selected order");
+      }
+      if (
+        order.productId &&
+        session.metadata?.pack_id &&
+        session.metadata.pack_id !== order.productId
+      ) {
+        return reject("This Stripe session was created for a different product");
+      }
+
+      await persistProviderOrderIdIfChanged();
+
+      await convexServerCall("/orders/record-reconciliation", {
+        id,
+        providerStatus: session.payment_status,
+      });
+
+      if (session.payment_status !== "paid") {
+        return NextResponse.json(
+          { error: `Stripe session is ${session.payment_status}` },
+          { status: 409 }
+        );
+      }
+
+      const packId = session.metadata?.pack_id ?? order.productId;
+      const userId = session.metadata?.user_id ?? order.userId;
+      if (!packId || !userId) {
+        return NextResponse.json(
+          { error: "Session metadata is missing order/product ids" },
+          { status: 409 }
+        );
+      }
+
+      await inngest.send({
+        id: `stripe-reconcile-${session.id}-${id}-${randomUUID()}`,
+        name: "stripe/checkout.session.completed",
+        data: {
+          sessionId: session.id,
+          orderId: id,
+          userId,
+          packId,
+          studentEmail: session.customer_details?.email ?? undefined,
+        },
+      });
+
+      claimHeld = false;
+      return NextResponse.json({ sent: true, providerStatus: "paid" });
+    }
+
+    return reject("Unsupported provider", 400);
+  } catch (error) {
+    if (isUnauthorizedError(error)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (isForbiddenError(error)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    console.error("Order reconciliation failed:", error);
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Reconciliation failed" },
+      { status: 502 }
+    );
+  }
+}

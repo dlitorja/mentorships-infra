@@ -2481,6 +2481,54 @@ export const decrementInventory = internalMutation({
   },
 });
 
+/**
+ * Decrements inventory once per payment. Duplicate fulfilment of the same
+ * order (webhook + capture, or two admins recovering it) must not consume two
+ * slots; `inventoryChangeLog.purchaseId` is the idempotency key.
+ */
+export const decrementInventoryForPayment = internalMutation({
+  args: {
+    id: v.id("instructors"),
+    type: v.union(v.literal("oneOnOne"), v.literal("group")),
+    purchaseId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const prior = await ctx.db
+      .query("inventoryChangeLog")
+      .withIndex("by_purchaseId", (q) => q.eq("purchaseId", args.purchaseId))
+      .first();
+
+    if (prior) {
+      return {
+        applied: false,
+        oldValue: prior.oldValue,
+        newValue: prior.newValue,
+      };
+    }
+
+    const instructor = await ctx.db.get(args.id);
+    if (!instructor) throw new Error("Instructor not found");
+
+    const field = args.type === "oneOnOne" ? "oneOnOneInventory" : "groupInventory";
+    const oldValue = (instructor[field] as number | undefined) ?? 0;
+    if (oldValue <= 0) throw new Error("No inventory available");
+
+    await ctx.db.patch(args.id, { [field]: oldValue - 1 });
+    await ctx.db.insert("inventoryChangeLog", {
+      instructorSlug: instructor.slug ?? String(instructor._id),
+      mentorshipType: args.type,
+      changeType: "checkout_purchase",
+      oldValue,
+      newValue: oldValue - 1,
+      changedAt: Date.now(),
+      source: "checkout",
+      purchaseId: args.purchaseId,
+    });
+
+    return { applied: true, oldValue, newValue: oldValue - 1 };
+  },
+});
+
 /** Applies an inventory change (decrement by quantity) and records a
  * matching `inventoryChangeLog` row in a single atomic transaction.
  * This is the authoritative write target for Kajabi purchase events

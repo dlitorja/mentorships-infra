@@ -273,9 +273,12 @@ export const processStripeCheckout = inngest.createFunction(
       if (!product.instructorId) {
         throw new Error(`Product has no instructorId: ${packId}`);
       }
-      await convexServerCall<any>("/inventory/decrement", {
+      await convexServerCall<any>("/inventory/decrement-once", {
         instructorId: product.instructorId as Id<"instructors">,
         type: inventoryType,
+        // Idempotent per payment: a duplicate fulfilment (webhook + capture,
+        // or an admin recovery) must not consume a second slot.
+        purchaseId: `checkout:${payment._id}`,
       });
     });
 
@@ -447,6 +450,8 @@ export const processStripeCheckout = inngest.createFunction(
         html,
         headers: { "X-Email-Type": magicLinkSent ? "purchase_confirmation" : "guest_onboarding", "X-Order-Id": orderId, "X-Provider": "stripe" },
         kind: "transactional",
+        // Duplicate fulfilment must not send two confirmations.
+        idempotencyKey: `checkout-confirmation:${orderId}`,
       });
 
       const parsedResult = parseEmailResult(res);

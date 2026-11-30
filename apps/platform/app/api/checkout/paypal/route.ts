@@ -118,6 +118,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
+    // Give Admin a buyer identity for guest checkouts (see the Stripe route).
+    if (!authedUserId && userIdForOrder && userIdForOrder !== "guest" && email && fullName) {
+      const normalizedEmail = email.trim().toLowerCase();
+      const [firstName, ...rest] = fullName.trim().split(" ");
+      try {
+        await convexServerCall("/users/create", {
+          userId: userIdForOrder,
+          email: normalizedEmail,
+          firstName: firstName || undefined,
+          lastName: rest.join(" ") || undefined,
+          role: "student",
+        });
+      } catch (error) {
+        console.error("Failed to upsert Convex user for guest checkout:", error);
+      }
+    }
+
     const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
       userId: userIdForOrder!,
       provider: "paypal",
@@ -183,6 +200,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         cancelUrl,
         { paypalRequestId: orderId }
       );
+
+      if (paypalOrder?.orderId && orderId) {
+        try {
+          await convexServerCall("/orders/set-provider-order", {
+            id: orderId,
+            providerOrderId: paypalOrder.orderId,
+          });
+        } catch (error) {
+          console.error("Failed to store PayPal order id on the order:", error);
+        }
+      }
 
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest
     } catch (paypalError) {

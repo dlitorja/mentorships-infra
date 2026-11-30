@@ -184,6 +184,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
+    // Give Admin a buyer identity for guest checkouts. The Clerk user exists,
+    // but without a Convex `users` row the order list renders "Unknown".
+    if (!authedUserId && userIdForOrder && userIdForOrder !== "guest" && customerEmail) {
+      const [firstName, ...rest] = (fullName ?? "").trim().split(" ");
+      try {
+        await convexServerCall("/users/create", {
+          userId: userIdForOrder,
+          email: customerEmail,
+          firstName: firstName || undefined,
+          lastName: rest.join(" ") || undefined,
+          role: "student",
+        });
+      } catch (error) {
+        console.error("Failed to upsert Convex user for guest checkout:", error);
+      }
+    }
+
     const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
       userId: userIdForOrder!,
       provider: "stripe",
@@ -267,6 +284,17 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       session = await stripe.checkout.sessions.create(sessionParams, {
         idempotencyKey: `checkout-session:${orderId}`,
       });
+
+      if (session?.id && orderId) {
+        try {
+          await convexServerCall("/orders/set-provider-order", {
+            id: orderId,
+            providerOrderId: session.id,
+          });
+        } catch (error) {
+          console.error("Failed to store Stripe session id on the order:", error);
+        }
+      }
 
       // Do not send emails from the checkout route; post‑payment emails are handled by Inngest
     } catch (stripeError) {
