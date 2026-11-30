@@ -4,14 +4,67 @@ import { capturePayPalOrder, getPayPalOrder } from "@mentorships/payments";
 import { inngest } from "@/inngest/client";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
+import {
+  describeProviderError,
+  type ProviderFailure,
+} from "@/lib/checkout-errors";
 
 const captureSchema = z.object({
   orderId: z.string().min(1, "orderId is required"),
+  /**
+   * Convex order id from the success page. Optional: used only to attach a
+   * provider failure to the order after verifying it is the same order.
+   */
+  checkoutOrderId: z.string().optional(),
 });
 
 type CaptureResult =
   | { ok: true; dbOrderId: string; packId: string; captureId: string }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; failure?: ProviderFailure };
+
+/**
+ * Failures where PayPal refused the capture itself (e.g. a 422
+ * INSTRUMENT_DECLINED). Persist the provider's code/message/debug id on the
+ * order so Admin's Failure column (and a support follow-up) is not blind — the
+ * old path logged an empty message and lost the body.
+ *
+ * The order id comes from the client, so it is only trusted when the stored
+ * `providerOrderId` matches the PayPal order we just tried to capture.
+ */
+async function recordCaptureFailure(
+  paypalOrderId: string,
+  checkoutOrderId: string | undefined,
+  failure: ProviderFailure
+): Promise<void> {
+  if (!checkoutOrderId) return;
+
+  try {
+    const order = await convexServerCall<{ providerOrderId?: string } | null>(
+      "/orders/get-by-id-internal",
+      { id: checkoutOrderId }
+    );
+    if (!order || order.providerOrderId !== paypalOrderId) return;
+
+    await convexServerCall("/orders/record-fulfilment-error", {
+      id: checkoutOrderId,
+      // Prefer the actionable issue (INSTRUMENT_DECLINED) over the generic
+      // 422 name (UNPROCESSABLE_ENTITY).
+      code: failure.issue ?? failure.code ?? "paypal_capture_failed",
+      message: failure.details.length
+        ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)
+        : failure.message,
+      debugId: failure.debugId ?? undefined,
+    });
+  } catch (error) {
+    await reportError({
+      source: "checkout/paypal/capture",
+      error,
+      message: "Could not persist the capture failure on the order",
+      level: "warn",
+      context: { paypalOrderId, checkoutOrderId },
+    });
+  }
+}
 
 function toCents(value: string | undefined): number | null {
   if (!value) return null;
@@ -52,14 +105,26 @@ async function verifyCapture(
     if (existing && (existing as any)?.status === "COMPLETED") {
       capturedOrder = existing;
     } else {
+      const failure = describeProviderError(captureError);
       await reportError({
         source: "checkout/paypal/capture",
         error: captureError,
         message: "PayPal capture failed",
         level: "error",
-        context: { paypalOrderId },
+        context: {
+          paypalOrderId,
+          code: failure.code ?? undefined,
+          statusCode: failure.statusCode ?? undefined,
+          debugId: failure.debugId ?? undefined,
+          details: failure.details,
+        },
       });
-      return { ok: false, status: 502, error: "Capture failed" };
+      return {
+        ok: false,
+        status: 502,
+        error: "Capture failed",
+        failure,
+      };
     }
   }
 
@@ -165,14 +230,27 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: "Invalid request" }, { status: 400 });
     }
 
-    const { orderId } = body as { orderId?: string };
+    const { orderId, checkoutOrderId } = body as {
+      orderId?: string;
+      checkoutOrderId?: string;
+    };
     if (!orderId) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
 
     const result = await verifyCapture(orderId, body);
     if (!result.ok) {
-      return NextResponse.json({ error: result.error }, { status: result.status });
+      if (result.failure) {
+        await recordCaptureFailure(orderId, checkoutOrderId, result.failure);
+      }
+      return NextResponse.json(
+        {
+          error: result.error,
+          // Safe provider code for the success page/support; never the raw body.
+          code: result.failure?.issue ?? result.failure?.code ?? undefined,
+        },
+        { status: result.status }
+      );
     }
 
     // Fulfilment is idempotent downstream (order already paid → early return;

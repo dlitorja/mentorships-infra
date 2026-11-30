@@ -23,38 +23,95 @@ function timeoutSignal(ms: number): AbortSignal {
 }
 
 /**
- * Recursively serializes an unknown value into a JSON-safe value.
+ * Properties that must never be forwarded to Axiom, at any nesting depth.
  */
-function toJsonValue(value: unknown): JsonValue {
+const SENSITIVE_ERROR_KEY =
+  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
+
+/**
+ * Recursively serializes an unknown value into a JSON-safe value.
+ *
+ * Depth-limited so an error that carries a cyclic or pathologically deep
+ * provider payload cannot hang the logger.
+ */
+function toJsonValue(value: unknown, depth = 0): JsonValue {
   if (value === null) return null;
   if (typeof value === "string") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
   if (typeof value === "boolean") return value;
-  if (Array.isArray(value)) return value.map(toJsonValue);
+  if (depth >= 6) return "[truncated]";
+  if (Array.isArray(value)) return value.map((entry) => toJsonValue(entry, depth + 1));
   if (typeof value === "object") {
     const out: Record<string, JsonValue> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = toJsonValue(v);
+      // Redact at every depth, not just the error's own properties: provider
+      // SDKs bury credentials in `config.headers.Authorization` or
+      // `cause.request`.
+      if (SENSITIVE_ERROR_KEY.test(k)) continue;
+      out[k] = toJsonValue(v, depth + 1);
     }
     return out;
   }
   return String(value);
 }
 
+const MAX_ERROR_PROPERTY_CHARS = 4000;
+
+/**
+ * Own enumerable properties of an error, minus identity/stack and anything
+ * sensitive. Provider SDK errors put the useful part here (`statusCode`,
+ * `code`, `result`, `debugId`); dropping them is why a PayPal 422 produced an
+ * Axiom entry with an empty message and no provider body.
+ */
+function errorProperties(error: Error): Record<string, JsonValue> {
+  const out: Record<string, JsonValue> = {};
+
+  for (const [key, value] of Object.entries(error as unknown as Record<string, unknown>)) {
+    if (key === "name" || key === "message" || key === "stack") continue;
+    if (SENSITIVE_ERROR_KEY.test(key)) continue;
+    if (value === undefined) continue;
+
+    try {
+      const json =
+        value instanceof Error
+          ? toJsonValue({
+              name: value.name,
+              message: value.message,
+              ...(value as unknown as Record<string, unknown>),
+            })
+          : toJsonValue(value);
+      const serialized = JSON.stringify(json);
+      if (serialized === undefined) continue;
+      out[key] =
+        serialized.length > MAX_ERROR_PROPERTY_CHARS
+          ? `${serialized.slice(0, MAX_ERROR_PROPERTY_CHARS)}…(truncated)`
+          : json;
+    } catch {
+      out[key] = String(value);
+    }
+  }
+
+  return out;
+}
+
 /**
  * Converts an error value into a JSON-serializable context object.
+ *
+ * Exported so the shape is covered by a unit test; `reportError` uses it for
+ * every log line.
  */
-function errorToContext(error: unknown): Record<string, JsonValue> {
+export function errorToContext(error: unknown): Record<string, JsonValue> {
   if (error === null || error === undefined) {
     return {};
   }
-  
+
   if (error instanceof Error) {
     return {
       errorName: error.name,
       errorMessage: error.message,
       // Stack can contain paths; keep it, but truncate to avoid huge payloads.
       errorStack: typeof error.stack === "string" ? error.stack.slice(0, 4000) : null,
+      ...errorProperties(error),
     };
   }
 

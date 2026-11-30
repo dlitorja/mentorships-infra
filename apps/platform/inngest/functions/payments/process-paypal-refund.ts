@@ -3,7 +3,7 @@ import { Id } from "@/convex/_generated/dataModel";
 import { getPayPalRefund } from "@mentorships/payments";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError, reportInfo } from "@/lib/observability";
-import { sendRefundNotification } from "./refund-notification";
+import { sendRefundNotification } from "@/lib/emails/refund-notification";
 
 /**
  * Processes a PayPal refund for a mentorship purchase.
@@ -52,6 +52,68 @@ export const processPayPalRefund = inngest.createFunction(
     }
 
     if (payment.status === "refunded") {
+      // A full refund was already recorded (admin route, or an earlier
+      // delivery). Money/close-out work is done, but the receipt may have
+      // failed — the admin route only sends after the provider refund commits.
+      // Reuse the same refundId-keyed idempotency key so a successful earlier
+      // send makes this a no-op, while a failed one is retried here.
+      const sessionPackForReceipt = await step.run(
+        "get-session-pack",
+        async () => {
+          return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+            paymentId: payment._id,
+          });
+        }
+      );
+
+      // The event's own amount is authoritative. Never fall back to the
+      // payment's cumulative `refundedAmount`: after a $20 and an $80 refund, a
+      // delayed event for the $20 would otherwise send a $100 receipt. Read the
+      // refund from PayPal when the event omits the amount.
+      const receiptAmount = await step.run("resolve-refund-amount", async () => {
+        if (typeof refundAmount === "string" && refundAmount.length > 0) {
+          return refundAmount;
+        }
+        if (typeof refundId !== "string" || refundId.length === 0) return null;
+        try {
+          const refund = await getPayPalRefund(refundId);
+          return refund.amount?.value ?? null;
+        } catch (error) {
+          await reportError({
+            source: "inngest:process-paypal-refund",
+            error,
+            message: "Could not read the refund amount from PayPal",
+            level: "warn",
+            context: { captureId, refundId, paymentId: payment._id },
+          });
+          return null;
+        }
+      });
+
+      if (!receiptAmount) {
+        await reportInfo({
+          source: "inngest:process-paypal-refund",
+          message: "Refund already recorded, but its amount is unknown; receipt skipped",
+          level: "warn",
+          context: { captureId, refundId, paymentId: payment._id },
+        });
+      } else {
+        await step.run("send-refund-email", async () => {
+          return await sendRefundNotification({
+            source: "inngest:process-paypal-refund",
+            provider: "paypal",
+            payment,
+            sessionPack: sessionPackForReceipt,
+            refundAmount: receiptAmount,
+            customReason: "Refunded by PayPal",
+            providerReference: refundId ?? captureId,
+            idempotencyKey: refundId
+              ? `refund-email:${payment._id}:${refundId}`
+              : undefined,
+          });
+        });
+      }
+
       return {
         message: "Payment already refunded",
         paymentId: payment._id,
@@ -137,10 +199,36 @@ export const processPayPalRefund = inngest.createFunction(
     const updatedPayment = recorded.payment;
     const appliedDelta = Number(recorded.applied ?? 0);
 
+    const sessionPack = await step.run("get-session-pack", async () => {
+      return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+        paymentId: payment._id,
+      });
+    });
+
+    // Send the receipt even when this event was already recorded. PayPal echoes
+    // a refund the admin route created; if the admin route's own send was
+    // skipped (e.g. no Convex `users` row), the echo is the only chance to
+    // email the student. The helper's idempotency key makes a duplicate a
+    // no-op.
+    await step.run("send-refund-email", async () => {
+      return await sendRefundNotification({
+        source: "inngest:process-paypal-refund",
+        provider: "paypal",
+        payment: updatedPayment,
+        sessionPack,
+        refundAmount: delta.toFixed(2),
+        customReason: "Refunded by PayPal",
+        providerReference: refundId ?? captureId,
+        idempotencyKey: refundId
+          ? `refund-email:${payment._id}:${refundId}`
+          : undefined,
+      });
+    });
+
     if (!Number.isFinite(appliedDelta) || appliedDelta <= 0) {
       await reportInfo({
         source: "inngest:process-paypal-refund",
-        message: "Refund already recorded; skipping",
+        message: "Refund already recorded; skipping money/close-out steps",
         level: "info",
         context: {
           captureId,
@@ -166,24 +254,6 @@ export const processPayPalRefund = inngest.createFunction(
           refundedAmount: updatedPayment.refundedAmount ?? null,
           updatedAt: Date.now(),
         },
-      });
-    });
-
-    const sessionPack = await step.run("get-session-pack", async () => {
-      return await convexServerCall<any>("/session-packs/get-by-payment-id", {
-        paymentId: payment._id,
-      });
-    });
-
-    await step.run("send-refund-email", async () => {
-      return await sendRefundNotification({
-        source: "inngest:process-paypal-refund",
-        provider: "paypal",
-        payment: updatedPayment,
-        sessionPack,
-        refundAmount: appliedDelta.toFixed(2),
-        customReason: "Refunded by PayPal",
-        providerReference: refundId ?? captureId,
       });
     });
 

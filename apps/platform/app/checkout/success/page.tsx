@@ -26,18 +26,43 @@ type Phase = "processing" | "ready" | "closed" | "failed" | "timeout";
 const POLL_INTERVAL_MS = 2000;
 const GIVE_UP_MS = 60_000;
 
-async function capturePayPalOrder(orderId: string): Promise<{ success: boolean; error?: string }> {
+async function capturePayPalOrder(payload: {
+  orderId: string;
+  checkoutOrderId?: string;
+}): Promise<{ success: boolean; error?: string; code?: string }> {
   const response = await fetch("/api/checkout/paypal/capture", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ orderId }),
+    body: JSON.stringify(payload),
   });
 
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    return { success: false, error: body?.error ?? "Capture failed" };
+    return {
+      success: false,
+      error: body?.error ?? "Capture failed",
+      code: body?.code ?? undefined,
+    };
   }
   return { success: true };
+}
+
+/**
+ * A provider code is safe to act on; the raw PayPal body is not. Map the known
+ * capture failures to copy the buyer can use, and keep the generic message for
+ * everything else (the code/debug id are on the order for support).
+ */
+function captureFailureMessage(result: { error?: string; code?: string }): string {
+  switch (result.code) {
+    case "INSTRUMENT_DECLINED":
+      return "PayPal declined this payment method. Please try again with a different funding source — don't pay again until we confirm this order.";
+    case "PAYER_ACTION_REQUIRED":
+      return "PayPal needs one more action from you. Please retry the payment confirmation.";
+    case "ORDER_ALREADY_CAPTURED":
+      return "This payment was already captured. We're checking your order — please don't pay again.";
+    default:
+      return result.error ?? "We could not complete the PayPal payment.";
+  }
 }
 
 function CheckoutSuccessContent(): React.JSX.Element {
@@ -64,7 +89,7 @@ function CheckoutSuccessContent(): React.JSX.Element {
     onError: () => setCaptureError("We could not complete the PayPal payment."),
     onSuccess: (result) => {
       if (!result.success) {
-        setCaptureError(result.error ?? "We could not complete the PayPal payment.");
+        setCaptureError(captureFailureMessage(result));
       }
     },
   });
@@ -75,14 +100,17 @@ function CheckoutSuccessContent(): React.JSX.Element {
     if (!isPayPalReturn || !paypalOrderId || captureStarted.current) return;
     captureStarted.current = true;
 
-    capture.mutate(paypalOrderId, {
-      onSuccess: (result) => {
-        if (!result.success) {
-          setPhase("failed");
-        }
-      },
-      onError: () => setPhase("failed"),
-    });
+    capture.mutate(
+      { orderId: paypalOrderId, checkoutOrderId: orderId ?? undefined },
+      {
+        onSuccess: (result) => {
+          if (!result.success) {
+            setPhase("failed");
+          }
+        },
+        onError: () => setPhase("failed"),
+      }
+    );
     // `capture` is stable for the lifetime of this component; re-running on
     // identity changes would double-capture the order.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -345,7 +373,10 @@ function CheckoutSuccessContent(): React.JSX.Element {
                 onClick={() => {
                   if (!paypalOrderId) return;
                   setCaptureError(null);
-                  capture.mutate(paypalOrderId);
+                  capture.mutate({
+                    orderId: paypalOrderId,
+                    checkoutOrderId: orderId ?? undefined,
+                  });
                 }}
               >
                 {capture.isPending ? "Retrying…" : "Retry payment confirmation"}

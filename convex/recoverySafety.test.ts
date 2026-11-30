@@ -109,3 +109,31 @@ test("a recovery that never fulfils records a visible failure", async () => {
   );
   expect((order as { status?: string })?.status).toBe("pending");
 });
+
+test("a capture failure records the provider code and debug id", async () => {
+  const t = convexTest(schema, modules);
+
+  let orderId: string | null = null;
+  await t.run(async (ctx) => {
+    orderId = await ctx.db.insert("orders", {
+      userId: "user_student",
+      status: "pending",
+      provider: "paypal",
+      totalAmount: "5.00",
+      currency: "usd",
+    });
+  });
+
+  await t.mutation(internal.orders.recordFulfilmentError, {
+    id: orderId! as never,
+    code: "INSTRUMENT_DECLINED",
+    message: "The instrument presented was declined.",
+    debugId: "debug-decline-123",
+  });
+
+  const order = await t.run(async (ctx) => ctx.db.get(orderId! as never));
+  expect((order as { failureCode?: string })?.failureCode).toBe("INSTRUMENT_DECLINED");
+  expect((order as { failureDebugId?: string })?.failureDebugId).toBe(
+    "debug-decline-123"
+  );
+});

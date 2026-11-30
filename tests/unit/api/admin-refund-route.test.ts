@@ -16,7 +16,7 @@ const convexServerCall = vi.fn(async (path: string) =>
     ? { _id: "pack_1" }
     : { closed: true }
 );
-const sendEmail = vi.fn(async () => ({ ok: true }));
+const sendRefundNotification = vi.fn(async () => ({ sent: true }));
 
 vi.mock("@/lib/auth-helpers", () => ({
   requireRoleForApi: vi.fn(async () => "user_admin"),
@@ -46,15 +46,8 @@ vi.mock("@/lib/stripe", () => ({
   stripe: { refunds: { create: vi.fn() } },
 }));
 
-vi.mock("@/lib/email", () => ({ sendEmail }));
-
-vi.mock("@/lib/emails/refund-email", () => ({
-  buildRefundEmail: vi.fn(() => ({
-    subject: "refund",
-    html: "<p>refund</p>",
-    text: "refund",
-    headers: {},
-  })),
+vi.mock("@/lib/emails/refund-notification", () => ({
+  sendRefundNotification,
 }));
 
 vi.mock("@/lib/convex-server-call", () => ({ convexServerCall }));
@@ -133,6 +126,17 @@ describe("POST /api/admin/refunds", () => {
     expect(convexServerCall).toHaveBeenCalledWith("/session-packs/refund-closeout", {
       sessionPackId: "pack_1",
     });
+    // The receipt goes through the owner-resolving helper, not the (possibly
+    // missing) Convex `users` row.
+    expect(sendRefundNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "admin/refunds",
+        provider: "paypal",
+        refundAmount: "5.00",
+        providerReference: "refund_123",
+        sessionPack: { _id: "pack_1" },
+      })
+    );
   });
 
   it("a partial refund leaves the pack/seat close-out untouched", async () => {
