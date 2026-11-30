@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { getPayPalOrder } from "@mentorships/payments";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { requireRoleForApi } from "@/lib/auth-helpers";
@@ -36,29 +37,65 @@ export async function POST(
     if (order.status === "paid") {
       return NextResponse.json({ alreadyFulfilled: true });
     }
-    // Older orders (and any order created before providerOrderId existed) can
-    // be recovered by pasting the PayPal order id / Stripe session id from the
-    // provider dashboard.
-    if (!order.providerOrderId && suppliedProviderOrderId) {
-      order = await convexServerCall("/orders/set-provider-order", {
-        id,
-        providerOrderId: suppliedProviderOrderId,
-      });
-    }
+    // A pasted reference is only a candidate until the provider payload proves
+    // it belongs to THIS order; persisting first could attach another buyer's
+    // transaction to this row.
+    const candidateProviderOrderId =
+      suppliedProviderOrderId ?? order.providerOrderId ?? null;
 
-    if (!order?.providerOrderId) {
+    if (!candidateProviderOrderId) {
       return NextResponse.json(
         { error: "No provider order id stored for this order" },
         { status: 409 }
       );
     }
 
-    const providerOrderId = String(order.providerOrderId);
+    const providerOrderId = String(candidateProviderOrderId);
+
+    async function persistProviderOrderIdIfChanged() {
+      if (
+        suppliedProviderOrderId &&
+        suppliedProviderOrderId !== order.providerOrderId
+      ) {
+        await convexServerCall("/orders/set-provider-order", {
+          id,
+          providerOrderId: suppliedProviderOrderId,
+        });
+      }
+    }
 
     if (order.provider === "paypal") {
       const paypalOrder = await getPayPalOrder(providerOrderId);
       const status = (paypalOrder as any)?.status ?? "UNKNOWN";
-      const capture = (paypalOrder as any)?.purchaseUnits?.[0]?.payments?.captures?.[0];
+      const purchaseUnit = (paypalOrder as any)?.purchaseUnits?.[0];
+      const capture = purchaseUnit?.payments?.captures?.[0];
+
+      // Prove the provider order was created for this Convex order before any
+      // state changes. `customId` is the JSON we wrote at checkout.
+      let custom: { orderId?: string; packId?: string } | null = null;
+      try {
+        custom =
+          typeof purchaseUnit?.customId === "string"
+            ? JSON.parse(purchaseUnit.customId)
+            : null;
+      } catch {
+        custom = null;
+      }
+
+      if (!custom || custom.orderId !== id) {
+        return NextResponse.json(
+          { error: "This PayPal order does not belong to the selected order" },
+          { status: 409 }
+        );
+      }
+      if (order.productId && custom.packId && custom.packId !== order.productId) {
+        return NextResponse.json(
+          { error: "This PayPal order was created for a different product" },
+          { status: 409 }
+        );
+      }
+
+      await persistProviderOrderIdIfChanged();
 
       await convexServerCall("/orders/record-reconciliation", {
         id,
@@ -90,7 +127,9 @@ export async function POST(
       }
 
       await inngest.send({
-        id: `paypal-reconcile-${capture.id}-${id}`,
+        // A deliberate recovery is a new attempt: a fixed id would be deduped
+        // by Inngest after a failed run, while this route reported success.
+        id: `paypal-reconcile-${capture.id}-${id}-${randomUUID()}`,
         name: "paypal/payment.capture.completed",
         data: {
           captureId: capture.id,
@@ -105,6 +144,26 @@ export async function POST(
 
     if (order.provider === "stripe") {
       const session = await stripe.checkout.sessions.retrieve(providerOrderId);
+
+      if (session.metadata?.order_id !== id) {
+        return NextResponse.json(
+          { error: "This Stripe session does not belong to the selected order" },
+          { status: 409 }
+        );
+      }
+      if (
+        order.productId &&
+        session.metadata?.pack_id &&
+        session.metadata.pack_id !== order.productId
+      ) {
+        return NextResponse.json(
+          { error: "This Stripe session was created for a different product" },
+          { status: 409 }
+        );
+      }
+
+      await persistProviderOrderIdIfChanged();
+
       await convexServerCall("/orders/record-reconciliation", {
         id,
         providerStatus: session.payment_status,
@@ -127,7 +186,7 @@ export async function POST(
       }
 
       await inngest.send({
-        id: `stripe-reconcile-${session.id}-${id}`,
+        id: `stripe-reconcile-${session.id}-${id}-${randomUUID()}`,
         name: "stripe/checkout.session.completed",
         data: {
           sessionId: session.id,
