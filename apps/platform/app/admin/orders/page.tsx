@@ -936,18 +936,24 @@ export default function AdminOrdersPage() {
                         setDetailMessage(
                           "Fulfilled. The pack and workspace are now linked."
                         );
+                        const currentId = detailOrder.id;
                         const items = await fetchOrders();
-                        const updated = items?.find(
-                          (row) => row.id === detailOrder.id
-                        );
-                        if (updated) setDetailOrder(updated);
+                        const updated = items?.find((row) => row.id === currentId);
+                        if (updated) {
+                          setDetailOrder((current) =>
+                            current && current.id === currentId ? updated : current
+                          );
+                        }
                       } else if (body.warning) {
                         setDetailMessage(body.warning);
+                        const currentId = detailOrder.id;
                         const items = await fetchOrders();
-                        const updated = items?.find(
-                          (row) => row.id === detailOrder.id
-                        );
-                        if (updated) setDetailOrder(updated);
+                        const updated = items?.find((row) => row.id === currentId);
+                        if (updated) {
+                          setDetailOrder((current) =>
+                            current && current.id === currentId ? updated : current
+                          );
+                        }
                       } else {
                         setDetailMessage(
                           body.alreadyFulfilled
