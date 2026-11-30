@@ -1083,13 +1083,15 @@ export default function AdminOrdersPage() {
                       } else {
                         setDetailMessage("Order canceled.");
                         const currentId = detailOrder.id;
-                        const items = await fetchOrders();
-                        const updated = items?.find((row) => row.id === currentId);
-                        if (updated) {
-                          setDetailOrder((current) =>
-                            current && current.id === currentId ? updated : current
-                          );
-                        }
+                        // The list is filtered by status, so the canceled row
+                        // may vanish from it; update the open details directly
+                        // instead of relying on `fetchOrders`.
+                        setDetailOrder((current) =>
+                          current && current.id === currentId
+                            ? { ...current, status: "canceled" }
+                            : current
+                        );
+                        await fetchOrders();
                       }
                     } catch {
                       setDetailMessage("Could not cancel the order");

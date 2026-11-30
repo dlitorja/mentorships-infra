@@ -18,6 +18,7 @@ describe("GET /api/health/stripe", () => {
     webhookList.mockResolvedValue({ data: [] });
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_example");
     vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_example");
+    vi.stubEnv("NEXT_PUBLIC_URL", "https://dev.mentorships.huckleberry.art");
   });
 
   afterEach(() => {
@@ -44,9 +45,28 @@ describe("GET /api/health/stripe", () => {
     expect(body.data.stripe.webhookSecretConfigured).toBe(true);
     expect(body.data.stripe.webhooks).toEqual({
       endpointCount: 2,
-      matchingPlatformUrl: true,
+      matchingPlatformPath: true,
+      matchingThisDeployment: true,
+      baseUrlConfigured: true,
       livemode: false,
     });
+  });
+
+  it("does not count another deployment's endpoint as this one", async () => {
+    webhookList.mockResolvedValue({
+      data: [
+        {
+          url: "https://mentorships-infra-platform-abc123.vercel.app/api/webhooks/stripe",
+          livemode: false,
+        },
+      ],
+    });
+
+    const { GET } = await import("./route");
+    const body = await (await GET()).json();
+
+    expect(body.data.stripe.webhooks.matchingPlatformPath).toBe(true);
+    expect(body.data.stripe.webhooks.matchingThisDeployment).toBe(false);
   });
 
   it("stays healthy when the key cannot list webhooks", async () => {
