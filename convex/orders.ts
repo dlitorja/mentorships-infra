@@ -408,12 +408,27 @@ export const createOrderInternal = internalMutation({
       // the first attempt non-pending, so a second click created a second
       // failed order. Reusing and resetting it keeps one order (and one
       // provider idempotency key) per click.
-      const recent = await ctx.db
-        .query("orders")
-        .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-        .collect();
+      // Bound the read: pending orders are few, and only the newest failed
+      // ones can fall inside the window. Collecting the buyer's whole history
+      // made checkout work grow with every past purchase.
+      const [pending, failed] = await Promise.all([
+        ctx.db
+          .query("orders")
+          .withIndex("by_userId_status", (q) =>
+            q.eq("userId", args.userId).eq("status", "pending")
+          )
+          .order("desc")
+          .take(10),
+        ctx.db
+          .query("orders")
+          .withIndex("by_userId_status", (q) =>
+            q.eq("userId", args.userId).eq("status", "failed")
+          )
+          .order("desc")
+          .take(10),
+      ]);
 
-      const match = recent
+      const match = [...pending, ...failed]
         .filter(
           (row) =>
             (row.status === "pending" || row.status === "failed") &&
