@@ -136,6 +136,13 @@ export default function WorkspaceDetailPage({ params }: { params: Promise<{ id: 
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold">{workspace.name}</h1>
             {getTypeBadge(workspace.type)}
+            {workspace.endedAt ? (
+              <Badge variant="destructive">
+                Ended {new Date(workspace.endedAt).toLocaleDateString()}
+              </Badge>
+            ) : (
+              <Badge variant="secondary">Active</Badge>
+            )}
           </div>
           {workspace.description && (
             <p className="text-muted-foreground">{workspace.description}</p>

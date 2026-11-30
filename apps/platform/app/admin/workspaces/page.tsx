@@ -198,6 +198,7 @@ export default function WorkspacesPage() {
                     <th className="text-left py-3 px-4 font-medium">Type</th>
                     <th className="text-left py-3 px-4 font-medium">Owner</th>
                     <th className="text-left py-3 px-4 font-medium">Instructor</th>
+                    <th className="text-left py-3 px-4 font-medium">Status</th>
                     <th className="text-left py-3 px-4 font-medium">Images</th>
                     <th className="text-left py-3 px-4 font-medium">Created</th>
                     <th className="text-left py-3 px-4 font-medium">Actions</th>
@@ -239,6 +240,15 @@ export default function WorkspacesPage() {
                           />
                         ) : (
                           <span className="text-muted-foreground">-</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {workspace.endedAt ? (
+                          <Badge variant="destructive">
+                            Ended {new Date(workspace.endedAt).toLocaleDateString()}
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary">Active</Badge>
                         )}
                       </td>
                       <td className="py-3 px-4">

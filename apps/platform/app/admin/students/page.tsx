@@ -316,12 +316,27 @@ export default function StudentsPage(): React.JSX.Element {
                       </div>
                       {(s.sessionPacks ?? []).length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-2">
-                          {(s.sessionPacks ?? []).map((pack) => (
-                            <Badge key={pack.id} variant={getStatusColor(pack.status)} className="text-xs">
-                              {pack.instructorName || pack.instructorId}: {pack.remainingSessions}/{pack.totalSessions} remaining
-                              {pack.expiresAt && ` (expires ${new Date(pack.expiresAt).toLocaleDateString()})`}
-                            </Badge>
-                          ))}
+                          {(s.sessionPacks ?? []).map((pack) => {
+                            // A refunded or expired pack is closed: showing
+                            // "1/1 remaining" made a refunded student look
+                            // like they still had sessions.
+                            const closed =
+                              pack.status === "refunded" ||
+                              pack.status === "expired";
+                            return (
+                              <Badge key={pack.id} variant={getStatusColor(pack.status)} className="text-xs">
+                                {pack.instructorName || pack.instructorId}:{" "}
+                                {pack.status === "refunded"
+                                  ? "Refunded"
+                                  : pack.status === "expired"
+                                    ? "Expired"
+                                    : `${pack.remainingSessions}/${pack.totalSessions} remaining`}
+                                {!closed &&
+                                  pack.expiresAt &&
+                                  ` (expires ${new Date(pack.expiresAt).toLocaleDateString()})`}
+                              </Badge>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
