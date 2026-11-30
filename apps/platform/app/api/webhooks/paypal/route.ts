@@ -17,6 +17,14 @@ const paypalLinkSchema = z.object({
 const paymentResourceSchema = z.object({
   id: z.string(),
   links: z.array(paypalLinkSchema).optional(),
+  // Refund resources carry the amount that was actually refunded. Without it
+  // the worker could only assume "full refund", which mis-recorded partials.
+  amount: z
+    .object({
+      value: z.string().optional(),
+      currency_code: z.string().optional(),
+    })
+    .optional(),
 });
 
 const paypalWebhookEnvelopeSchema = z.object({
@@ -273,7 +281,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Invalid event resource" }, { status: 400 });
         }
 
-        const { id: refundId, links } = resourceResult.data;
+        const { id: refundId, links, amount } = resourceResult.data;
         const captureLink = links?.find((link) => link.rel === "up");
 
         if (!captureLink?.href) {
@@ -312,6 +320,9 @@ export async function POST(req: NextRequest) {
           data: {
             captureId,
             refundId,
+            // Optional: older webhook deliveries (and the TEST_WEBHOOK_BYPASS
+            // fixture) may omit it; the worker falls back to a full refund.
+            refundAmount: amount?.value,
           },
         });
 

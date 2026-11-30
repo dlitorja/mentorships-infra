@@ -1,24 +1,27 @@
 import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
 import { convexServerCall } from "@/lib/convex-server-call";
+import { reportInfo } from "@/lib/observability";
+import { sendRefundNotification } from "./refund-notification";
 
 /**
  * Processes a PayPal refund for a mentorship purchase.
  *
  * Triggered by: `paypal/payment.capture.refunded`
  *
- * Steps:
- * 1. Looks up the payment by PayPal capture ID
- * 2. Returns early if payment is already refunded (idempotency)
- * 3. Finds the associated session pack via payment ID
- * 4. Determines the inventory type (oneOnOne or group) from instructor products
- * 5. Refunds the session pack in Convex
- * 6. Syncs session pack status change to PostgreSQL
- * 7. Increments instructor inventory to restore availability
- * 8. Updates payment status to refunded in Convex
- * 9. Syncs payment status change to PostgreSQL
- * 10. Refunds the associated order in Convex
- * 11. Syncs order status change to PostgreSQL
+ * The event carries the refund's own amount when PayPal includes it on the
+ * resource. This function records the refund cumulatively, so:
+ *
+ * - a partial refund records its amount and leaves the pack, inventory, and
+ *   seat untouched;
+ * - a refund that brings the total to the original amount runs the same
+ *   `refund-closeout` as the admin route and the Stripe worker — pack closed,
+ *   one inventory unit restored, seat released, workspace ended;
+ * - a replay with no new amount is a no-op.
+ *
+ * It previously marked the pack refunded and incremented inventory directly,
+ * skipped the seat/workspace close-out, assumed every refund was a full refund,
+ * and never emailed the student.
  *
  * @returns Object with success status, sessionPackId, and paymentId
  */
@@ -30,7 +33,11 @@ export const processPayPalRefund = inngest.createFunction(
     triggers: [{ event: "paypal/payment.capture.refunded" }],
   },
   async ({ event, step }) => {
-    const { captureId } = event.data;
+    const { captureId, refundId, refundAmount } = event.data as {
+      captureId: string;
+      refundId?: string;
+      refundAmount?: string;
+    };
 
     const payment = await step.run("get-payment", async () => {
       return await convexServerCall<any>("/payments/get-by-provider-id", {
@@ -51,93 +58,114 @@ export const processPayPalRefund = inngest.createFunction(
       };
     }
 
-    const sessionPack = await step.run("get-session-pack", async () => {
-      return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+    const originalAmount = Number(payment.amount);
+    const priorRefunded = Number(payment.refundedAmount || "0");
+    // Older webhook deliveries (and the TEST_WEBHOOK_BYPASS fixture) omit the
+    // amount. Treating that as a full refund matches the previous behaviour
+    // rather than silently recording zero.
+    const delta =
+      typeof refundAmount === "string" && refundAmount.length > 0
+        ? Number(refundAmount)
+        : originalAmount - priorRefunded;
+    const cumulativeRefunded = Math.min(
+      originalAmount,
+      priorRefunded + (Number.isFinite(delta) && delta > 0 ? delta : 0)
+    );
+
+    const recorded = await step.run("record-refund", async () => {
+      return await convexServerCall<any>("/payments/apply-refund", {
+        paymentId: payment._id as Id<"payments">,
+        refundedTotal: cumulativeRefunded.toFixed(2),
+        source: "paypal:webhook",
+      });
+    });
+
+    if (!recorded?.payment) {
+      throw new Error("Failed to record refund on payment");
+    }
+
+    const updatedPayment = recorded.payment;
+    const appliedDelta = Number(recorded.applied ?? 0);
+
+    if (!Number.isFinite(appliedDelta) || appliedDelta <= 0) {
+      await reportInfo({
+        source: "inngest:process-paypal-refund",
+        message: "Refund already recorded; skipping",
+        level: "info",
+        context: { captureId, paymentId: payment._id, cumulativeRefunded },
+      });
+      return {
+        success: true,
+        alreadyRecorded: true,
         paymentId: payment._id,
-      });
-    });
-
-    if (!sessionPack) {
-      throw new Error(`Session pack not found for payment: ${payment._id}`);
-    }
-
-    const instructorProducts = await step.run("get-instructor-products", async () => {
-      return await convexServerCall<any>("/products/get-by-instructor-id", {
-        instructorId: sessionPack.instructorId as Id<"instructors">,
-      });
-    });
-
-    const product = instructorProducts.find((p: any) => p.sessionsPerPack === sessionPack.totalSessions);
-    const refundInventoryType = product?.mentorshipType === "group" ? "group" : "oneOnOne";
-
-    const refundedSessionPack = await step.run("refund-session-pack", async () => {
-      return await convexServerCall<any>("/session-packs/refund", {
-        id: sessionPack._id,
-      });
-    });
-
-    if (!refundedSessionPack) {
-      throw new Error("Failed to refund session pack");
-    }
-
-    await step.run("sync-session-pack-updated", async () => {
-      await inngest.send({
-        name: "data.sync/sessionPack.updated",
-        data: {
-          id: refundedSessionPack._id,
-          status: refundedSessionPack.status,
-          updatedAt: Date.now(),
-        },
-      });
-    });
-
-    await step.run("increment-inventory", async () => {
-      await convexServerCall<any>("/inventory/increment", {
-        instructorId: sessionPack.instructorId as Id<"instructors">,
-        type: refundInventoryType,
-      });
-    });
-
-    const refundedPayment = await step.run("update-payment-status", async () => {
-      return await convexServerCall<any>("/payments/refund", {
-        id: payment._id,
-        refundedAmount: payment.amount,
-      });
-    });
-
-    if (!refundedPayment) {
-      throw new Error("Failed to refund payment");
+        refundedAmount: priorRefunded.toFixed(2),
+      };
     }
 
     await step.run("sync-payment-updated", async () => {
       await inngest.send({
         name: "data.sync/payment.updated",
         data: {
-          id: refundedPayment._id,
-          orderId: refundedPayment.orderId,
-          status: refundedPayment.status,
-          refundedAmount: refundedPayment.refundedAmount ?? null,
+          id: updatedPayment._id,
+          orderId: updatedPayment.orderId,
+          status: updatedPayment.status,
+          refundedAmount: updatedPayment.refundedAmount ?? null,
           updatedAt: Date.now(),
         },
       });
     });
 
-    const refundedOrder = await step.run("update-order-status", async () => {
-      return await convexServerCall<any>("/orders/refund", {
-        id: payment.orderId as Id<"orders">,
+    const sessionPack = await step.run("get-session-pack", async () => {
+      return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+        paymentId: payment._id,
       });
     });
 
-    if (!refundedOrder) {
-      throw new Error("Failed to refund order");
+    await step.run("send-refund-email", async () => {
+      return await sendRefundNotification({
+        source: "inngest:process-paypal-refund",
+        provider: "paypal",
+        payment: updatedPayment,
+        sessionPack,
+        refundAmount: appliedDelta.toFixed(2),
+        customReason: "Refunded by PayPal",
+        providerReference: refundId ?? captureId,
+      });
+    });
+
+    const fullyRefunded = updatedPayment.status === "refunded";
+
+    if (fullyRefunded && sessionPack) {
+      // One shared close-out decides whether the pack closes, keeps carried
+      // credits, or removes rolled-over credits. It also releases the seat and
+      // restores inventory, so the admin and webhook paths cannot each restore
+      // a seat for the same refund.
+      const closeOut = await step.run("close-out-refund", async () => {
+        return await convexServerCall<any>("/session-packs/refund-closeout", {
+          sessionPackId: sessionPack._id,
+        });
+      });
+
+      await step.run("sync-session-pack-updated", async () => {
+        await inngest.send({
+          name: "data.sync/sessionPack.updated",
+          data: {
+            id: sessionPack._id,
+            status: closeOut?.closed ? "refunded" : "active",
+            updatedAt: Date.now(),
+          },
+        });
+      });
     }
 
     await step.run("sync-order-updated", async () => {
       await inngest.send({
         name: "data.sync/order.updated",
         data: {
-          id: refundedOrder._id,
-          status: refundedOrder.status,
+          id: updatedPayment.orderId,
+          // A partial refund leaves the order paid; the payment carries the
+          // refunded total.
+          status: fullyRefunded ? "refunded" : "paid",
           updatedAt: Date.now(),
         },
       });
@@ -145,8 +173,10 @@ export const processPayPalRefund = inngest.createFunction(
 
     return {
       success: true,
-      sessionPackId: sessionPack._id,
+      fullyRefunded,
+      sessionPackId: sessionPack?._id ?? null,
       paymentId: payment._id,
+      refundedAmount: updatedPayment.refundedAmount,
     };
   }
 );

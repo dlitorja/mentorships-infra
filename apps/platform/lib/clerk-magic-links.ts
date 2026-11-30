@@ -7,6 +7,72 @@ declare global {
 }
 
 /**
+ * Returns the backend Clerk client, honouring the test override.
+ *
+ * Centralised so every caller that needs to look a user up (magic links,
+ * fulfilment buyer upsert, refund receipts) resolves the same client and the
+ * same test hook.
+ */
+export async function resolveClerkClient(): Promise<
+  Awaited<ReturnType<typeof clerkClient>>
+> {
+  return globalThis.__TEST_CLERK_CLIENT__ ?? (await clerkClient());
+}
+
+/**
+ * Creates a single-use Clerk sign-in token and returns the ticket URL the
+ * recipient can click to be signed in.
+ *
+ * Unlike {@link sendEmailLinkForUser}, which asks Clerk to send its own email,
+ * this returns a URL we can embed in our own transactional email. That matters
+ * for checkout confirmations: the buyer's account is created administratively
+ * (no password, never signed in), so a plain `/sign-in` link leaves a paid pack
+ * attached to an account its owner cannot enter.
+ *
+ * The returned URL already points at Clerk's ticket endpoint; `redirectUrl` is
+ * appended so the buyer lands on their dashboard instead of the sign-in page.
+ * Never throws.
+ */
+export async function createSignInUrlForUser(
+  userId: string,
+  redirectUrl: string,
+  expiresInSeconds = 60 * 60 * 24 * 30
+): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  if (process.env.ENABLE_MAGIC_LINKS === "false") {
+    await reportInfo({
+      source: "clerk/magic-links",
+      message: "Sign-in URL creation skipped by flag",
+      context: { userId, redirectUrl },
+    });
+    return { ok: false, error: "disabled" };
+  }
+
+  try {
+    const client = await resolveClerkClient();
+    const token = await client.signInTokens.createSignInToken({
+      userId,
+      expiresInSeconds,
+    });
+
+    const url = new URL(token.url);
+    url.searchParams.set("redirect_url", redirectUrl);
+    return { ok: true, url: url.toString() };
+  } catch (error: unknown) {
+    await reportError({
+      source: "clerk/magic-links",
+      error,
+      message: "Failed to create sign-in token",
+      level: "warn",
+      context: { userId, redirectUrl },
+    });
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Failed to create sign-in token",
+    };
+  }
+}
+
+/**
  * Send a Clerk email-link verification to an existing user's primary email address.
  *
  * Notes:
@@ -70,8 +136,7 @@ export async function sendEmailLinkForUser(
   const baseDelayMs = 200; // initial backoff
 
   // During unit tests, allow overriding the Clerk client without requiring real env
-  const override = globalThis.__TEST_CLERK_CLIENT__;
-  const client = override ?? (await clerkClient());
+  const client = await resolveClerkClient();
 
   // Fetch user once; reuse primary email address id across retries
   let emailId: string | null = null;

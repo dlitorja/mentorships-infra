@@ -1,4 +1,5 @@
 import { Id } from "../../../../convex/_generated/dataModel";
+import { resolveClerkClient } from "@/lib/clerk-magic-links";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { z } from "zod";
 
@@ -30,6 +31,74 @@ export async function getInstructorNameFromClerk(
     return instructorName;
   } catch {
     return fallbackName;
+  }
+}
+
+export type BuyerRecord = {
+  userId: string;
+  email: string | null;
+  firstName: string | null;
+  lastName: string | null;
+};
+
+/**
+ * Ensures the Convex `users` row exists for an order's owner.
+ *
+ * Guest checkout creates the Clerk user before payment, but the Convex upsert
+ * was added later (#1085). Orders from before that change have no row, so every
+ * Admin surface (orders, workspace owner, members) rendered them as "Unknown"
+ * even after fulfilment succeeded. The fulfilment workers run this before the
+ * "already paid" early return, so re-running a stuck order repairs the buyer.
+ *
+ * Never throws: a lookup failure must not block fulfilment.
+ */
+export async function ensureBuyerRecord(
+  userId: string | null | undefined
+): Promise<BuyerRecord | null> {
+  if (!userId || userId === "guest") return null;
+
+  if (userId.startsWith("email:")) {
+    const email = userId.slice("email:".length).trim().toLowerCase();
+    if (!email) return null;
+    await convexServerCall("/users/create", {
+      userId,
+      email,
+      role: "student",
+    }).catch(() => undefined);
+    return { userId, email, firstName: null, lastName: null };
+  }
+
+  if (!userId.startsWith("user_")) return null;
+
+  try {
+    const clerk = await resolveClerkClient();
+    const user = await clerk.users.getUser(userId);
+    const email =
+      (
+        user.emailAddresses.find(
+          (entry) => entry.id === user.primaryEmailAddressId
+        )?.emailAddress ?? user.emailAddresses[0]?.emailAddress
+      )?.trim().toLowerCase() ?? null;
+
+    if (!email) return null;
+
+    await convexServerCall("/users/create", {
+      userId,
+      clerkId: userId,
+      email,
+      firstName: user.firstName ?? undefined,
+      lastName: user.lastName ?? undefined,
+      role: "student",
+    }).catch(() => undefined);
+
+    return {
+      userId,
+      email,
+      firstName: user.firstName ?? null,
+      lastName: user.lastName ?? null,
+    };
+  } catch {
+    return null;
   }
 }
 

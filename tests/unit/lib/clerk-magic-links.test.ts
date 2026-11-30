@@ -136,3 +136,60 @@ describe("sendEmailLinkForUser", () => {
     delete process.env.ENABLE_MAGIC_LINKS;
   });
 });
+
+describe("createSignInUrlForUser", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete process.env.ENABLE_MAGIC_LINKS;
+  });
+
+  function clientWithToken(
+    createSignInToken: () => Promise<{ url: string }>
+  ) {
+    return {
+      users: { getUser: vi.fn() },
+      emailAddresses: { prepareVerification: vi.fn() },
+      signInTokens: { createSignInToken: vi.fn(createSignInToken) },
+    };
+  }
+
+  it("returns a ticket URL that redirects to the requested page", async () => {
+    mockClient = clientWithToken(async () => ({
+      url: "https://clerk.example.com/v1/tickets/accept?ticket=ticket_123",
+    })) as any;
+    (globalThis as any).__TEST_CLERK_CLIENT__ = mockClient;
+
+    const mod = await import("../../../apps/platform/lib/clerk-magic-links");
+    const res = await mod.createSignInUrlForUser(
+      "user_1",
+      "https://app.example.com/dashboard"
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const url = new URL(res.url);
+    expect(url.searchParams.get("ticket")).toBe("ticket_123");
+    expect(url.searchParams.get("redirect_url")).toBe(
+      "https://app.example.com/dashboard"
+    );
+    expect(mockClient.signInTokens.createSignInToken).toHaveBeenCalledWith({
+      userId: "user_1",
+      expiresInSeconds: 60 * 60 * 24 * 30,
+    });
+  });
+
+  it("returns ok:false instead of throwing when Clerk rejects the token", async () => {
+    mockClient = clientWithToken(async () => {
+      throw new Error("no such user");
+    }) as any;
+    (globalThis as any).__TEST_CLERK_CLIENT__ = mockClient;
+
+    const mod = await import("../../../apps/platform/lib/clerk-magic-links");
+    const res = await mod.createSignInUrlForUser("user_missing", "https://app.example.com/dashboard");
+
+    expect(res.ok).toBe(false);
+    expect(reportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Failed to create sign-in token" })
+    );
+  });
+});

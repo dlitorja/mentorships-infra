@@ -62,6 +62,12 @@ export const paypalPaymentRefundedEventSchema = z.object({
   data: z.object({
     captureId: idString(),
     refundId: idString(),
+    /**
+     * Amount for this refund, as PayPal reports it on the refund resource.
+     * Absent on older events and the TEST_WEBHOOK_BYPASS fixture; the worker
+     * then falls back to the full payment amount.
+     */
+    refundAmount: z.string().optional(),
   }),
 });
 

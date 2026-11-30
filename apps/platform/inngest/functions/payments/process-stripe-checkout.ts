@@ -1,19 +1,18 @@
-import { clerkClient } from "@clerk/nextjs/server";
 import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { stripe } from "@/lib/stripe";
 import { sendEmail } from "@/lib/email";
 import { reportError, reportInfo } from "@/lib/observability";
-import { sendEmailLinkForUser } from "@/lib/clerk-magic-links";
+import { createSignInUrlForUser } from "@/lib/clerk-magic-links";
 import { onboardingFlow } from "../onboarding";
 import {
-  escapeHtml,
+  ensureBuyerRecord,
   findClerkUserIdByEmail,
-  formatPrice,
   getInstructorNameFromClerk,
   parseEmailResult,
 } from "../payments-helpers";
+import { buildPurchaseConfirmationEmail } from "./purchase-confirmation";
 
 /**
  * Processes a completed Stripe checkout session to fulfill a mentorship purchase.
@@ -71,8 +70,23 @@ export const processStripeCheckout = inngest.createFunction(
       return foundOrder;
     });
 
+    // Repair the buyer identity before the idempotent early return: a rerun of
+    // an order fulfilled before the guest-buyer upsert existed must still
+    // create the Convex `users` row (`userId` or `email:` placeholder).
+    const buyer = await step.run("ensure-buyer-record", async () => {
+      return await ensureBuyerRecord(
+        (order.userId as string | undefined) ??
+          (userId && userId !== "guest" ? userId : undefined)
+      );
+    });
+
     if (order.status === "paid") {
-      return { message: "Order already processed", orderId, alreadyProcessed: true };
+      return {
+        message: "Order already processed",
+        orderId,
+        alreadyProcessed: true,
+        buyerResolved: Boolean(buyer?.email),
+      };
     }
 
     const fullSession = await step.run("get-stripe-session", async () => {
@@ -364,116 +378,56 @@ export const processStripeCheckout = inngest.createFunction(
     // Post-purchase confirmation email (Resend) for ALL purchasers with an email address
     await step.run("send-purchase-confirmation-email", async () => {
       // Prefer the order owner (the identity the pack is attached to); fall
-      // back to Stripe's collected email and then the webhook payload.
-      const ownerEmail = await (async () => {
-        const ownerId = typeof resolvedUserId === "string" ? resolvedUserId : "";
-        if (ownerId.startsWith("email:")) return ownerId.slice("email:".length);
-        if (ownerId.startsWith("user_")) {
-          try {
-            const clerk = await clerkClient();
-            const user = await clerk.users.getUser(ownerId);
-            const primary =
-              user.emailAddresses.find(
-                (entry) => entry.id === user.primaryEmailAddressId
-              )?.emailAddress ?? user.emailAddresses[0]?.emailAddress;
-            return primary?.toLowerCase() ?? "";
-          } catch {
-            return "";
-          }
-        }
-        return "";
-      })();
+      // back to the email Stripe collected at checkout.
       const email = (
-        ownerEmail ||
+        buyer?.email ||
         fullSession.customer_details?.email ||
-        studentEmail ||
         ""
       ).trim().toLowerCase();
-      if (!email) return { skipped: true } as const;
+      if (!email) return { skipped: true, reason: "no_owner_email" } as const;
 
-      const baseUrl = process.env.NEXT_PUBLIC_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+      const baseUrl =
+        process.env.NEXT_PUBLIC_URL ||
+        (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
 
-      // Check if a Clerk user already exists for this email address
-      const existingClerkUserId = await findClerkUserIdByEmail(email);
-
-      // Determine the userId to use for magic link: prefer resolved userId, fallback to existing Clerk user
-      const isClerkUser = resolvedUserId !== "guest" && !resolvedUserId.startsWith("email:");
-      const clerkUserIdForMagicLink = isClerkUser ? resolvedUserId : existingClerkUserId;
-
-      // Only send magic link when a Clerk account exists
-      let magicLinkSent = false;
-      if (clerkUserIdForMagicLink) {
-        const magicLinkRedirectUrl = `${baseUrl}/sign-in`;
-        const magicLinkResult = await sendEmailLinkForUser(clerkUserIdForMagicLink, magicLinkRedirectUrl);
-        magicLinkSent = magicLinkResult.ok;
+      // A Clerk sign-in ticket is embedded in the email so a guest-checkout
+      // buyer (created without a password) can actually open the pack. Older
+      // Stripe guest orders used an `email:` placeholder, so resolve the Clerk
+      // user by email when the owner is not a Clerk id.
+      const ownerId = buyer?.userId ?? resolvedUserId;
+      const signInUserId = ownerId.startsWith("user_")
+        ? ownerId
+        : await findClerkUserIdByEmail(email);
+      const signIn = signInUserId
+        ? await createSignInUrlForUser(signInUserId, `${baseUrl}/dashboard`)
+        : { ok: false as const, error: "no_clerk_user" };
+      if (!signIn.ok) {
         await reportInfo({
           source: "inngest:process-stripe-checkout",
-          message: magicLinkResult.ok ? "Magic link sent" : `Magic link failed: ${magicLinkResult.error}`,
-          level: magicLinkResult.ok ? "info" : "warn",
-          context: { orderId, ok: magicLinkSent, hasExistingClerkAccount: !!existingClerkUserId },
-        });
-      } else {
-        await reportInfo({
-          source: "inngest:process-stripe-checkout",
-          message: "No Clerk account found via email lookup, sending sign-in email",
-          level: "info",
-          context: { orderId },
+          message: `Sign-in link failed: ${signIn.error}`,
+          level: "warn",
+          context: { orderId, ownerId: buyer?.userId ?? resolvedUserId },
         });
       }
 
-      // Branch on magicLinkSent: Clerk user who received a magic link gets the
-      // "check your inbox" template; guests get the "your account is ready" template.
-      // Note: Even when email lookup fails, a Clerk account was created at checkout time,
-      // so we always send the "account ready" template with sign-in button.
-      const html = magicLinkSent
-        ? `<div style="font-family:Arial,sans-serif;color:#111">
-            <h2 style="margin:0 0 12px">Your mentorship purchase is confirmed</h2>
-            <p style="margin:0 0 16px">Thank you for your purchase! We've sent a login link to your email — click it to access your dashboard and start booking sessions.</p>
-            <table style="border-collapse:collapse;margin:0 0 16px">
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;width:120px">Instructor</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${escapeHtml(instructorName)}</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Sessions</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${sessionsCount} sessions</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;color:#6b7280">Total paid</td>
-                <td style="padding:8px 0;font-weight:500">${formatPrice(pricePaid, currency)}</td>
-              </tr>
-            </table>
-            <p style="margin:0 0 16px"><a href="${baseUrl}/sign-in" style="background:#111;color:#fff;padding:10px 14px;border-radius:6px;text-decoration:none">Sign in to your account</a></p>
-            <p style="margin:8px 0 0;font-size:14px">Didn't receive the email? Check your spam folder or <a href="${baseUrl}/sign-in">sign in</a> to resend it.</p>
-          </div>`
-        : `<div style="font-family:Arial,sans-serif;color:#111">
-            <h2 style="margin:0 0 12px">Your account is ready</h2>
-            <p style="margin:0 0 16px">Thank you for your purchase! Your account has been created. Click the button below to sign in and access your dashboard to start booking sessions.</p>
-            <table style="border-collapse:collapse;margin:0 0 16px">
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280;width:120px">Instructor</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${escapeHtml(instructorName)}</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;color:#6b7280">Sessions</td>
-                <td style="padding:8px 0;border-bottom:1px solid #e5e7eb;font-weight:500">${sessionsCount} sessions</td>
-              </tr>
-              <tr>
-                <td style="padding:8px 0;color:#6b7280">Total paid</td>
-                <td style="padding:8px 0;font-weight:500">${formatPrice(pricePaid, currency)}</td>
-              </tr>
-            </table>
-            <p style="margin:0 0 16px"><a href="${baseUrl}/sign-in" style="background:#111;color:#fff;padding:10px 14px;border-radius:6px;text-decoration:none">Sign in to your account</a></p>
-            <p style="margin:8px 0 0;font-size:14px">Need help accessing your account? <a href="${baseUrl}/sign-in">Sign in here</a></p>
-          </div>`;
+      const content = buildPurchaseConfirmationEmail({
+        instructorName,
+        sessionsCount,
+        pricePaid,
+        currency,
+        baseUrl,
+        signInUrl: signIn.ok ? signIn.url : null,
+      });
 
       const res = await sendEmail({
         to: email,
-        subject: magicLinkSent
-          ? "Your mentorship purchase is confirmed — Check your email for your login link"
-          : "Your mentorship purchase is confirmed",
-        html,
-        headers: { "X-Email-Type": magicLinkSent ? "purchase_confirmation" : "guest_onboarding", "X-Order-Id": orderId, "X-Provider": "stripe" },
+        subject: content.subject,
+        html: content.html,
+        headers: {
+          "X-Email-Type": content.hasSignInLink ? "purchase_confirmation" : "guest_onboarding",
+          "X-Order-Id": orderId,
+          "X-Provider": "stripe",
+        },
         kind: "transactional",
         // Duplicate fulfilment must not send two confirmations.
         idempotencyKey: `checkout-confirmation:${orderId}`,
@@ -482,9 +436,16 @@ export const processStripeCheckout = inngest.createFunction(
       const parsedResult = parseEmailResult(res);
       await reportInfo({
         source: "inngest:process-stripe-checkout",
-        message: res.ok ? "Purchase confirmation email sent" : "Purchase confirmation email skipped/failed",
+        message: res.ok
+          ? "Purchase confirmation email sent"
+          : "Purchase confirmation email skipped/failed",
         level: res.ok ? "info" : "warn",
-        context: { orderId, ok: parsedResult.ok },
+        context: {
+          orderId,
+          ok: parsedResult.ok,
+          hasSignInLink: content.hasSignInLink,
+          recipientIsOrderOwner: true,
+        },
       });
     });
 
