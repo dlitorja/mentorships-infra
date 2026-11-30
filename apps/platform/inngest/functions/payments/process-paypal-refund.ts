@@ -66,25 +66,53 @@ export const processPayPalRefund = inngest.createFunction(
         }
       );
 
-      await step.run("send-refund-email", async () => {
-        return await sendRefundNotification({
-          source: "inngest:process-paypal-refund",
-          provider: "paypal",
-          payment,
-          sessionPack: sessionPackForReceipt,
-          // For a full refund the event's amount is authoritative; fall back
-          // to what was recorded.
-          refundAmount:
-            (typeof refundAmount === "string" && refundAmount.length > 0
-              ? refundAmount
-              : payment.refundedAmount) ?? payment.amount,
-          customReason: "Refunded by PayPal",
-          providerReference: refundId ?? captureId,
-          idempotencyKey: refundId
-            ? `refund-email:${payment._id}:${refundId}`
-            : undefined,
-        });
+      // The event's own amount is authoritative. Never fall back to the
+      // payment's cumulative `refundedAmount`: after a $20 and an $80 refund, a
+      // delayed event for the $20 would otherwise send a $100 receipt. Read the
+      // refund from PayPal when the event omits the amount.
+      const receiptAmount = await step.run("resolve-refund-amount", async () => {
+        if (typeof refundAmount === "string" && refundAmount.length > 0) {
+          return refundAmount;
+        }
+        if (typeof refundId !== "string" || refundId.length === 0) return null;
+        try {
+          const refund = await getPayPalRefund(refundId);
+          return refund.amount?.value ?? null;
+        } catch (error) {
+          await reportError({
+            source: "inngest:process-paypal-refund",
+            error,
+            message: "Could not read the refund amount from PayPal",
+            level: "warn",
+            context: { captureId, refundId, paymentId: payment._id },
+          });
+          return null;
+        }
       });
+
+      if (!receiptAmount) {
+        await reportInfo({
+          source: "inngest:process-paypal-refund",
+          message: "Refund already recorded, but its amount is unknown; receipt skipped",
+          level: "warn",
+          context: { captureId, refundId, paymentId: payment._id },
+        });
+      } else {
+        await step.run("send-refund-email", async () => {
+          return await sendRefundNotification({
+            source: "inngest:process-paypal-refund",
+            provider: "paypal",
+            payment,
+            sessionPack: sessionPackForReceipt,
+            refundAmount: receiptAmount,
+            customReason: "Refunded by PayPal",
+            providerReference: refundId ?? captureId,
+            idempotencyKey: refundId
+              ? `refund-email:${payment._id}:${refundId}`
+              : undefined,
+          });
+        });
+      }
 
       return {
         message: "Payment already refunded",

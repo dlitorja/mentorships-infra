@@ -98,12 +98,19 @@ export async function POST(
         packStatus === "depleted" ||
         packStatus === "expired";
 
+      // A finished pack can legitimately have a released seat; only an active
+      // pack needs a usable seat.
+      const seatIsUsable =
+        packStatus !== "active" ||
+        status?.seatStatus === "active" ||
+        status?.seatStatus === "grace";
+
       const ready =
         status?.orderStatus === "paid" &&
         status?.paymentStatus === "completed" &&
         packIsFinished &&
         status?.hasWorkspace &&
-        (status?.seatStatus === "active" || status?.seatStatus === "grace");
+        seatIsUsable;
 
       return NextResponse.json({
         alreadyFulfilled: true,
