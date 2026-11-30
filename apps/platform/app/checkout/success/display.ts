@@ -6,8 +6,9 @@ export type CheckoutPhase = "processing" | "ready" | "closed" | "failed" | "time
  * capture on load made a second provider call with a new debug id.
  */
 export const CAPTURE_ATTEMPT_KEY = "paypal-capture-attempted:";
+const CAPTURE_ERROR_KEY = "paypal-capture-error:";
 
-type StorageLike = Pick<Storage, "getItem" | "setItem">;
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 /**
  * Returns true exactly once per tab for a given PayPal order. The caller must
@@ -42,7 +43,54 @@ export function effectiveCheckoutPhase(args: {
   capturePending: boolean;
   phase: CheckoutPhase;
 }): CheckoutPhase {
+  // Confirmed fulfilment wins: if PayPal captured the payment but the browser
+  // lost the response, the webhook can still finish the order. The poll then
+  // reports ready/closed, which must not be hidden by a stale capture error.
+  if (args.phase === "ready" || args.phase === "closed") return args.phase;
   if (args.captureError) return "failed";
   if (args.capturePending) return "processing";
   return args.phase;
+}
+
+/**
+ * Persists a capture failure for this tab so a reload does not show
+ * "Check your email" for a payment that was declined. The order's own
+ * `failureCode` is the cross-tab source of truth; this covers the window
+ * before it is written (and a lost response).
+ */
+export function readCaptureError(
+  storage: StorageLike | null,
+  paypalOrderId: string
+): string | null {
+  if (!storage) return null;
+  try {
+    return storage.getItem(`${CAPTURE_ERROR_KEY}${paypalOrderId}`);
+  } catch {
+    return null;
+  }
+}
+
+export function writeCaptureError(
+  storage: StorageLike | null,
+  paypalOrderId: string,
+  message: string
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(`${CAPTURE_ERROR_KEY}${paypalOrderId}`, message);
+  } catch {
+    // storage unavailable; the order failure record still covers reloads.
+  }
+}
+
+export function clearCaptureError(
+  storage: StorageLike | null,
+  paypalOrderId: string
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(`${CAPTURE_ERROR_KEY}${paypalOrderId}`);
+  } catch {
+    // ignore
+  }
 }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   CAPTURE_ATTEMPT_KEY,
+  clearCaptureError,
   effectiveCheckoutPhase,
+  readCaptureError,
   shouldAutoCapture,
+  writeCaptureError,
 } from "../../../apps/platform/app/checkout/success/display";
 
 function fakeStorage(): Pick<Storage, "getItem" | "setItem"> & {
@@ -14,6 +17,9 @@ function fakeStorage(): Pick<Storage, "getItem" | "setItem"> & {
     getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => {
       data.set(key, value);
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
     },
   };
 }
@@ -83,6 +89,25 @@ describe("effectiveCheckoutPhase", () => {
     ).toBe("failed");
   });
 
+  it("confirmed fulfilment overrides a stale capture error", () => {
+    // PayPal captured, but the browser lost the response; the webhook finished
+    // the order. The poll's ready/closed state is authoritative.
+    expect(
+      effectiveCheckoutPhase({
+        captureError: "We could not complete the PayPal payment.",
+        capturePending: false,
+        phase: "ready",
+      })
+    ).toBe("ready");
+    expect(
+      effectiveCheckoutPhase({
+        captureError: "We could not complete the PayPal payment.",
+        capturePending: false,
+        phase: "closed",
+      })
+    ).toBe("closed");
+  });
+
   it("shows processing while a retry is in flight", () => {
     expect(
       effectiveCheckoutPhase({
@@ -101,5 +126,23 @@ describe("effectiveCheckoutPhase", () => {
         phase: "ready",
       })
     ).toBe("ready");
+  });
+});
+
+describe("capture error persistence", () => {
+  it("round-trips a failure per PayPal order", () => {
+    const storage = fakeStorage();
+    writeCaptureError(storage, "order_a", "PayPal declined this payment method.");
+    expect(readCaptureError(storage, "order_a")).toBe(
+      "PayPal declined this payment method."
+    );
+    expect(readCaptureError(storage, "order_b")).toBeNull();
+
+    clearCaptureError(storage, "order_a");
+    expect(readCaptureError(storage, "order_a")).toBeNull();
+  });
+
+  it("is null without storage", () => {
+    expect(readCaptureError(null, "order_a")).toBeNull();
   });
 });

@@ -254,6 +254,10 @@ export type CheckoutStatus = {
   totalSessions: number | null;
   seatStatus: "active" | "grace" | "released" | null;
   hasWorkspace: boolean;
+  /** Set when fulfilment or capture recorded a failure; cleared on complete. */
+  failureCode?: string | null;
+  failureMessage?: string | null;
+  failureDebugId?: string | null;
   onboardingId: string | null;
 };
 

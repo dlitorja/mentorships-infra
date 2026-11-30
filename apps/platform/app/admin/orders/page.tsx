@@ -943,7 +943,8 @@ export default function AdminOrdersPage() {
                 )}
               </div>
 
-              {detailOrder.status === "pending" &&
+              {(detailOrder.status === "pending" ||
+                detailOrder.status === "failed") &&
               !detailOrder.providerOrderId ? (
                 <div>
                   <div className="text-xs text-muted-foreground">
