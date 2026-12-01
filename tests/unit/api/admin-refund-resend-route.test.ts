@@ -79,6 +79,36 @@ describe("POST /api/admin/orders/[id]/refunds/resend", () => {
     );
   });
 
+  it("does not call an expired pack kept-open", async () => {
+    query.mockResolvedValue(payment());
+    convexServerCall.mockResolvedValue({
+      _id: "pack_1",
+      status: "expired",
+      refundClosedAt: 1_700_000_000_000,
+    });
+
+    await callRoute({ paymentId: "payment_1" });
+
+    expect(sendRefundNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ packClosed: null })
+    );
+  });
+
+  it("recognises a close-out-kept-open active pack", async () => {
+    query.mockResolvedValue(payment());
+    convexServerCall.mockResolvedValue({
+      _id: "pack_1",
+      status: "active",
+      refundClosedAt: 1_700_000_000_000,
+    });
+
+    await callRoute({ paymentId: "payment_1" });
+
+    expect(sendRefundNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ packClosed: false })
+    );
+  });
+
   it("refuses a payment with no recorded refund", async () => {
     query.mockResolvedValue(
       payment({ status: "completed", refundedAmount: undefined, providerRefundIds: [] })

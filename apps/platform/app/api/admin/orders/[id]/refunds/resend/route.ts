@@ -90,8 +90,16 @@ export async function POST(
       refundedTotal: refundedTotal.toFixed(2),
       remainingRefundable: Math.max(0, originalAmount - refundedTotal).toFixed(2),
       // The pack's current state is verifiable; whether the workspace ended is
-      // not, so do not claim it.
-      packClosed: sessionPack ? sessionPack.status === "refunded" : null,
+      // not, so do not claim it. `expired` is ambiguous (a close-out can set it
+      // when carried sessions run out), so only a refunded pack is confidently
+      // closed and only a close-out-kept-open active pack is confidently open.
+      packClosed:
+        sessionPack?.status === "refunded"
+          ? true
+          : sessionPack?.status === "active" &&
+              sessionPack?.refundClosedAt !== undefined
+            ? false
+            : null,
       workspaceEnded: null,
       customReason: "Refund",
       providerReference:
