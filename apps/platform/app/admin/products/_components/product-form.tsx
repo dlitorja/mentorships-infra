@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Loader2 } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
 import type { MentorshipType } from "@/lib/queries/api-client";
 import { useProductMutations } from "./hooks/use-product-mutations";
 import { BasicInfoSection } from "./sections/BasicInfoSection";
@@ -59,6 +60,7 @@ export function ProductForm({
       mentorshipType: initialData?.mentorshipType || ("one-on-one" as MentorshipType),
       enableStripe: initialData?.enableStripe ?? true,
       enablePayPal: initialData?.enablePayPal ?? true,
+      active: initialData?.active ?? true,
     },
     onSubmit: async ({ value }) => {
       // Normalize price to a canonical decimal string (supports comma input)
@@ -78,6 +80,7 @@ export function ProductForm({
         mentorshipType: value.mentorshipType,
         enableStripe: value.enableStripe,
         enablePayPal: value.enablePayPal,
+        active: value.active,
       };
 
       if (mode === "create") {
@@ -148,6 +151,29 @@ export function ProductForm({
                   }}
                   className="space-y-6"
                 >
+                  {mode === "edit" ? (
+                    <div className="flex items-start justify-between gap-4 rounded-md border p-4">
+                      <div>
+                        <p className="font-medium">Active</p>
+                        <p className="text-sm text-muted-foreground">
+                          Inactive products stay in Admin and order history, but
+                          disappear from checkout and the instructor&apos;s public
+                          page. Reversible at any time.
+                        </p>
+                      </div>
+                      <form.Field name="active">
+                        {(field) => (
+                          <Switch
+                            checked={field.state.value}
+                            onCheckedChange={(checked) =>
+                              field.handleChange(checked)
+                            }
+                            aria-label="Product is active"
+                          />
+                        )}
+                      </form.Field>
+                    </div>
+                  ) : null}
                   <BasicInfoSection
                     form={form}
                     instructors={instructors}

@@ -21,6 +21,8 @@ export type ProductData = {
   mentorshipType: MentorshipType;
   enableStripe: boolean;
   enablePayPal: boolean;
+  /** Product visibility. Inactive products stay in Admin/order history. */
+  active: boolean;
 };
 
 export type ProductFormProps = {
@@ -88,6 +90,7 @@ export type ProductFormDefaultValues = {
   mentorshipType: MentorshipType;
   enableStripe: boolean;
   enablePayPal: boolean;
+  active: boolean;
 };
 
 export type StripeImportFormValues = {

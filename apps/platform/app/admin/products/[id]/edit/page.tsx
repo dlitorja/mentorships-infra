@@ -135,6 +135,7 @@ export default function EditProductPage() {
         mentorshipType: productData.mentorshipType as MentorshipType,
         enableStripe: !!productData.stripePriceId,
         enablePayPal: !!productData.paypalProductId,
+        active: productData.active,
       }}
       instructors={instructors}
       isLoadingInstructors={isLoadingInstructors}
