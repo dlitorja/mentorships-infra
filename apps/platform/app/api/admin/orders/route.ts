@@ -80,6 +80,7 @@ export async function GET(req: NextRequest) {
           currency: p.currency,
           status: p.status,
           refundedAmount: p.refundedAmount,
+          providerRefundIds: p.providerRefundIds ?? [],
         })),
       })),
       total: result.total,

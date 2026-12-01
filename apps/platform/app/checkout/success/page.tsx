@@ -84,7 +84,6 @@ function CheckoutSuccessContent(): React.JSX.Element {
     orderId,
     paypalOrderId,
     isPayPalReturn,
-    isGuest,
     magicLinkFailed,
   } = resolveCheckoutParams(searchParams);
 
@@ -383,23 +382,6 @@ function CheckoutSuccessContent(): React.JSX.Element {
                 <Button asChild className="w-full">
                   <Link href="/dashboard">Go to Dashboard</Link>
                 </Button>
-              </div>
-            ) : isGuest ? (
-              <div className="flex flex-col gap-2">
-                <p className="text-sm text-muted-foreground">
-                  Checkout completed as a guest, so this purchase isn&apos;t attached
-                  to a sign-in yet. Create your account with the email you paid with
-                  to open it.
-                </p>
-                <Button asChild className="w-full">
-                  <Link href="/sign-up">Create your account</Link>
-                </Button>
-                <p className="text-xs text-muted-foreground text-center">
-                  Already have an account?{" "}
-                  <Link href="/sign-in" className="underline">
-                    Sign in
-                  </Link>
-                </p>
               </div>
             ) : magicLinkFailed ? (
               <div className="flex flex-col gap-2">

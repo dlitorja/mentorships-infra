@@ -7,6 +7,7 @@ import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { requireRoleForApi } from "@/lib/auth-helpers";
 import { stripe } from "@/lib/stripe";
 import { auth } from "@clerk/nextjs/server";
+import { resolveProductActive } from "@/lib/products/active";
 
 const updateProductSchema = z.object({
   title: z.string().min(1, "Title is required").max(200),
@@ -25,6 +26,11 @@ const updateProductSchema = z.object({
   mentorshipType: z.enum(["one-on-one", "group"]).optional(),
   enableStripe: z.boolean(),
   enablePayPal: z.boolean(),
+  /**
+   * Explicit visibility. Before this, the only way to deactivate was to turn
+   * both providers off, which is not the same intent and was not obvious.
+   */
+  active: z.boolean().optional(),
   deactivateOldPrice: z.boolean().default(true),
 });
 
@@ -138,6 +144,7 @@ export async function PUT(
       mentorshipType,
       enableStripe,
       enablePayPal,
+      active,
       deactivateOldPrice,
     } = validationResult.data as UpdateProductInput;
 
@@ -229,7 +236,7 @@ export async function PUT(
       ...(mentorshipType && { mentorshipType }),
       stripePriceId: newStripePriceId || undefined,
       paypalProductId: newPaypalProductId ?? undefined,
-      active: enableStripe || enablePayPal,
+      active: resolveProductActive(active, enableStripe, enablePayPal),
     });
 
     if (!updatedProduct) {

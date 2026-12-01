@@ -354,6 +354,7 @@ export const getOrdersForAdmin = query({
             currency: p.currency,
             status: p.status,
             refundedAmount: p.refundedAmount,
+            providerRefundIds: p.providerRefundIds ?? [],
           })),
         };
       })
@@ -458,6 +459,7 @@ export const getOrdersForAdminInternal = internalQuery({
             currency: p.currency,
             status: p.status,
             refundedAmount: p.refundedAmount,
+            providerRefundIds: p.providerRefundIds ?? [],
           })),
         };
       })

@@ -492,6 +492,7 @@ export async function createProduct(data: {
   mentorshipType: MentorshipType;
   enableStripe: boolean;
   enablePayPal: boolean;
+  active?: boolean;
 }) {
   return apiFetch<{
     success: boolean;
@@ -538,6 +539,8 @@ export async function updateProduct(
     mentorshipType?: "one-on-one" | "group";
     enableStripe: boolean;
     enablePayPal: boolean;
+    /** Product visibility; omit to keep the provider-derived behaviour. */
+    active?: boolean;
     deactivateOldPrice?: boolean;
   }
 ) {
@@ -1461,6 +1464,7 @@ export type AdminOrder = {
     currency: string;
     status: string;
     refundedAmount: string | null;
+    providerRefundIds?: string[];
   }[];
   /** Session packs created by this order's payments (what a refund affects). */
   packs?: AdminOrderPack[];
