@@ -51,6 +51,7 @@ type Order = {
     currency: string;
     status: string;
     refundedAmount: string | null;
+    providerRefundIds?: string[];
   }[];
   packs?: {
     id: string;
@@ -455,6 +456,9 @@ export default function AdminOrdersPage() {
   const [detailMessage, setDetailMessage] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [canceling, setCanceling] = useState(false);
+  const [resendingPaymentId, setResendingPaymentId] = useState<string | null>(
+    null
+  );
   const [manualProviderId, setManualProviderId] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -899,6 +903,57 @@ export default function AdminOrdersPage() {
                         {payment.refundedAmount
                           ? ` · refunded ${payment.refundedAmount}`
                           : ""}
+                        {Number(payment.refundedAmount ?? 0) > 0 ? (
+                          <button
+                            type="button"
+                            className="ml-2 font-sans text-blue-600 hover:underline disabled:opacity-50"
+                            disabled={resendingPaymentId === payment.id}
+                            onClick={async () => {
+                              if (!detailOrder) return;
+                              if (
+                                !window.confirm(
+                                  `Re-send the refund receipt for ${formatCurrency(
+                                    payment.refundedAmount ?? "0",
+                                    detailOrder.currency
+                                  )} to the buyer?`
+                                )
+                              ) {
+                                return;
+                              }
+                              setResendingPaymentId(payment.id);
+                              setDetailMessage(null);
+                              try {
+                                const response = await fetch(
+                                  `/api/admin/orders/${detailOrder.id}/refunds/resend`,
+                                  {
+                                    method: "POST",
+                                    headers: {
+                                      "Content-Type": "application/json",
+                                    },
+                                    body: JSON.stringify({ paymentId: payment.id }),
+                                  }
+                                );
+                                const body = await response
+                                  .json()
+                                  .catch(() => ({}));
+                                setDetailMessage(
+                                  response.ok
+                                    ? "Refund receipt re-sent."
+                                    : (body.error ??
+                                        "Could not re-send the receipt")
+                                );
+                              } catch {
+                                setDetailMessage("Could not re-send the receipt");
+                              } finally {
+                                setResendingPaymentId(null);
+                              }
+                            }}
+                          >
+                            {resendingPaymentId === payment.id
+                              ? "Sending…"
+                              : "Re-send refund receipt"}
+                          </button>
+                        ) : null}
                       </li>
                     ))}
                   </ul>
