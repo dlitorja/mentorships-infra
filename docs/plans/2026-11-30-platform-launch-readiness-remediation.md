@@ -5,7 +5,7 @@
 **Assessed input:** `launch-readiness-2026-11-30.md` (external audit of `origin/main` @ `94339d1`, PR #1093)
 **Re-verified against:** `origin/main` @ `94339d1` (unchanged since the audit)
 **Scope:** `apps/platform` purchase → fulfilment → onboarding → refund path, plus the deploy/env gate that protects it. `apps/web`, Kajabi import, Daily.co video, and the Cloudflare Worker are out of scope except where they hold payment env vars.
-**Related:** [Native Payments, Renewal, Zero-Touch Onboarding](./2026-11-25-native-payments-renewal-and-zero-touch-onboarding.md) (the seven-PR arc this closes out), [Platform Consolidation + Kajabi Exit](./2026-10-26-platform-consolidation-and-kajabi-exit.md) (the domain cutover this gates on).
+**Related:** *Native Payments, Renewal, Zero-Touch Onboarding* (`2026-11-25-…`, draft) — the seven-PR arc this closes out; *Platform Consolidation + Kajabi Exit* (`2026-10-26-…`, draft) — the domain cutover this gates on. Both are working-tree drafts and are linked by name until committed.
 
 ---
 
