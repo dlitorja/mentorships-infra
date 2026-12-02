@@ -1499,6 +1499,8 @@ export async function createAdminRefund(data: {
   amount?: string;
   reason: string;
   customReason?: string;
+  /** Stable per-intent key; reuse it when retrying the same submission. */
+  idempotencyKey?: string;
 }) {
   return apiFetch<{
     success: boolean;

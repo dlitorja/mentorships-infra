@@ -268,6 +268,28 @@ export const createSessionPackInternal = internalMutation({
   args: createSessionPackArgs,
   handler: async (ctx, args) => {
     if (args.paymentId !== undefined) {
+      // Fulfilment is a chain of separate mutations. A refund can land after
+      // the order is marked paid but before this pack exists (e.g. the worker
+      // pauses between steps), and the refund close-out then finds nothing to
+      // close. Re-check the money state INSIDE this mutation: Convex runs it
+      // transactionally, so a refund that committed first is visible here and
+      // a refund that commits after finds this pack and closes it. Without
+      // this, a refunded order ended up with an active pack.
+      const payment = await ctx.db.get(args.paymentId);
+      if (!payment) throw new Error("Payment not found");
+      if (payment.status === "refunded") {
+        throw new Error(
+          "Payment is refunded; refusing to create a session pack",
+        );
+      }
+      const order = await ctx.db.get(payment.orderId);
+      if (!order) throw new Error("Order not found");
+      if (order.status === "refunded" || order.status === "canceled") {
+        throw new Error(
+          `Order is ${order.status}; refusing to create a session pack`,
+        );
+      }
+
       const existing = await ctx.db
         .query("sessionPacks")
         .withIndex("by_paymentId", (q) => q.eq("paymentId", args.paymentId))

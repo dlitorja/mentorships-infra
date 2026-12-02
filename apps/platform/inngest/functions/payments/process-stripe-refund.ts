@@ -110,14 +110,19 @@ export const processStripeRefund = inngest.createFunction(
           return await sendRefundNotification({
             source: "inngest:process-stripe-refund",
             provider: "stripe",
-            payment,
+            // `updatedPayment` is the state that produced this zero-delta
+            // result. Using the pre-record snapshot could describe a refund as
+            // partial and "still refundable" after another delivery had
+            // already recorded the full amount.
+            payment: updatedPayment,
             sessionPack: sessionPackForReceipt,
             refundAmount,
-            refundType: payment.status === "refunded" ? "full" : "partial",
-            originalAmount: payment.amount,
-            refundedTotal: payment.refundedAmount ?? null,
+            refundType: updatedPayment.status === "refunded" ? "full" : "partial",
+            originalAmount: updatedPayment.amount,
+            refundedTotal: updatedPayment.refundedAmount ?? null,
             remainingRefundable: (
-              Number(payment.amount) - Number(payment.refundedAmount ?? 0)
+              Number(updatedPayment.amount) -
+              Number(updatedPayment.refundedAmount ?? 0)
             ).toFixed(2),
             customReason: "Refunded by Stripe",
             providerReference: refundId ?? chargeId ?? null,
@@ -184,9 +189,11 @@ export const processStripeRefund = inngest.createFunction(
           provider: "stripe",
           payment: updatedPayment,
           sessionPack,
-          // The amount returned by THIS refund, not the running total: a second
-          // $10 refund must not read as "$20 refunded" to the student.
-          refundAmount: appliedDelta.toFixed(2),
+          // The provider's amount for THIS refund, not the cumulative delta:
+          // out-of-order deliveries can make `appliedDelta` cover several
+          // refunds, which overstated the receipt. Fall back to the delta only
+          // for older events that carry no amount.
+          refundAmount: refundAmount ?? appliedDelta.toFixed(2),
           refundType: "partial",
           ...receiptFields,
           packClosed: false,
@@ -265,7 +272,7 @@ export const processStripeRefund = inngest.createFunction(
         provider: "stripe",
         payment: updatedPayment,
         sessionPack,
-        refundAmount: appliedDelta.toFixed(2),
+        refundAmount: refundAmount ?? appliedDelta.toFixed(2),
         refundType: "full",
         ...receiptFields,
         packClosed,

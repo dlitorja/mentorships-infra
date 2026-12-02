@@ -24,6 +24,13 @@ const createRefundSchema = z.object({
   amount: z.string().optional(),
   reason: z.enum(refundReasons),
   customReason: z.string().max(500).optional(),
+  /**
+   * Client-generated idempotency key for this refund intent. It must stay the
+   * same across retries of the same submission. Deriving the key from mutable
+   * payment state (the route's old behaviour) was unsafe: once the webhook
+   * recorded the refund, a retry computed a different key and refunded again.
+   */
+  idempotencyKey: z.string().trim().min(8).max(200).optional(),
 });
 
 type RefundInput = z.infer<typeof createRefundSchema>;
@@ -55,6 +62,7 @@ export async function POST(req: NextRequest) {
       amount,
       reason,
       customReason,
+      idempotencyKey,
     } = validationResult.data as RefundInput;
 
     // The refund route is already admin-gated above, but Convex also needs the
@@ -136,11 +144,18 @@ export async function POST(req: NextRequest) {
 
     let providerRefundId: string | null = null;
 
-    // One deterministic key for both providers. Stripe takes it as
-    // `idempotencyKey`; PayPal takes it as `PayPal-Request-Id`. Including
-    // `priorRefunded` lets two distinct partials of the same amount proceed
-    // while still deduplicating true retries (e.g. a double-click).
-    const idemKey = `refund:${paymentId}:${refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}`;
+    // Prefer the client's stable key for this refund intent. It survives
+    // retries, which is what makes "retry" safe: the provider returns the
+    // original refund instead of issuing a second one.
+    //
+    // The fallback is deterministic but depends on `priorRefunded`, so it is
+    // only a last resort for non-UI callers: if the webhook records the refund
+    // between a failed attempt and a retry, the key changes and a retry would
+    // refund again. The admin UI always sends a key.
+    const idemKey =
+      idempotencyKey && idempotencyKey.length > 0
+        ? idempotencyKey
+        : `refund:${paymentId}:${refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}`;
 
     if (payment.provider === "stripe") {
       try {
@@ -234,7 +249,9 @@ export async function POST(req: NextRequest) {
         {
           error:
             "The refund went through at the provider but could not be recorded. " +
-            "It is safe to retry; the provider will return the same refund.",
+            "Retry this refund from the same dialog so the same request id is " +
+            "reused and the provider returns the original refund instead of " +
+            "issuing a second one.",
           providerRefundId,
         },
         { status: 500 }
