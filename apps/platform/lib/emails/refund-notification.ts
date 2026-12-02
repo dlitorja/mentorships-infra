@@ -121,6 +121,7 @@ export async function sendRefundNotification({
       dashboardUrl: `${baseUrl}/dashboard`,
       provider,
       providerReference,
+      orderId: payment.orderId,
     });
 
     const result = await sendEmail({

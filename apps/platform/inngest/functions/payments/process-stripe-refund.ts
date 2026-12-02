@@ -34,12 +34,17 @@ export const processStripeRefund = inngest.createFunction(
     triggers: [{ event: "stripe/charge.refunded" }],
   },
   async ({ event, step }) => {
-    const { paymentIntentId, amountRefunded, chargeId } = event.data as {
-      paymentIntentId: string;
-      amountRefunded?: number;
-      chargeAmount?: number;
-      chargeId?: string;
-    };
+    const { paymentIntentId, amountRefunded, chargeId, refundId, refundAmount } =
+      event.data as {
+        paymentIntentId: string;
+        amountRefunded?: number;
+        chargeAmount?: number;
+        chargeId?: string;
+        /** The specific Stripe refund this event is about, when known. */
+        refundId?: string;
+        /** This refund's own amount, when known (used by the zero-delta echo). */
+        refundAmount?: string;
+      };
 
     const payment = await step.run("get-payment", async () => {
       return await convexServerCall<any>("/payments/get-by-provider-id", {
@@ -80,16 +85,58 @@ export const processStripeRefund = inngest.createFunction(
     const updatedPayment = recorded.payment;
     const appliedDelta = Number(recorded.applied ?? 0);
 
+    // Receipts are keyed on the specific provider refund, never on the
+    // payment's cumulative refunded amount: an older echo must not take a
+    // newer refund's key (the exact bug this replaces).
+    const receiptRefundId = refundId ?? cumulativeRefunded.toFixed(2);
+    const receiptKey = `refund-email:${payment._id}:${receiptRefundId}`;
+
     if (!Number.isFinite(appliedDelta) || appliedDelta <= 0) {
+      // A provider echo (the webhook for an admin-issued refund) has no new
+      // amount to record. The admin receipt send may have failed, though, and
+      // Stripe's echo is the only rescue — resend with the SAME per-refund key
+      // so Resend dedupes a successful earlier send and delivers a missing one.
+      if (refundAmount) {
+        const sessionPackForReceipt = await step.run(
+          "get-session-pack-for-echo",
+          async () => {
+            return await convexServerCall<any>("/session-packs/get-by-payment-id", {
+              paymentId: payment._id,
+            });
+          }
+        );
+
+        await step.run("resend-refund-email", async () => {
+          return await sendRefundNotification({
+            source: "inngest:process-stripe-refund",
+            provider: "stripe",
+            payment,
+            sessionPack: sessionPackForReceipt,
+            refundAmount,
+            refundType: payment.status === "refunded" ? "full" : "partial",
+            originalAmount: payment.amount,
+            refundedTotal: payment.refundedAmount ?? null,
+            remainingRefundable: (
+              Number(payment.amount) - Number(payment.refundedAmount ?? 0)
+            ).toFixed(2),
+            customReason: "Refunded by Stripe",
+            providerReference: refundId ?? chargeId ?? null,
+            idempotencyKey: receiptKey,
+          });
+        });
+      }
+
       await reportInfo({
         source: "inngest:process-stripe-refund",
-        message: "Refund already recorded; skipping",
+        message: "Refund already recorded; receipt reconciled",
         level: "info",
         context: {
           paymentIntentId,
           paymentId: payment._id,
           cumulativeRefunded,
           priorRefunded,
+          refundId: refundId ?? null,
+          attemptedReceiptResend: Boolean(refundAmount),
         },
       });
       return {
@@ -145,6 +192,7 @@ export const processStripeRefund = inngest.createFunction(
           packClosed: false,
           workspaceEnded: false,
           customReason: "Refunded by Stripe",
+          idempotencyKey: receiptKey,
         });
       });
 
@@ -223,6 +271,7 @@ export const processStripeRefund = inngest.createFunction(
         packClosed,
         workspaceEnded,
         customReason: "Refunded by Stripe",
+        idempotencyKey: receiptKey,
       });
     });
 

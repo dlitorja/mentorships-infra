@@ -276,3 +276,101 @@ test("cancelOrderInternal cancels a pending order and refuses a paid one", async
     t.mutation(internal.orders.cancelOrderInternal, { id: paidId })
   ).rejects.toThrow(/only "pending" orders/i);
 });
+
+// ---------------------------------------------------------------------------
+// Terminal-state guards: a replayed capture must never revive a refunded
+// order, and a refund must never be applied to an order with no money.
+// ---------------------------------------------------------------------------
+
+test("completeOrder does not revive a refunded order", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "refunded" });
+
+  const result = await t.mutation(api.orders.completeOrder, {
+    id,
+    serviceKey: VALID_KEY,
+  });
+
+  expect(result?.status).toBe("refunded");
+  const stored = await t.query(api.orders.getOrderPublicStatus, { id });
+  expect(stored?.status).toBe("refunded");
+});
+
+test("completeOrder does not revive a canceled order", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "canceled" });
+
+  const result = await t.mutation(api.orders.completeOrder, {
+    id,
+    serviceKey: VALID_KEY,
+  });
+
+  expect(result?.status).toBe("canceled");
+});
+
+test("completeOrder reconciles the charged total and currency", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "pending" });
+
+  const updated = await t.mutation(api.orders.completeOrder, {
+    id,
+    serviceKey: VALID_KEY,
+    totalAmount: "49.5",
+    currency: "USD",
+  });
+
+  expect(updated?.status).toBe("paid");
+  expect(updated?.totalAmount).toBe("49.50");
+  expect(updated?.currency).toBe("usd");
+});
+
+test("completeOrder rejects a non-numeric total", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "pending" });
+
+  await expect(
+    t.mutation(api.orders.completeOrder, {
+      id,
+      serviceKey: VALID_KEY,
+      totalAmount: "not-a-number",
+    }),
+  ).rejects.toThrow(/Invalid order total/i);
+});
+
+test("refundOrder is a no-op on an already refunded order", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "refunded" });
+
+  const result = await t.mutation(api.orders.refundOrder, {
+    id,
+    serviceKey: VALID_KEY,
+  });
+  expect(result?.status).toBe("refunded");
+});
+
+test("refundOrder refuses an order that was never paid", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "pending" });
+
+  await expect(
+    t.mutation(api.orders.refundOrder, { id, serviceKey: VALID_KEY }),
+  ).rejects.toThrow(/only "paid" orders can be refunded/i);
+});
+
+test("refundOrder refunds a paid order", async () => {
+  const t = convexTest(schema, modules);
+  process.env.CONVEX_HTTP_KEY = VALID_KEY;
+  const id = await seedOrder(t, { status: "paid" });
+
+  const result = await t.mutation(api.orders.refundOrder, {
+    id,
+    serviceKey: VALID_KEY,
+  });
+  expect(result?.status).toBe("refunded");
+});

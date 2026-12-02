@@ -317,3 +317,53 @@ test("an admin refund records its provider id so the webhook echo is a no-op", a
   expect(echo.payment?.refundedAmount).toBe("50.00");
   expect(echo.payment?.status).toBe("completed");
 });
+
+// ---------------------------------------------------------------------------
+// Provider-idempotency: two submits that share the provider refund id (a
+// double-click, or a retry after a failed response) must record the money once.
+// ---------------------------------------------------------------------------
+
+test("adminProcessRefund: replaying the same providerRefundId does not double-count", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await t.run((ctx) => seed(ctx, "100.00"));
+
+  await t
+    .withIdentity({ subject: seedData.adminSubject })
+    .mutation(api.payments.adminProcessRefund, {
+      paymentId: seedData.paymentId as any,
+      refundAmount: "25.00",
+      providerRefundId: "re_paypal_same_refund",
+    });
+
+  await t
+    .withIdentity({ subject: seedData.adminSubject })
+    .mutation(api.payments.adminProcessRefund, {
+      paymentId: seedData.paymentId as any,
+      refundAmount: "25.00",
+      providerRefundId: "re_paypal_same_refund",
+    });
+
+  const payment = await t.run((ctx) => ctx.db.get(seedData.paymentId as any));
+  expect(payment?.refundedAmount).toBe("25.00");
+  expect(payment?.status).toBe("completed");
+  expect(payment?.providerRefundIds).toEqual(["re_paypal_same_refund"]);
+});
+
+test("adminProcessRefund: distinct providerRefundIds still add up", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await t.run((ctx) => seed(ctx, "100.00"));
+
+  for (const refundId of ["re_first", "re_second"]) {
+    await t
+      .withIdentity({ subject: seedData.adminSubject })
+      .mutation(api.payments.adminProcessRefund, {
+        paymentId: seedData.paymentId as any,
+        refundAmount: "25.00",
+        providerRefundId: refundId,
+      });
+  }
+
+  const payment = await t.run((ctx) => ctx.db.get(seedData.paymentId as any));
+  expect(payment?.refundedAmount).toBe("50.00");
+  expect(payment?.providerRefundIds).toEqual(["re_first", "re_second"]);
+});

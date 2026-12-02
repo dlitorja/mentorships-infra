@@ -8,6 +8,8 @@ type RefundEmailArgs = {
   dashboardUrl: string;
   provider: "stripe" | "paypal";
   providerReference: string | null;
+  /** The Convex order id, so support can match a receipt to its order. */
+  orderId?: string | null;
   /** `partial` leaves the pack active; `full` closes it. */
   refundType?: "full" | "partial";
   /** What the student originally paid, before any refund. */
@@ -97,6 +99,9 @@ export function buildRefundEmail(args: RefundEmailArgs): RefundEmail {
     rows.push(["Still refundable", formattedRemaining]);
   }
   rows.push(["Reason", reasonText]);
+  if (args.orderId) {
+    rows.push(["Order", args.orderId]);
+  }
   if (args.providerReference) {
     rows.push(["Reference", args.providerReference]);
   }
@@ -166,6 +171,7 @@ export function buildRefundEmail(args: RefundEmailArgs): RefundEmail {
     text,
     headers: {
       "X-Email-Type": "refund",
+      ...(args.orderId ? { "X-Order-Id": args.orderId } : {}),
     },
   };
 }

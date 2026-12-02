@@ -8,6 +8,7 @@ import {
   getPayPalOrder,
 } from "@mentorships/payments";
 import { reportError, reportInfo } from "@/lib/observability";
+import { convexServerCall } from "@/lib/convex-server-call";
 
 const paypalLinkSchema = z.object({
   rel: z.string().optional(),
@@ -16,6 +17,8 @@ const paypalLinkSchema = z.object({
 
 const paymentResourceSchema = z.object({
   id: z.string(),
+  /** Capture lifecycle state. Only `COMPLETED` may fulfil an order. */
+  status: z.string().optional(),
   links: z.array(paypalLinkSchema).optional(),
   // Refund resources carry the amount that was actually refunded. Without it
   // the worker could only assume "full refund", which mis-recorded partials.
@@ -247,6 +250,87 @@ export async function POST(req: NextRequest) {
             { error: "Missing order_id or pack_id" },
             { status: 400 }
           );
+        }
+
+        // The browser capture route re-checks the captured amount against the
+        // order; the webhook path used to trust the signed event and fulfil
+        // whatever amount arrived. Verify the same invariants here so a
+        // partial capture or a stale event cannot mint a full pack.
+        const captureAmount = resourceResult.data.amount?.value;
+        const captureCurrency = resourceResult.data.amount?.currency_code;
+        const captureStatus = resourceResult.data.status;
+
+        if (captureStatus !== undefined && captureStatus !== "COMPLETED") {
+          await reportError({
+            source: "webhooks/paypal",
+            error: new Error(`Capture in non-completed state: ${captureStatus}`),
+            message: "Skipping fulfilment for a non-completed PayPal capture",
+            level: "warn",
+            context: { captureId, orderId, captureStatus, eventId: parsedEvent.id },
+          });
+          return NextResponse.json({ received: true, skipped: "capture_not_completed" });
+        }
+
+        if (captureAmount !== undefined) {
+          let dbOrder: { totalAmount?: string; currency?: string } | null = null;
+          try {
+            dbOrder = await convexServerCall<{
+              totalAmount?: string;
+              currency?: string;
+            } | null>("/orders/get-by-id-internal", { id: orderId });
+          } catch (error) {
+            await reportError({
+              source: "webhooks/paypal",
+              error,
+              message: "Failed to load the order for capture verification",
+              level: "error",
+              context: { orderId, captureId, eventId: parsedEvent.id },
+            });
+            return NextResponse.json(
+              { error: "Failed to verify capture amount" },
+              { status: 500 }
+            );
+          }
+
+          const expected = Number(dbOrder?.totalAmount);
+          const actual = Number(captureAmount);
+          const currencyMatches =
+            !dbOrder?.currency ||
+            !captureCurrency ||
+            dbOrder.currency.toUpperCase() === captureCurrency.toUpperCase();
+
+          if (
+            !Number.isFinite(expected) ||
+            !Number.isFinite(actual) ||
+            Math.abs(expected - actual) > 0.001 ||
+            !currencyMatches
+          ) {
+            // Money moved but the amount does not match what was sold: do not
+            // create a pack silently. Flag the order and alert so an admin
+            // reconciles (refund or manual fulfilment) instead.
+            await convexServerCall("/orders/record-fulfilment-error", {
+              id: orderId,
+              code: "capture_amount_mismatch",
+              message: `Captured ${captureAmount} ${captureCurrency ?? ""} for an order of ${dbOrder?.totalAmount ?? "unknown"} ${dbOrder?.currency ?? ""}`.trim(),
+            }).catch(() => undefined);
+
+            await reportError({
+              source: "webhooks/paypal",
+              error: new Error("PayPal capture amount/currency mismatch"),
+              message: "Refusing to fulfil a PayPal capture that does not match the order",
+              level: "error",
+              context: {
+                orderId,
+                captureId,
+                captureAmount,
+                captureCurrency,
+                orderTotal: dbOrder?.totalAmount,
+                orderCurrency: dbOrder?.currency,
+                eventId: parsedEvent.id,
+              },
+            });
+            return NextResponse.json({ received: true, skipped: "amount_mismatch" });
+          }
         }
 
         await inngest.send({

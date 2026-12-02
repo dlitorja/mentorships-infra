@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { api } from "@/convex/_generated/api";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
-import { Id } from "@/convex/_generated/dataModel";
+import { Doc, Id } from "@/convex/_generated/dataModel";
 import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { requireRoleForApi } from "@/lib/auth-helpers";
 import { stripe } from "@/lib/stripe";
 import { createPayPalRefund } from "@mentorships/payments";
 import { sendRefundNotification } from "@/lib/emails/refund-notification";
 import { convexServerCall } from "@/lib/convex-server-call";
+import { reportError } from "@/lib/observability";
 
 const refundReasons = [
   "Duplicate",
@@ -135,12 +136,15 @@ export async function POST(req: NextRequest) {
 
     let providerRefundId: string | null = null;
 
+    // One deterministic key for both providers. Stripe takes it as
+    // `idempotencyKey`; PayPal takes it as `PayPal-Request-Id`. Including
+    // `priorRefunded` lets two distinct partials of the same amount proceed
+    // while still deduplicating true retries (e.g. a double-click).
+    const idemKey = `refund:${paymentId}:${refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}`;
+
     if (payment.provider === "stripe") {
       try {
         // Idempotency avoids duplicate refunds on retries.
-        // Include priorRefunded in the key to allow distinct partial refunds of the same amount
-        // to proceed as separate operations while still deduplicating true retries.
-        const idemKey = `refund:${paymentId}:${refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}`;
         const refund = await stripe.refunds.create(
           {
             payment_intent: payment.providerPaymentId,
@@ -164,10 +168,14 @@ export async function POST(req: NextRequest) {
       }
     } else {
       try {
+        // Without `PayPal-Request-Id`, two concurrent partials read the same
+        // `priorRefunded` and both succeed at PayPal, moving money twice.
         const refund = await createPayPalRefund(
           payment.providerPaymentId,
           refundAmountStr,
-          currency.toUpperCase()
+          currency.toUpperCase(),
+          undefined,
+          { paypalRequestId: idemKey }
         );
         providerRefundId = refund.id || null;
       } catch (paypalError) {
@@ -179,13 +187,59 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const updatedPayment = await convex.mutation(api.payments.adminProcessRefund, {
-      paymentId: paymentId as Id<"payments">,
-      refundAmount: refundAmountStr,
-      // The provider will echo this refund on its webhook; recording the id
-      // here makes that echo a no-op instead of a second refund.
-      providerRefundId: providerRefundId ?? undefined,
-    });
+    // The provider has moved the money by this point. If recording it fails,
+    // retry a couple of times: the provider call above is idempotent on the
+    // same key, so a later retry of the whole request returns the same refund
+    // and can safely record it instead of moving money again.
+    let updatedPayment: Doc<"payments"> | null = null;
+    let recordError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        updatedPayment = await convex.mutation(api.payments.adminProcessRefund, {
+          paymentId: paymentId as Id<"payments">,
+          refundAmount: refundAmountStr,
+          // The provider will echo this refund on its webhook; recording the id
+          // here makes that echo a no-op instead of a second refund.
+          providerRefundId: providerRefundId ?? undefined,
+        });
+        recordError = null;
+        break;
+      } catch (error) {
+        recordError = error;
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+    }
+
+    if (!updatedPayment) {
+      // Money moved but the ledger did not record it. Surface the provider id
+      // so support can reconcile, and let the admin retry: the shared
+      // idempotency key makes that retry safe.
+      await reportError({
+        source: "admin/refunds",
+        error: recordError,
+        message:
+          "Provider refund succeeded but recording it failed; retry is safe (idempotent)",
+        level: "error",
+        context: {
+          paymentId,
+          provider: payment.provider,
+          providerRefundId,
+          refundAmount: refundAmountStr,
+          idempotencyKey: idemKey,
+        },
+      });
+      return NextResponse.json(
+        {
+          error:
+            "The refund went through at the provider but could not be recorded. " +
+            "It is safe to retry; the provider will return the same refund.",
+          providerRefundId,
+        },
+        { status: 500 }
+      );
+    }
 
     // Close out the booking when the refund is complete. Previously the admin
     // route touched only the payment, order, and email, so a fully refunded
