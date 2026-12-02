@@ -1,11 +1,12 @@
 import React from "react";
 import { redirect } from "next/navigation";
-import { auth } from "@clerk/nextjs/server";
+import { auth, currentUser } from "@clerk/nextjs/server";
 import { fetchQuery } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import { getCurrentUser, getAccessibleInstructorIds } from "@/lib/auth";
 import { DashboardClient } from "./dashboard-client";
 import { isUserRole } from "@/lib/api";
+import { NoAccess } from "@/components/no-access";
 
 interface InstructorInfo {
   id: string;
@@ -20,13 +21,20 @@ export default async function DashboardPage(): Promise<React.ReactElement> {
   }
 
   const dbUser = await getCurrentUser();
-  if (!dbUser) {
-    redirect("/sign-in");
-  }
+  const role = dbUser && isUserRole(dbUser.role) ? dbUser.role : null;
 
-  const role = isUserRole(dbUser.role) ? dbUser.role : null;
-  if (!role) {
-    redirect("/sign-in");
+  // A signed-in user with no Convex row (or no supported role) is *not*
+  // signed out. Redirecting them to `/sign-in` makes Clerk bounce them
+  // straight back here, which loops forever. Render a terminal state
+  // instead — the account exists in Clerk but not in this app's database.
+  if (!dbUser || !role) {
+    const clerkUser = await currentUser().catch(() => null);
+    return (
+      <NoAccess
+        email={clerkUser?.primaryEmailAddress?.emailAddress ?? null}
+        clerkUserId={userId}
+      />
+    );
   }
 
   let instructorIds = (await getAccessibleInstructorIds()) ?? [];

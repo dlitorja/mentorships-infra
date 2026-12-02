@@ -409,6 +409,56 @@ test("updateUserRole: refuses when caller is not admin", async () => {
   ).rejects.toThrow(/Admin access required/);
 });
 
+test("updateUserRole: a drive-linked admin cannot demote their own account", async () => {
+  // The row carries the platform id in `userId` and the drive id in
+  // `clerkId`. The admin signs in through the drive app (subject = clerkId)
+  // and the Users page sends the canonical `userId`, so a subject-only
+  // self-check misses the pair and lets them demote themselves.
+  const t = convexTest(schema, modules);
+  const platformId = "user_platform_self";
+  const driveId = "user_drive_self";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: platformId,
+      clerkId: driveId,
+      email: "self-admin@example.com",
+      role: "admin",
+    });
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: driveId })
+      .mutation(api.users.updateUserRole, { userId: platformId, role: "student" })
+  ).rejects.toThrow(/Cannot change your own role/);
+});
+
+test("softDeleteUser / hardDeleteUser: a drive-linked admin cannot delete their own account", async () => {
+  const t = convexTest(schema, modules);
+  const platformId = "user_platform_self_delete";
+  const driveId = "user_drive_self_delete";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: platformId,
+      clerkId: driveId,
+      email: "self-delete-admin@example.com",
+      role: "admin",
+    });
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: driveId })
+      .mutation(api.users.softDeleteUser, { userId: platformId })
+  ).rejects.toThrow(/Cannot delete your own account/);
+
+  await expect(
+    t
+      .withIdentity({ subject: driveId })
+      .mutation(api.users.hardDeleteUser, { userId: platformId })
+  ).rejects.toThrow(/Cannot delete your own account/);
+});
+
 // ---------------------------------------------------------------------------
 // bootstrapAdminRoleOnce
 //
@@ -608,6 +658,11 @@ test("syncUser: userId matching the live Clerk subject wins over a stale clerkId
   // one. `isOwnedByIdentity` only trusted `clerkId`, so the real owner's
   // syncUser threw "Refusing to link" and every profile-image upload 500'd
   // (the upload route syncs the user first).
+  //
+  // `clerkId` is now also the link to a second Clerk app
+  // (apps/huckleberry-drive), so syncUser must find the row through the
+  // live `userId` without rewriting the existing `clerkId`. Re-keying it
+  // is what silently unlinked drive accounts on every platform visit.
   const t = convexTest(schema, modules);
   const liveClerkId = "user_liveClerk123";
   const staleClerkId = "user_deletedClerk456";
@@ -628,8 +683,8 @@ test("syncUser: userId matching the live Clerk subject wins over a stale clerkId
 
   expect(synced).not.toBeNull();
   expect(synced?.userId).toBe(liveClerkId);
-  // The stale link is normalized to the live account.
-  expect(synced?.clerkId).toBe(liveClerkId);
+  // The existing secondary identity is preserved, not overwritten.
+  expect(synced?.clerkId).toBe(staleClerkId);
   expect(synced?.role).toBe("admin");
 
   const rows = await t.run(async (ctx) =>
@@ -639,6 +694,35 @@ test("syncUser: userId matching the live Clerk subject wins over a stale clerkId
       .collect(),
   );
   expect(rows).toHaveLength(1);
+});
+
+test("syncUser: preserves a linked huckleberry-drive clerkId", async () => {
+  // A user with both a platform account (`userId`) and a drive account
+  // (`clerkId`) must keep the drive link across platform syncs. When
+  // syncUser rewrote `clerkId` to the platform subject, the next drive
+  // sign-in could not resolve the row and the drive dashboard looped
+  // between /sign-in and /dashboard.
+  const t = convexTest(schema, modules);
+  const platformClerkId = "user_platformClerk123";
+  const driveClerkId = "user_driveClerk456";
+  const email = "linked-user@example.com";
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: platformClerkId,
+      clerkId: driveClerkId,
+      email,
+      role: "instructor",
+    });
+  });
+
+  const synced = await t
+    .withIdentity({ subject: platformClerkId, email })
+    .mutation(api.users.syncUser, { firstName: "Linked" });
+
+  expect(synced?.userId).toBe(platformClerkId);
+  expect(synced?.clerkId).toBe(driveClerkId);
+  expect(synced?.firstName).toBe("Linked");
 });
 
 test("syncUser: legacy mixed-case migrated row is still findable (P1 #13)", async () => {

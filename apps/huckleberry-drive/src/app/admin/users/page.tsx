@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { useUser } from "@clerk/nextjs";
 import {
   Loader2,
   Trash2,
@@ -61,9 +60,7 @@ export default function AdminUsersPage(): React.ReactElement {
   const [showRestoreConfirm, setShowRestoreConfirm] = useState<string | null>(null);
 
   const [isProcessing, setIsProcessing] = useState<string | null>(null);
-
-  const { user } = useUser();
-  const currentUserId = user?.id ?? null;
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -76,6 +73,7 @@ export default function AdminUsersPage(): React.ReactElement {
       setDeletedCursor(result.deletedContinueCursor);
       setActiveIsDone(result.activeIsDone);
       setDeletedIsDone(result.deletedIsDone);
+      setCurrentUserId(result.callerUserId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load users");
     } finally {
@@ -116,6 +114,7 @@ export default function AdminUsersPage(): React.ReactElement {
         setDeletedCursor(result.deletedContinueCursor);
         setActiveIsDone(result.activeIsDone);
         setDeletedIsDone(result.deletedIsDone);
+        setCurrentUserId(result.callerUserId);
         setError(null);
       })
       .catch((err) => {
