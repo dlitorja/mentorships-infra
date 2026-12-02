@@ -1,4 +1,5 @@
 import { query, mutation, internalQuery, internalMutation, action } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
@@ -332,10 +333,7 @@ export const updateUser = mutation({
       throw new Error("Unauthorized");
     }
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
 
     if (!currentUser || currentUser._id !== id) {
       throw new Error("Unauthorized");
@@ -443,6 +441,31 @@ function isOwnedByIdentity(
   );
 }
 
+/**
+ * Resolve the caller's own `users` row from a Clerk identity subject.
+ *
+ * `userId` holds the primary Clerk id (apps/platform) and `clerkId` holds the
+ * secondary id from a separate Clerk application (apps/huckleberry-drive).
+ * A caller authenticated through the secondary app only matches `clerkId`,
+ * so every caller-identity gate must fall back to that index. Without the
+ * fallback a legitimately-linked drive admin is treated as a non-admin.
+ */
+async function getUserForSubject(
+  ctx: QueryCtx | MutationCtx,
+  subject: string,
+): Promise<Doc<"users"> | null> {
+  const byUserId = await ctx.db
+    .query("users")
+    .withIndex("by_userId", (q) => q.eq("userId", subject))
+    .first();
+  if (byUserId) return byUserId;
+
+  return await ctx.db
+    .query("users")
+    .withIndex("by_clerkId", (q) => q.eq("clerkId", subject))
+    .first();
+}
+
 export const setNotificationPreference = mutation({
   args: {
     key: v.string(),
@@ -452,10 +475,7 @@ export const setNotificationPreference = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
     if (!currentUser) throw new Error("Unauthorized");
 
     const isExplicitStudent = currentUser.role === "student";
@@ -597,13 +617,28 @@ export const syncUser = mutation({
     }
 
     if (existingByEmail) {
+      // `clerkId` doubles as the link to a *second* Clerk application
+      // (apps/huckleberry-drive). The primary `userId` stays the
+      // apps/platform identity, so overwriting `clerkId` with the
+      // platform subject here silently unlinks the drive account and
+      // locks that user out of Huckleberry Drive on their next visit to
+      // the platform. Only claim `clerkId` when it is a placeholder or
+      // already ours; a different real id belongs to another app.
+      //
+      // A recreated Clerk account can leave a stale (deleted) id in
+      // `clerkId`; `isOwnedByIdentity` already trusts the live `userId`
+      // in that case, so preserving the value cannot lock the owner
+      // out. Re-keying it is a separate, explicit migration.
+      const existingClerkId = existingByEmail.clerkId;
+      const shouldClaimClerkId =
+        existingClerkId === identity.subject ||
+        typeof existingClerkId !== "string" ||
+        existingClerkId.startsWith("migrated_") ||
+        existingClerkId.startsWith("placeholder_");
+
       const updates: Partial<Doc<"users">> = {
         userId: identity.subject,
-        // Greptile P1 #16 (PR #905): if we found a row via the
-        // migrated_* / placeholder_* branch of isOwnedByIdentity,
-        // this patch upgrades clerkId to the real subject so future
-        // syncs take the fast path.
-        clerkId: identity.subject,
+        ...(shouldClaimClerkId ? { clerkId: identity.subject } : {}),
         firstName: args.firstName ?? existingByEmail.firstName,
         lastName: args.lastName ?? existingByEmail.lastName,
         timeZone: args.timeZone ?? existingByEmail.timeZone,
@@ -1420,10 +1455,7 @@ export const listActiveUsers = query({
         return { page: [], isDone: true, continueCursor: "" };
       }
 
-      const currentUser = await ctx.db
-        .query("users")
-        .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-        .first();
+      const currentUser = await getUserForSubject(ctx, identity.subject);
 
       if (!currentUser || currentUser.role !== "admin") {
         return { page: [], isDone: true, continueCursor: "" };
@@ -1465,10 +1497,7 @@ export const listDeletedUsers = query({
         return { page: [], isDone: true, continueCursor: "" };
       }
 
-      const currentUser = await ctx.db
-        .query("users")
-        .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-        .first();
+      const currentUser = await getUserForSubject(ctx, identity.subject);
 
       if (!currentUser || currentUser.role !== "admin") {
         return { page: [], isDone: true, continueCursor: "" };
@@ -1508,10 +1537,7 @@ export const getUserWithFiles = query({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
 
     if (!currentUser || currentUser.role !== "admin") {
       throw new Error("Admin access required");
@@ -1575,10 +1601,7 @@ export const updateUserRole = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
 
     if (!currentUser || currentUser.role !== "admin") {
       throw new Error("Admin access required");
@@ -1637,10 +1660,7 @@ export const softDeleteUser = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
 
     if (!currentUser || currentUser.role !== "admin") {
       throw new Error("Admin access required");
@@ -1696,10 +1716,7 @@ export const hardDeleteUser = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
 
     if (!currentUser || currentUser.role !== "admin") {
       throw new Error("Admin access required");
@@ -1790,10 +1807,7 @@ export const restoreUser = mutation({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const currentUser = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
+    const currentUser = await getUserForSubject(ctx, identity.subject);
 
     if (!currentUser || currentUser.role !== "admin") {
       throw new Error("Admin access required");
