@@ -34,8 +34,14 @@ export function NoAccess({ email, clerkUserId }: NoAccessProps): React.ReactElem
         )}
       </p>
       <p className="text-sm text-slate-400">
-        Ask an admin to invite{email ? ` ${email}` : " your email address"} from the drive&apos;s
-        Invitations page, then sign out and sign in again.
+        Your Clerk account exists, but it is not linked to a Huckleberry Drive
+        user record{email ? ` for ${email}` : ""}. Ask a Huckleberry Drive admin
+        (or support) to link this account, or to correct its role if it already
+        has one, then reload this page.
+      </p>
+      <p className="text-sm text-slate-400">
+        Signing out and back in will not fix this on its own — the account has
+        to be linked on the Drive side first.
       </p>
       <button
         type="button"

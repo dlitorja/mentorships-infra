@@ -412,6 +412,12 @@ export interface UsersListResponse {
   deletedContinueCursor: string;
   activeIsDone: boolean;
   deletedIsDone: boolean;
+  /**
+   * Canonical `users.userId` of the signed-in admin. The Clerk session
+   * subject can be the linked `clerkId` (separate drive Clerk app), so the
+   * client must not compare rows against the subject directly.
+   */
+  callerUserId: string;
 }
 
 export interface UserWithFiles {

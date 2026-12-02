@@ -1620,6 +1620,14 @@ export const updateUserRole = mutation({
       throw new Error("User not found");
     }
 
+    // A linked account signs in with the secondary Clerk id (`clerkId`),
+    // while the Users page sends the canonical `userId`. The subject check
+    // above misses that pair, so compare the resolved documents as well —
+    // otherwise an admin can demote their own linked account.
+    if (targetUser._id === currentUser._id) {
+      throw new Error("Cannot change your own role");
+    }
+
     if (targetUser.hardDeletedAt) {
       throw new Error("Cannot update role of hard-deleted user");
     }
@@ -1666,7 +1674,10 @@ export const softDeleteUser = mutation({
       throw new Error("Admin access required");
     }
 
-    if (args.userId === identity.subject) {
+    // The caller may be signed in through the secondary Clerk app, so
+    // `identity.subject` (the linked `clerkId`) is not the id the Users
+    // page sends — that is the canonical `userId`.
+    if (args.userId === identity.subject || args.userId === currentUser.userId) {
       throw new Error("Cannot delete your own account");
     }
 
@@ -1722,7 +1733,10 @@ export const hardDeleteUser = mutation({
       throw new Error("Admin access required");
     }
 
-    if (args.userId === identity.subject) {
+    // The caller may be signed in through the secondary Clerk app, so
+    // `identity.subject` (the linked `clerkId`) is not the id the Users
+    // page sends — that is the canonical `userId`.
+    if (args.userId === identity.subject || args.userId === currentUser.userId) {
       throw new Error("Cannot delete your own account");
     }
 

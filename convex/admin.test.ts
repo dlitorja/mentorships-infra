@@ -409,6 +409,56 @@ test("updateUserRole: refuses when caller is not admin", async () => {
   ).rejects.toThrow(/Admin access required/);
 });
 
+test("updateUserRole: a drive-linked admin cannot demote their own account", async () => {
+  // The row carries the platform id in `userId` and the drive id in
+  // `clerkId`. The admin signs in through the drive app (subject = clerkId)
+  // and the Users page sends the canonical `userId`, so a subject-only
+  // self-check misses the pair and lets them demote themselves.
+  const t = convexTest(schema, modules);
+  const platformId = "user_platform_self";
+  const driveId = "user_drive_self";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: platformId,
+      clerkId: driveId,
+      email: "self-admin@example.com",
+      role: "admin",
+    });
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: driveId })
+      .mutation(api.users.updateUserRole, { userId: platformId, role: "student" })
+  ).rejects.toThrow(/Cannot change your own role/);
+});
+
+test("softDeleteUser / hardDeleteUser: a drive-linked admin cannot delete their own account", async () => {
+  const t = convexTest(schema, modules);
+  const platformId = "user_platform_self_delete";
+  const driveId = "user_drive_self_delete";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: platformId,
+      clerkId: driveId,
+      email: "self-delete-admin@example.com",
+      role: "admin",
+    });
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: driveId })
+      .mutation(api.users.softDeleteUser, { userId: platformId })
+  ).rejects.toThrow(/Cannot delete your own account/);
+
+  await expect(
+    t
+      .withIdentity({ subject: driveId })
+      .mutation(api.users.hardDeleteUser, { userId: platformId })
+  ).rejects.toThrow(/Cannot delete your own account/);
+});
+
 // ---------------------------------------------------------------------------
 // bootstrapAdminRoleOnce
 //
