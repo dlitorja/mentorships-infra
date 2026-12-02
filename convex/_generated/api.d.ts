@@ -40,6 +40,7 @@ import type * as discordActionQueue from "../discordActionQueue.js";
 import type * as exportActions from "../exportActions.js";
 import type * as exportMaintenance from "../exportMaintenance.js";
 import type * as firstContactSla from "../firstContactSla.js";
+import type * as hdIdentityRepair from "../hdIdentityRepair.js";
 import type * as hdInvitations from "../hdInvitations.js";
 import type * as hdShareLinks from "../hdShareLinks.js";
 import type * as http from "../http.js";
@@ -144,6 +145,7 @@ declare const fullApi: ApiFromModules<{
   exportActions: typeof exportActions;
   exportMaintenance: typeof exportMaintenance;
   firstContactSla: typeof firstContactSla;
+  hdIdentityRepair: typeof hdIdentityRepair;
   hdInvitations: typeof hdInvitations;
   hdShareLinks: typeof hdShareLinks;
   http: typeof http;
