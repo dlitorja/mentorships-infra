@@ -58,6 +58,13 @@ export const linkDriveAccount = internalMutation({
      * tombstoned so it cannot shadow the canonical row.
      */
     staleUserId: v.optional(v.string()),
+    /**
+     * Optional. When the canonical row already holds a *different* real
+     * Clerk link, pass its current value here to confirm the replacement.
+     * Without it the repair refuses rather than silently unlinking another
+     * app account.
+     */
+    expectedExistingClerkId: v.optional(v.string()),
     dryRun: v.optional(v.boolean()),
     note: v.optional(v.string()),
   },
@@ -100,26 +107,59 @@ export const linkDriveAccount = internalMutation({
       );
     }
 
+    // Never silently replace a *different* real Clerk link. `clerkId` is the
+    // secondary identity for another app; a stale prep that overwrites a
+    // newer link would lock that app's users out.
+    const currentClerkId = canonical.clerkId;
+    const alreadyUnlinkedOrOurs =
+      currentClerkId === canonical.userId ||
+      currentClerkId === args.driveClerkUserId ||
+      currentClerkId.startsWith("migrated_") ||
+      currentClerkId.startsWith("placeholder_");
+    if (!alreadyUnlinkedOrOurs) {
+      if (args.expectedExistingClerkId === undefined) {
+        throw new Error(
+          `linkDriveAccount: canonical user ${canonical._id} already has a different Clerk link (${currentClerkId}); pass expectedExistingClerkId to replace it`,
+        );
+      }
+      if (args.expectedExistingClerkId !== currentClerkId) {
+        throw new Error(
+          `linkDriveAccount: expectedExistingClerkId=${args.expectedExistingClerkId} does not match current clerkId=${currentClerkId}; refusing`,
+        );
+      }
+    }
+
     const tombstone = (id: string) => `deleted_${id}`;
 
-    // A live row must not already own the drive identity.
+    // A different row must not already own the drive identity on EITHER
+    // index. `getUserByClerkId` checks `by_userId` first, so a row keyed to
+    // the drive id as its primary `userId` shadows the canonical row even
+    // when `clerkId` points elsewhere. Resolve both indexes and require any
+    // deleted owner to be the row we are about to tombstone.
+    const ownersByIdentity = new Map<string, Doc<"users">>();
+    const byUserId = await ctx.db
+      .query("users")
+      .withIndex("by_userId", (q) => q.eq("userId", args.driveClerkUserId))
+      .first();
+    if (byUserId && byUserId._id !== canonical._id) {
+      ownersByIdentity.set(byUserId._id, byUserId);
+    }
     const byClerkId = await ctx.db
       .query("users")
       .withIndex("by_clerkId", (q) => q.eq("clerkId", args.driveClerkUserId))
       .first();
-    if (byClerkId && byClerkId._id !== canonical._id && byClerkId.deletedAt === undefined) {
-      throw new Error(
-        `linkDriveAccount: drive Clerk user ${args.driveClerkUserId} is already linked to live user ${byClerkId._id}`,
-      );
+    if (byClerkId && byClerkId._id !== canonical._id) {
+      ownersByIdentity.set(byClerkId._id, byClerkId);
     }
-    if (byClerkId && byClerkId._id !== canonical._id && byClerkId.deletedAt !== undefined) {
-      const tombstonedRow =
-        args.staleUserId !== undefined &&
-        byClerkId.userId === args.staleUserId &&
-        byClerkId.userId !== canonical.userId;
-      if (!tombstonedRow) {
+    for (const owner of ownersByIdentity.values()) {
+      if (owner.deletedAt === undefined && owner.hardDeletedAt === undefined) {
         throw new Error(
-          `linkDriveAccount: drive Clerk user ${args.driveClerkUserId} is held by soft-deleted user ${byClerkId._id}; pass staleUserId to tombstone it`,
+          `linkDriveAccount: drive Clerk user ${args.driveClerkUserId} is already linked to live user ${owner._id} (userId=${owner.userId})`,
+        );
+      }
+      if (!args.staleUserId || owner.userId !== args.staleUserId) {
+        throw new Error(
+          `linkDriveAccount: drive Clerk user ${args.driveClerkUserId} is held by deleted user ${owner._id} (userId=${owner.userId}); pass its userId as staleUserId to tombstone it`,
         );
       }
     }

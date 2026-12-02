@@ -263,6 +263,78 @@ test("linkDriveAccount: refuses when an assignment collision already exists", as
   ).rejects.toThrow(/resolve the collisions first/);
 });
 
+test("linkDriveAccount: refuses when a deleted row owns the drive id as its primary userId", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", row());
+    // Divergent stale row: primary id is the drive id, secondary points at
+    // another deleted account. Tombstoning it is not safe, so refuse.
+    await ctx.db.insert("users", {
+      userId: DRIVE,
+      clerkId: "user_other_deleted",
+      email: "someone-else@example.com",
+      role: "instructor",
+      deletedAt: 1,
+    });
+  });
+
+  await expect(
+    t.mutation(internal.hdIdentityRepair.linkDriveAccount, {
+      email: EMAIL,
+      canonicalUserId: CANONICAL,
+      driveClerkUserId: DRIVE,
+    }),
+  ).rejects.toThrow(/held by deleted user/);
+});
+
+test("linkDriveAccount: refuses to replace a different real Clerk link without confirmation", async () => {
+  const t = convexTest(schema, modules);
+  const thirdPartyLink = "user_third_app";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", row({ clerkId: thirdPartyLink }));
+  });
+
+  await expect(
+    t.mutation(internal.hdIdentityRepair.linkDriveAccount, {
+      email: EMAIL,
+      canonicalUserId: CANONICAL,
+      driveClerkUserId: DRIVE,
+    }),
+  ).rejects.toThrow(/already has a different Clerk link/);
+
+  const appliedResult = await t.mutation(internal.hdIdentityRepair.linkDriveAccount, {
+    email: EMAIL,
+    canonicalUserId: CANONICAL,
+    driveClerkUserId: DRIVE,
+    expectedExistingClerkId: thirdPartyLink,
+  });
+  expect(appliedResult.applied).toBe(true);
+
+  await t.run(async (ctx) => {
+    const canonical = await ctx.db
+      .query("users")
+      .withIndex("by_userId", (q) => q.eq("userId", CANONICAL))
+      .first();
+    expect(canonical?.clerkId).toBe(DRIVE);
+  });
+});
+
+test("linkDriveAccount: refuses when expectedExistingClerkId does not match", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", row({ clerkId: "user_third_app" }));
+  });
+
+  await expect(
+    t.mutation(internal.hdIdentityRepair.linkDriveAccount, {
+      email: EMAIL,
+      canonicalUserId: CANONICAL,
+      driveClerkUserId: DRIVE,
+      expectedExistingClerkId: "user_wrong_value",
+    }),
+  ).rejects.toThrow(/does not match current clerkId/);
+});
+
 test("linkDriveAccount: dryRun plans without writing", async () => {
   const t = convexTest(schema, modules);
   await t.run(async (ctx) => {
