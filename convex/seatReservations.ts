@@ -469,6 +469,17 @@ export const createSeatReservation = internalMutation({
     status: v.optional(v.union(v.literal("active"), v.literal("grace"), v.literal("released"))),
   },
   handler: async (ctx, args) => {
+    // Same race as pack creation: a refund between the pack step and this one
+    // would close a pack that has no seat, then this mutation would attach a
+    // seat to a refunded pack. Refuse in the same transaction.
+    const pack = await ctx.db.get(args.sessionPackId);
+    if (!pack) throw new Error("Session pack not found");
+    if (pack.status === "refunded" || pack.refundClosedAt !== undefined) {
+      throw new Error(
+        "Session pack was closed by a refund; refusing to reserve a seat",
+      );
+    }
+
     const existing = await ctx.db
       .query("seatReservations")
       .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", args.sessionPackId))

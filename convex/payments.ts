@@ -242,6 +242,18 @@ async function applyRefundCumulative(
   const payment = await ctx.db.get(args.paymentId);
   if (!payment) throw new Error("Payment not found");
 
+  // Idempotent on the provider's refund id. Two concurrent admin submits
+  // share the same provider idempotency key, so PayPal/Stripe return the SAME
+  // refund object for both; without this guard the second call would add the
+  // same amount to `refundedAmount` a second time — money moved once, ledger
+  // said twice.
+  if (
+    providerRefundId &&
+    (payment.providerRefundIds ?? []).includes(providerRefundId)
+  ) {
+    return payment;
+  }
+
   if (payment.status === "refunded") {
     throw new Error("Payment has already been refunded");
   }

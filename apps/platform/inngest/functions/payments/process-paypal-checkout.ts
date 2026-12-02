@@ -82,11 +82,29 @@ export const processPayPalCheckout = inngest.createFunction(
       };
     }
 
-    await step.run("update-order", async () => {
-      await convexServerCall<any>("/orders/complete", {
+    // Refunded/canceled are terminal: a replayed capture must not fulfil.
+    if (order.status === "refunded" || order.status === "canceled") {
+      return {
+        message: "Order is in a terminal state; not fulfilling",
+        orderId,
+        terminalStatus: order.status,
+        buyerResolved: Boolean(buyer?.email),
+      };
+    }
+
+    const completedOrder = await step.run("update-order", async () => {
+      return await convexServerCall<any>("/orders/complete", {
         id: orderId as Id<"orders">,
       });
     });
+
+    if (completedOrder?.status !== "paid") {
+      return {
+        message: "Order is no longer payable; not fulfilling",
+        orderId,
+        status: completedOrder?.status ?? "unknown",
+      };
+    }
 
     const payment = await step.run("create-payment", async () => {
       return await convexServerCall<any>("/payments/create", {

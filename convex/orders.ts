@@ -716,19 +716,67 @@ export const claimReconciliation = internalMutation({
  *
  * SERVER-ONLY: gated by the service key. Called from verified Stripe/PayPal
  * webhook handlers (Inngest) and the CONVEX_HTTP_KEY-protected HTTP actions.
+ *
+ * Terminal-state guard: an order that has already been refunded or canceled
+ * must never flip back to `paid`. A replayed `capture.completed` (or a
+ * webhook delivered after a refund) used to re-open fulfilment, which created
+ * a second pack for money that had already been returned.
+ *
+ * `totalAmount` / `currency` are optional and let the caller reconcile the
+ * order with what the provider actually charged. Stripe promotion codes make
+ * the charged amount lower than the catalog price; the order is the record
+ * revenue reporting reads, so it must match the payment.
  */
 export const completeOrder = mutation({
-  args: { id: v.id("orders"), serviceKey: v.string() },
+  args: {
+    id: v.id("orders"),
+    serviceKey: v.string(),
+    totalAmount: v.optional(v.string()),
+    currency: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     assertServiceKey(args.serviceKey);
-    // A successful fulfilment supersedes any earlier failure/recovery note.
-    await ctx.db.patch(args.id, {
+
+    const order = await ctx.db.get(args.id);
+    if (!order) throw new Error("Order not found");
+
+    if (order.status === "refunded" || order.status === "canceled") {
+      // Terminal. Return the existing row unchanged so a replayed event is a
+      // no-op instead of a state regression.
+      return order;
+    }
+
+    const patch: {
+      status: "paid";
+      failureCode: undefined;
+      failureMessage: undefined;
+      failureDebugId: undefined;
+      reconcilingAt: undefined;
+      totalAmount?: string;
+      currency?: string;
+    } = {
       status: "paid",
       failureCode: undefined,
       failureMessage: undefined,
       failureDebugId: undefined,
       reconcilingAt: undefined,
-    });
+    };
+
+    if (args.totalAmount !== undefined) {
+      const parsed = Number(args.totalAmount);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new Error(`Invalid order total: ${args.totalAmount}`);
+      }
+      patch.totalAmount = parsed.toFixed(2);
+    }
+    if (args.currency !== undefined) {
+      const normalized = args.currency.trim().toLowerCase();
+      if (!normalized) throw new Error("Invalid order currency");
+      patch.currency = normalized;
+    }
+
+    // A successful fulfilment supersedes any earlier failure/recovery note.
+    await ctx.db.patch(args.id, patch);
     return await ctx.db.get(args.id);
   },
 });
@@ -788,11 +836,27 @@ export const cancelOrderInternal = internalMutation({
  *
  * SERVER-ONLY: gated by the service key. Called from verified refund webhook
  * handlers (Inngest) and the CONVEX_HTTP_KEY-protected HTTP actions.
+ *
+ * State guard: only a `paid` order can be refunded. Refunding an already
+ * refunded order is a no-op (webhook replays), and refunding a pending or
+ * canceled order is a programming error — there is no money to return.
  */
 export const refundOrder = mutation({
   args: { id: v.id("orders"), serviceKey: v.string() },
   handler: async (ctx, args) => {
     assertServiceKey(args.serviceKey);
+
+    const order = await ctx.db.get(args.id);
+    if (!order) throw new Error("Order not found");
+
+    if (order.status === "refunded") return order;
+
+    if (order.status !== "paid") {
+      throw new Error(
+        `Cannot refund an order in status "${order.status}"; only "paid" orders can be refunded.`,
+      );
+    }
+
     await ctx.db.patch(args.id, { status: "refunded" });
     return await ctx.db.get(args.id);
   },

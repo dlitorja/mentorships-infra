@@ -237,6 +237,13 @@ export async function POST(req: NextRequest) {
           );
         }
 
+        // The newest refund on the charge. Used to key the receipt per refund
+        // (never on the cumulative total) and to let a zero-delta echo resend
+        // a receipt whose first send failed.
+        const latestRefund = [...(charge.refunds?.data ?? [])].sort(
+          (a, b) => b.created - a.created
+        )[0];
+
         await inngest.send({
           name: "stripe/charge.refunded",
           data: {
@@ -247,6 +254,11 @@ export async function POST(req: NextRequest) {
             // the amount already recorded on the payment.
             amountRefunded: charge.amount_refunded,
             chargeAmount: charge.amount,
+            refundId: latestRefund?.id,
+            refundAmount:
+              typeof latestRefund?.amount === "number"
+                ? (latestRefund.amount / 100).toFixed(2)
+                : undefined,
           },
         });
 
@@ -294,6 +306,8 @@ export async function POST(req: NextRequest) {
             paymentIntentId,
             amountRefunded: charge.amount_refunded,
             chargeAmount: charge.amount,
+            refundId: refund.id,
+            refundAmount: (refund.amount / 100).toFixed(2),
           },
         });
 

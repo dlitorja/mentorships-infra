@@ -56,7 +56,11 @@ export const processStripeCheckout = inngest.createFunction(
       let attempts = 0;
       let foundOrder = null;
       while (attempts < 3 && !foundOrder) {
-        foundOrder = await convexServerCall<any>("/orders/get-public-status", {
+        // The internal lookup returns the full order (`userId`, `totalAmount`,
+        // `currency`). `/orders/get-public-status` returns only
+        // `{status, provider}`, which left `order.userId` undefined for guest
+        // orders and made it impossible to reconcile the charged amount.
+        foundOrder = await convexServerCall<any>("/orders/get-by-id-internal", {
           id: orderId as Id<"orders">,
         });
         if (!foundOrder) {
@@ -89,20 +93,76 @@ export const processStripeCheckout = inngest.createFunction(
       };
     }
 
+    // Refunded/canceled are terminal. A replayed checkout.session.completed
+    // for such an order must not create a second pack for money that was
+    // already returned or never taken.
+    if (order.status === "refunded" || order.status === "canceled") {
+      return {
+        message: "Order is in a terminal state; not fulfilling",
+        orderId,
+        terminalStatus: order.status,
+        buyerResolved: Boolean(buyer?.email),
+      };
+    }
+
     const fullSession = await step.run("get-stripe-session", async () => {
       return await stripe.checkout.sessions.retrieve(sessionId, {
         expand: ["total_details.breakdown.discounts"],
       });
     });
 
+    // Stripe promotion codes (and any future automatic discounts) make the
+    // charged amount lower than the catalog price. The order is what revenue
+    // reporting and the admin UI read, so reconcile it with what was actually
+    // charged instead of leaving the two disagreeing.
+    const chargedTotal =
+      typeof fullSession.amount_total === "number"
+        ? (fullSession.amount_total / 100).toFixed(2)
+        : undefined;
+    const chargedCurrency = fullSession.currency?.toUpperCase();
+
+    const catalogTotal = Number(order.totalAmount);
+    if (
+      chargedTotal !== undefined &&
+      Number.isFinite(catalogTotal) &&
+      Math.abs(Number(chargedTotal) - catalogTotal) > 0.001
+    ) {
+      await reportInfo({
+        source: "inngest:process-stripe-checkout",
+        message: "Stripe charged a different amount than the order total",
+        level: "warn",
+        context: {
+          orderId,
+          catalogTotal: order.totalAmount,
+          chargedTotal,
+          discountTotal: fullSession.total_details?.amount_discount ?? 0,
+        },
+      });
+    }
+
     const completedOrder = await step.run("update-order", async () => {
       return await convexServerCall<any>("/orders/complete", {
         id: orderId as Id<"orders">,
+        // Only present when Stripe reported a total; absent keeps the order's
+        // existing catalog amount.
+        ...(chargedTotal !== undefined ? { totalAmount: chargedTotal } : {}),
+        ...(chargedCurrency ? { currency: chargedCurrency } : {}),
       });
     });
 
     if (!completedOrder) {
       throw new Error("Failed to complete order");
+    }
+
+    // The order may have been refunded/canceled between the read above and
+    // the completion call. `completeOrder` refuses to revive it and returns the
+    // terminal row; stop before creating a payment/pack.
+    if (completedOrder.status !== "paid") {
+      return {
+        message: "Order is no longer payable; not fulfilling",
+        orderId,
+        status: completedOrder.status,
+      };
     }
 
     await step.run("sync-order-updated", async () => {

@@ -8,13 +8,17 @@ import { getPayPalClient } from "./client";
  * @param amount - Amount to refund in dollars (null for full refund)
  * @param currency - Currency code (e.g., "USD")
  * @param note - Note for refund (optional)
+ * @param options.paypalRequestId - Idempotency key. PayPal stores it and
+ *   returns the original refund for a duplicate request, so a double-submit
+ *   (or a retry after the DB write failed) cannot move money twice.
  * @returns Refund object
  */
 export async function createRefund(
   captureId: string,
   amount: string | null = null,
   currency: string = "USD",
-  note?: string
+  note?: string,
+  options?: { paypalRequestId?: string }
 ): Promise<Refund> {
   const client = getPayPalClient();
 
@@ -39,6 +43,7 @@ export async function createRefund(
   const response = await paymentsController.refundCapturedPayment({
     captureId,
     body: refundRequest,
+    paypalRequestId: options?.paypalRequestId,
   });
 
   if (response.statusCode !== 201 || !response.result) {

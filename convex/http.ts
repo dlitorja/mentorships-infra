@@ -733,8 +733,16 @@ const httpGetOrderByIdInternal = httpAction(async (ctx, request) => {
 
 const httpCompleteOrder = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
-  const { id } = await request.json();
-  const result = await ctx.runMutation(api.orders.completeOrder, { id, serviceKey: CONVEX_HTTP_KEY ?? "" });
+  const { id, totalAmount, currency } = await request.json();
+  const result = await ctx.runMutation(api.orders.completeOrder, {
+    id,
+    serviceKey: CONVEX_HTTP_KEY ?? "",
+    // Present only when the caller reconciled the order with the provider's
+    // charged amount (Stripe promotion codes make this lower than the catalog
+    // price). Absent keeps the existing catalog total.
+    ...(totalAmount !== undefined ? { totalAmount } : {}),
+    ...(currency !== undefined ? { currency } : {}),
+  });
   return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
 });
 

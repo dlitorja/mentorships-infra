@@ -113,7 +113,12 @@ describe("POST /api/admin/refunds", () => {
     expect(createPayPalRefund).toHaveBeenCalledWith(
       "82981458LE832833Y",
       "5.00",
-      "USD"
+      "USD",
+      undefined,
+      // PayPal-Request-Id: the same deterministic key the Stripe branch uses,
+      // so a double-submit returns the SAME refund instead of moving money
+      // twice. `priorRefunded` is 0 because this is the first refund.
+      { paypalRequestId: "refund:payment_1:full:5.00:0.00" }
     );
     // The provider refund id is recorded on the payment so PayPal's webhook
     // echo of this same refund is not counted a second time.

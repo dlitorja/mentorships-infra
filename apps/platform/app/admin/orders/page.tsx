@@ -164,6 +164,18 @@ function RefundModal({
   const [customReason, setCustomReason] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Stable idempotency key for one refund intent. It changes when the inputs
+  // change (a new intent) and is kept across retries of the same submission,
+  // so a retry after a failed response returns the original provider refund
+  // instead of issuing a second one.
+  const [requestId, setRequestId] = useState("");
+  useEffect(() => {
+    setRequestId(
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    );
+  }, [paymentId, refundType, amount, reason, customReason]);
   const [receipt, setReceipt] = useState<{
     amount: string;
     provider: string;
@@ -201,6 +213,11 @@ function RefundModal({
         amount: refundType === "partial" ? amount : undefined,
         reason,
         customReason: reason === "Other" ? customReason : undefined,
+        idempotencyKey:
+          requestId ||
+          (typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`),
       });
 
       setReceipt({
