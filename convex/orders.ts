@@ -345,6 +345,9 @@ export const getOrdersForAdmin = query({
           productId: order.productId ?? null,
           providerOrderId: order.providerOrderId ?? null,
           providerStatus: order.providerStatus ?? null,
+          fulfilmentState: order.fulfilmentState ?? null,
+          fulfilmentError: order.fulfilmentError ?? null,
+          checkoutAttempt: order.checkoutAttempt ?? null,
           failureCode: order.failureCode ?? null,
           failureMessage: order.failureMessage ?? null,
           failureDebugId: order.failureDebugId ?? null,
@@ -450,6 +453,9 @@ export const getOrdersForAdminInternal = internalQuery({
           productId: order.productId ?? null,
           providerOrderId: order.providerOrderId ?? null,
           providerStatus: order.providerStatus ?? null,
+          fulfilmentState: order.fulfilmentState ?? null,
+          fulfilmentError: order.fulfilmentError ?? null,
+          checkoutAttempt: order.checkoutAttempt ?? null,
           failureCode: order.failureCode ?? null,
           failureMessage: order.failureMessage ?? null,
           failureDebugId: order.failureDebugId ?? null,
@@ -506,6 +512,23 @@ const createOrderArgs = {
     v.object({
       instructorId: v.id("instructors"),
       mentorshipType: v.union(v.literal("oneOnOne"), v.literal("group")),
+    }),
+  ),
+  /**
+   * Snapshot of the product at checkout. Fulfilment reads this instead of the
+   * live product, so deactivating or editing a product after checkout cannot
+   * strand an already-paid order.
+   */
+  productSnapshot: v.optional(
+    v.object({
+      name: v.optional(v.string()),
+      price: v.string(),
+      currency: v.string(),
+      sessionsPerPack: v.number(),
+      validityDays: v.number(),
+      instructorId: v.optional(v.string()),
+      mentorshipType: v.string(),
+      paypalProductId: v.optional(v.string()),
     }),
   ),
 };
@@ -570,6 +593,15 @@ export const createOrderInternal = internalMutation({
         if (reserveInventory) {
           await reserveInventoryForOrder(ctx, match._id, reserveInventory);
         }
+        // Orders created before W4 have no snapshot; fill it on the retry.
+        if (args.productSnapshot && !match.productSnapshot) {
+          await ctx.db.patch(match._id, {
+            productSnapshot: args.productSnapshot,
+          });
+        }
+        if (match.fulfilmentState === undefined) {
+          await ctx.db.patch(match._id, { fulfilmentState: "pending" });
+        }
         return await ctx.db.get(match._id);
       }
     }
@@ -578,6 +610,10 @@ export const createOrderInternal = internalMutation({
       ...order,
       status: "pending",
       currency,
+      // Explicit from birth so the recovery surface can distinguish a new
+      // order whose worker never started from a legacy order (undefined),
+      // which was fulfilled before W4 and must not flood the banner.
+      fulfilmentState: "pending",
     });
     if (reserveInventory) {
       // Throws SOLD_OUT inside this transaction, so the order is not created.
@@ -1049,5 +1085,115 @@ export const getCheckoutStatus = internalQuery({
       /** Present once PR 3 wires checkout onboarding; null until then. */
       onboardingId: null,
     };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Fulfilment recovery (W4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Sets the explicit fulfilment state. `completeOrder` marks the money paid;
+ * this tracks whether the entitlement actually exists. A later step must not
+ * regress a `done` order (a retried worker or a stale failure).
+ */
+export const setFulfilmentState = internalMutation({
+  args: {
+    id: v.id("orders"),
+    state: v.union(
+      v.literal("pending"),
+      v.literal("fulfilling"),
+      v.literal("done"),
+      v.literal("failed")
+    ),
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    if (!order) return { updated: false };
+
+    if (order.fulfilmentState === "done" && args.state !== "done") {
+      return { updated: false, state: order.fulfilmentState };
+    }
+
+    await ctx.db.patch(args.id, {
+      fulfilmentState: args.state,
+      fulfilmentUpdatedAt: Date.now(),
+      ...(args.state === "failed"
+        ? { fulfilmentError: (args.error ?? "unknown").slice(0, 1000) }
+        : { fulfilmentError: undefined }),
+    });
+    return { updated: true, state: args.state };
+  },
+});
+
+/**
+ * Advances the PayPal checkout attempt. A new attempt gets a fresh invoice id
+ * and request id, so a retry after a failed fulfilment is not rejected as
+ * `DUPLICATE_INVOICE_ID`. Only a pending order may bump.
+ */
+export const bumpCheckoutAttempt = internalMutation({
+  args: { id: v.id("orders") },
+  handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    if (!order) return { attempt: 0 };
+    if (order.status !== "pending") {
+      return { attempt: order.checkoutAttempt ?? 0 };
+    }
+    const attempt = (order.checkoutAttempt ?? 0) + 1;
+    await ctx.db.patch(args.id, {
+      checkoutAttempt: attempt,
+      providerOrderId: undefined,
+      providerStatus: undefined,
+    });
+    return { attempt };
+  },
+});
+
+/**
+ * Paid orders whose fulfilment has not completed after a grace period. These
+ * are the "paid but no pack" rows the admin needs to see; every one is
+ * recoverable through the reconcile route with `force`.
+ */
+export const getOrdersNeedingAttention = query({
+  args: {
+    limit: v.optional(v.number()),
+    olderThanMs: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+    if (!(await isAdminUser(ctx, identity.subject))) throw new Error("Forbidden");
+
+    const cutoff = Date.now() - (args.olderThanMs ?? 10 * 60 * 1000);
+    const paid = await ctx.db
+      .query("orders")
+      .withIndex("by_status", (q) => q.eq("status", "paid"))
+      .collect();
+
+    const lastChange = (order: { fulfilmentUpdatedAt?: number; _creationTime: number }) =>
+      order.fulfilmentUpdatedAt ?? order._creationTime;
+
+    return paid
+      .filter(
+        (order) =>
+          order.fulfilmentState !== undefined &&
+          order.fulfilmentState !== "done" &&
+          lastChange(order) < cutoff
+      )
+      .sort((a, b) => lastChange(a) - lastChange(b))
+      .slice(0, args.limit ?? 50)
+      .map((order) => ({
+        id: order._id,
+        userId: order.userId,
+        provider: order.provider,
+        totalAmount: order.totalAmount,
+        currency: order.currency,
+        productId: order.productId ?? null,
+        providerOrderId: order.providerOrderId ?? null,
+        fulfilmentState: order.fulfilmentState ?? null,
+        fulfilmentError: order.fulfilmentError ?? null,
+        createdAt: order._creationTime,
+      }));
   },
 });

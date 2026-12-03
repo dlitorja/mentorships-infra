@@ -69,6 +69,9 @@ export async function POST(
       typeof body?.providerOrderId === "string" && body.providerOrderId.trim()
         ? body.providerOrderId.trim()
         : null;
+    // A paid order with incomplete core records is exactly the case this route
+    // must recover. Without `force` the paid branch below only reports state.
+    const force = body?.force === true;
 
     let order = await convexServerCall<any>("/orders/get-by-id-internal", {
       id,
@@ -112,17 +115,22 @@ export async function POST(
         status?.hasWorkspace &&
         seatIsUsable;
 
-      return NextResponse.json({
-        alreadyFulfilled: true,
-        buyerRepaired: Boolean(buyer?.email),
-        fulfilled: ready,
+      if (!force || ready) {
+        return NextResponse.json({
+          alreadyFulfilled: true,
+          buyerRepaired: Boolean(buyer?.email),
+          fulfilled: ready,
         ...(ready
           ? {}
-          : {
-              warning:
-                "Order is paid but its core records are incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
-            }),
-      });
+            : {
+                warning:
+                  "Order is paid but its core records are incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
+              }),
+        });
+      }
+      // force=true and not ready: fall through to provider verification and a
+      // fresh Inngest event; the worker resumes because fulfilmentState is not
+      // `done`.
     }
 
     // Single-flight: two admins must not start two workers for one order.
@@ -302,6 +310,9 @@ export async function POST(
           captureId: capture.id,
           orderId: id,
           packId: order.productId,
+          // Explicit recovery: legacy paid orders have no fulfilmentState and
+          // would otherwise be treated as already fulfilled.
+          force: true,
         },
       });
 
@@ -353,6 +364,7 @@ export async function POST(
           orderId: id,
           userId,
           packId,
+          force: true,
         },
       });
 

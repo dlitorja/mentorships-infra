@@ -97,7 +97,7 @@ export function toPayPalOrderError(
  * original order) and unique for every new order. Exported for the test.
  */
 export function resolvePayPalInvoiceId(
-  metadata: Pick<PayPalOrderMetadata, "orderId" | "paypalProductId">
+  metadata: Pick<PayPalOrderMetadata, "orderId" | "paypalProductId" | "attempt">
 ): string {
   const raw = metadata.orderId;
 
@@ -110,6 +110,10 @@ export function resolvePayPalInvoiceId(
       }
     } catch {
       // Not JSON; use the raw value.
+    }
+
+    if (metadata.attempt && metadata.attempt > 0) {
+      candidate = `${candidate}-${metadata.attempt}`;
     }
 
     // PayPal allows alphanumerics plus `-`, `_`, `.` (max 127 chars).

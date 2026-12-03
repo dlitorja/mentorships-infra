@@ -1455,6 +1455,9 @@ export type AdminOrder = {
   provider: string;
   totalAmount: string;
   currency: string;
+  fulfilmentState?: string | null;
+  fulfilmentError?: string | null;
+  checkoutAttempt?: number | null;
   createdAt: string;
   payments: {
     id: string;

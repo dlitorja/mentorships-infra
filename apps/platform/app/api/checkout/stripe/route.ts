@@ -219,6 +219,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           instructorId: pack.instructorId as Id<"instructors">,
           mentorshipType: pack.mentorshipType === "group" ? "group" : "oneOnOne",
         },
+        // Fulfilment reads this instead of the live product, so deactivating
+        // or editing the product after checkout cannot strand a paid order.
+        productSnapshot: {
+          name: pack.title,
+          price: pack.price,
+          currency: pack.currency ?? "usd",
+          sessionsPerPack: pack.sessionsPerPack,
+          validityDays: pack.validityDays,
+          instructorId: pack.instructorId,
+          mentorshipType: pack.mentorshipType,
+          paypalProductId: pack.paypalProductId,
+        },
       });
     } catch (error) {
       if (error instanceof Error && error.message.includes("SOLD_OUT")) {

@@ -44,14 +44,22 @@ export const processStripeCheckout = inngest.createFunction(
     triggers: [{ event: "stripe/checkout.session.completed" }],
   },
   async ({ event, step, defer }) => {
-    const { sessionId, orderId, userId, packId, studentEmail } = event.data as {
-      sessionId: string;
-      orderId: string;
-      userId: string;
-      packId: string;
-      studentEmail?: string;
-    };
+    const { sessionId, orderId, userId, packId, studentEmail, force } =
+      event.data as {
+        sessionId: string;
+        orderId: string;
+        userId: string;
+        packId: string;
+        studentEmail?: string;
+        /**
+         * Admin recovery (`reconcile?force=true`). Only a forced rerun may
+         * re-fulfil a paid order that predates the explicit fulfilment state;
+         * a stray duplicate webhook for such a legacy order must stay a no-op.
+         */
+        force?: boolean;
+      };
 
+    try {
     const order = await step.run("get-order", async () => {
       let attempts = 0;
       let foundOrder = null;
@@ -84,7 +92,16 @@ export const processStripeCheckout = inngest.createFunction(
       );
     });
 
-    if (order.status === "paid") {
+    // A duplicate webhook (or a second reconcile) must not start a concurrent
+    // fulfilment: `fulfilling` is a claim held by the run already working.
+    // `force` is the admin recovery path for a run that died mid-flight.
+    if (
+      order.status === "paid" &&
+      !force &&
+      (order.fulfilmentState === "done" ||
+        order.fulfilmentState === "fulfilling" ||
+        order.fulfilmentState === undefined)
+    ) {
       return {
         message: "Order already processed",
         orderId,
@@ -104,6 +121,13 @@ export const processStripeCheckout = inngest.createFunction(
         buyerResolved: Boolean(buyer?.email),
       };
     }
+
+    await step.run("mark-fulfilling", async () => {
+      await convexServerCall("/orders/set-fulfilment-state", {
+        id: orderId,
+        state: "fulfilling",
+      }).catch(() => undefined);
+    }).catch(() => undefined);
 
     const fullSession = await step.run("get-stripe-session", async () => {
       return await stripe.checkout.sessions.retrieve(sessionId, {
@@ -210,6 +234,12 @@ export const processStripeCheckout = inngest.createFunction(
     });
 
     const product = await step.run("get-product", async () => {
+      // Prefer the snapshot taken at checkout: deactivating or editing the
+      // product after payment must not strand the order. Legacy orders with no
+      // snapshot fall back to the live product.
+      if (order.productSnapshot) {
+        return order.productSnapshot;
+      }
       const productData = await convexServerCall<any>("/products/get-public-by-id", {
         id: packId as Id<"products">,
       });
@@ -533,11 +563,28 @@ export const processStripeCheckout = inngest.createFunction(
       });
     });
 
+    await step.run("mark-done", async () => {
+      await convexServerCall("/orders/set-fulfilment-state", {
+        id: orderId,
+        state: "done",
+      }).catch(() => undefined);
+    }).catch(() => undefined);
+
     return {
       success: true,
       orderId,
       sessionPackId: sessionPack._id,
       paymentId: payment._id,
     };
+    } catch (error) {
+      await step.run("mark-failed", async () => {
+        await convexServerCall("/orders/set-fulfilment-state", {
+          id: orderId,
+          state: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        }).catch(() => undefined);
+      }).catch(() => undefined);
+      throw error;
+    }
   }
 );

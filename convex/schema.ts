@@ -330,6 +330,37 @@ export default defineSchema({
     failureMessage: v.optional(v.string()),
     // Provider debug id (PayPal `debug_id`) for support escalation.
     failureDebugId: v.optional(v.string()),
+    // Fulfilment recovery (W4): the product is snapshotted at checkout so a
+    // deactivated/edited product cannot strand a paid order, and the explicit
+    // state makes "paid but no pack" visible and recoverable.
+    productSnapshot: v.optional(
+      v.object({
+        name: v.optional(v.string()),
+        price: v.string(),
+        currency: v.string(),
+        sessionsPerPack: v.number(),
+        validityDays: v.number(),
+        instructorId: v.optional(v.string()),
+        mentorshipType: v.string(),
+        paypalProductId: v.optional(v.string()),
+      })
+    ),
+    fulfilmentState: v.optional(
+      v.union(
+        v.literal("pending"),
+        v.literal("fulfilling"),
+        v.literal("done"),
+        v.literal("failed")
+      )
+    ),
+    fulfilmentError: v.optional(v.string()),
+    // When the fulfilment state last changed. The attention window is measured
+    // from here, so a slow checkout that was just paid is not flagged while
+    // its worker is legitimately running.
+    fulfilmentUpdatedAt: v.optional(v.number()),
+    // PayPal rejects an invoice id that was already used. A retry for the same
+    // Convex order gets a fresh invoice/request id per attempt.
+    checkoutAttempt: v.optional(v.number()),
   }).index("by_userId", ["userId"])
     .index("by_status", ["status"])
     .index("by_userId_status", ["userId", "status"]),
