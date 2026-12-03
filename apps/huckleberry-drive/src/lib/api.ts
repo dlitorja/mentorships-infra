@@ -81,6 +81,11 @@ export interface InstructorOption {
   id: string;
   name: string | null;
   email: string;
+  /**
+   * True for retired accounts. They stay in the list so file rows can still
+   * resolve a display name, but pickers must hide them.
+   */
+  isDeleted?: boolean;
 }
 
 export interface FileListResponse {
@@ -211,8 +216,9 @@ export async function getAdminStats(): Promise<AdminStats> {
 }
 
 /**
- * Every user with role "instructor", including legacy profile-less rows.
- * Use for display names on files that may already point at one of them.
+ * Every user with role "instructor", including legacy profile-less and
+ * retired (deleted) rows. Use for display names on files that may already
+ * point at one of them; filter on `isDeleted` before building a picker.
  */
 export async function getAdminInstructors(): Promise<InstructorOption[]> {
   const data = await fetchApi<{ instructors: InstructorOption[] }>("/api/admin/instructors");
