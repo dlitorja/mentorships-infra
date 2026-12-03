@@ -258,6 +258,8 @@ export type CheckoutStatus = {
   failureCode?: string | null;
   failureMessage?: string | null;
   failureDebugId?: string | null;
+  /** PayPal order the recorded failure belongs to, when known. */
+  failureProviderOrderId?: string | null;
   onboardingId: string | null;
 };
 

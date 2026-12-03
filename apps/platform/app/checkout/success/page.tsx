@@ -252,9 +252,18 @@ function CheckoutSuccessContent(): React.JSX.Element {
   }, [deadlineAt]);
 
   const missingOrder = !orderId;
+  // The order carries the last provider failure, which may belong to an older
+  // PayPal attempt (a retry reuses the Convex order). Only apply it here when
+  // it was recorded for the PayPal order this page is about.
+  const failureAppliesHere =
+    !status?.failureProviderOrderId ||
+    !paypalOrderId ||
+    status.failureProviderOrderId === paypalOrderId;
   // A duplicate invoice is permanent for this PayPal order: recapturing it
   // will fail again. The buyer restarts checkout (a new attempt) instead.
-  const failureCode = capture.data?.code ?? status?.failureCode ?? null;
+  const failureCode =
+    capture.data?.code ??
+    (failureAppliesHere ? status?.failureCode ?? null : null);
   const canRetry =
     isPayPalReturn && failureCode !== "DUPLICATE_INVOICE_ID";
 
@@ -262,7 +271,9 @@ function CheckoutSuccessContent(): React.JSX.Element {
   // this page has captured successfully — the worker may not have cleared it
   // yet, and the poll is the authority then.
   const serverFailure =
-    status?.failureCode && capture.data?.success !== true
+    failureAppliesHere &&
+    status?.failureCode &&
+    capture.data?.success !== true
       ? captureFailureMessage({
           code: status.failureCode,
           error: status.failureMessage ?? undefined,

@@ -330,6 +330,11 @@ export default defineSchema({
     failureMessage: v.optional(v.string()),
     // Provider debug id (PayPal `debug_id`) for support escalation.
     failureDebugId: v.optional(v.string()),
+    // Which provider order the recorded failure belongs to. A retried checkout
+    // reuses the Convex order but creates a new PayPal order, so the success
+    // page must not attribute the old failure (or hide its retry) to the new
+    // attempt. Absent on failures recorded before this field existed.
+    failureProviderOrderId: v.optional(v.string()),
     // Fulfilment recovery (W4): the product is snapshotted at checkout so a
     // deactivated/edited product cannot strand a paid order, and the explicit
     // state makes "paid but no pack" visible and recoverable.

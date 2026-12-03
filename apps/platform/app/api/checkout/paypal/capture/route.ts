@@ -55,6 +55,9 @@ async function recordCaptureFailure(
         ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)
         : failure.message,
       debugId: failure.debugId ?? undefined,
+      // Scope the failure to the PayPal order that produced it; a retried
+      // checkout creates a new order and must not inherit this error.
+      providerOrderId: paypalOrderId,
     });
 
     if (code === "DUPLICATE_INVOICE_ID") {

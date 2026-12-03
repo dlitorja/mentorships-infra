@@ -746,6 +746,8 @@ export const recordFulfilmentError = internalMutation({
     message: v.string(),
     /** Provider debug/request id (PayPal `debug_id`), for support escalation. */
     debugId: v.optional(v.string()),
+    /** Provider order id this failure describes (e.g. the PayPal order). */
+    providerOrderId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const order = await ctx.db.get(args.id);
@@ -757,6 +759,7 @@ export const recordFulfilmentError = internalMutation({
     await ctx.db.patch(args.id, {
       failureCode: args.code.slice(0, 120),
       failureMessage: args.message.slice(0, 500),
+      failureProviderOrderId: args.providerOrderId?.slice(0, 200),
       ...(args.debugId ? { failureDebugId: args.debugId.slice(0, 200) } : {}),
       reconcilingAt: undefined,
     });
@@ -1082,6 +1085,7 @@ export const getCheckoutStatus = internalQuery({
       failureCode: order.failureCode ?? null,
       failureMessage: order.failureMessage ?? null,
       failureDebugId: order.failureDebugId ?? null,
+      failureProviderOrderId: order.failureProviderOrderId ?? null,
       /** Present once PR 3 wires checkout onboarding; null until then. */
       onboardingId: null,
     };
@@ -1145,12 +1149,6 @@ export const bumpCheckoutAttempt = internalMutation({
       checkoutAttempt: attempt,
       providerOrderId: undefined,
       providerStatus: undefined,
-      // A new attempt supersedes the previous provider failure. Keeping it
-      // would make the success page for the fresh PayPal order read a stale
-      // DUPLICATE_INVOICE_ID and hide the retry the buyer can now use.
-      failureCode: undefined,
-      failureMessage: undefined,
-      failureDebugId: undefined,
     });
     return { attempt };
   },

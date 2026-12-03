@@ -138,25 +138,33 @@ test("bumpCheckoutAttempt gives a retry a fresh invoice attempt", async () => {
   expect(second.attempt).toBe(2);
 });
 
-test("bumpCheckoutAttempt clears the previous provider failure", async () => {
+test("a capture failure is scoped to its PayPal order and survives a bump", async () => {
   const t = convexTest(schema, modules);
   const id = await seedOrder(t, {
     status: "pending",
     providerOrderId: "PAYPAL-ORDER-1",
   });
-  await t.run(async (ctx) => {
-    await ctx.db.patch(id, {
-      failureCode: "DUPLICATE_INVOICE_ID",
-      failureMessage: "Invoice ID has already been used.",
-      failureDebugId: "debug_1",
-    });
+
+  await t.mutation(internal.orders.recordFulfilmentError, {
+    id,
+    code: "DUPLICATE_INVOICE_ID",
+    message: "Invoice ID has already been used.",
+    debugId: "debug_1",
+    providerOrderId: "PAYPAL-ORDER-1",
   });
 
+  // The next attempt gets a fresh PayPal order but keeps the diagnosis for the
+  // old one, so Admin still sees why it failed and the old success page keeps
+  // its retry disabled.
   await t.mutation(internal.orders.bumpCheckoutAttempt, { id });
   const order = await t.run((ctx) => ctx.db.get(id));
-  expect(order?.failureCode).toBeUndefined();
-  expect(order?.failureMessage).toBeUndefined();
-  expect(order?.failureDebugId).toBeUndefined();
+  expect(order?.checkoutAttempt).toBe(1);
+  expect(order?.providerOrderId).toBeUndefined();
+  expect(order?.failureCode).toBe("DUPLICATE_INVOICE_ID");
+  expect(order?.failureProviderOrderId).toBe("PAYPAL-ORDER-1");
+
+  const status = await t.query(internal.orders.getCheckoutStatus, { id });
+  expect(status?.failureProviderOrderId).toBe("PAYPAL-ORDER-1");
 });
 
 test("bumpCheckoutAttempt refuses a paid order", async () => {
