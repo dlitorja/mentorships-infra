@@ -71,11 +71,30 @@ export const getPublicActiveProducts = query({
   },
 });
 
+/** Returns a single product by ID without requiring authentication.
+ * Ensures product is active and not soft-deleted.
+ *
+ * Deliberately does NOT check the instructor: the fulfilment workers use this
+ * after money has been taken. If an instructor is deactivated between checkout
+ * and fulfilment, a paid order must still be fulfilable (or refunded by an
+ * admin), not stranded. New sales are gated by `getPurchasableProductById`.
+ */
+export const getPublicProductById = query({
+  args: { id: v.id("products") },
+  handler: async (ctx, args) => {
+    const product = await ctx.db.get(args.id);
+    if (!product) return null;
+    if ((product as any).active === false) return null;
+    if ((product as any).deletedAt) return null;
+    return product;
+  },
+});
+
 /**
  * Returns a single product by ID for PURCHASE, without authentication.
  *
- * This is the checkout/fulfilment resolver, not a display query. It enforces
- * the full sellable state:
+ * This is the checkout resolver, not a display query. It enforces the full
+ * sellable state:
  * - the product is active and not soft-deleted;
  * - its instructor exists, is not soft-deleted, and is accepting students
  *   (`isActive !== false`).
@@ -84,7 +103,7 @@ export const getPublicActiveProducts = query({
  * displayed", not "sellable": instructors who mentor privately are unlisted
  * but still take students, and existing students renew by direct link.
  */
-export const getPublicProductById = query({
+export const getPurchasableProductById = query({
   args: { id: v.id("products") },
   handler: async (ctx, args) => {
     const product = await ctx.db.get(args.id);

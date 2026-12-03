@@ -125,7 +125,7 @@ test("the public profile query still hides unlisted instructors", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// getPublicProductById — the purchase resolver
+// getPurchasableProductById — the checkout resolver
 // ---------------------------------------------------------------------------
 
 test("purchase resolver returns a product for an active instructor", async () => {
@@ -133,7 +133,7 @@ test("purchase resolver returns a product for an active instructor", async () =>
   const instructorId = await seedInstructor(t, { isActive: true });
   const productId = await seedProduct(t, instructorId);
 
-  const result = await t.query(api.products.getPublicProductById, {
+  const result = await t.query(api.products.getPurchasableProductById, {
     id: productId,
   });
 
@@ -145,7 +145,7 @@ test("purchase resolver allows an unlisted but active instructor", async () => {
   const instructorId = await seedInstructor(t, { isListed: false, isActive: true });
   const productId = await seedProduct(t, instructorId);
 
-  const result = await t.query(api.products.getPublicProductById, {
+  const result = await t.query(api.products.getPurchasableProductById, {
     id: productId,
   });
 
@@ -157,7 +157,7 @@ test("purchase resolver refuses a product whose instructor is inactive", async (
   const instructorId = await seedInstructor(t, { isActive: false });
   const productId = await seedProduct(t, instructorId);
 
-  const result = await t.query(api.products.getPublicProductById, {
+  const result = await t.query(api.products.getPurchasableProductById, {
     id: productId,
   });
 
@@ -169,7 +169,7 @@ test("purchase resolver refuses a product whose instructor is deleted", async ()
   const instructorId = await seedInstructor(t, { deletedAt: Date.now() });
   const productId = await seedProduct(t, instructorId);
 
-  const result = await t.query(api.products.getPublicProductById, {
+  const result = await t.query(api.products.getPurchasableProductById, {
     id: productId,
   });
 
@@ -181,7 +181,7 @@ test("purchase resolver refuses an inactive product", async () => {
   const instructorId = await seedInstructor(t, { isActive: true });
   const productId = await seedProduct(t, instructorId, { active: false });
 
-  const result = await t.query(api.products.getPublicProductById, {
+  const result = await t.query(api.products.getPurchasableProductById, {
     id: productId,
   });
 
