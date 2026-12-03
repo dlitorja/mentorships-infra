@@ -2,6 +2,10 @@ import { query, mutation, internalMutation, internalQuery } from "./_generated/s
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { assertServiceKey } from "./lib/serviceAuth";
+import {
+  releaseHoldForOrder,
+  reserveInventoryForOrder,
+} from "./lib/inventory";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
 
@@ -493,13 +497,24 @@ const createOrderArgs = {
    * failed/pending orders per click.
    */
   dedupeWindowMs: v.optional(v.number()),
+  /**
+   * Hold one sellable unit for this order in the same transaction. Without
+   * this, two buyers can both pay for the last seat and one fulfilment fails
+   * after the money has moved.
+   */
+  reserveInventory: v.optional(
+    v.object({
+      instructorId: v.id("instructors"),
+      mentorshipType: v.union(v.literal("oneOnOne"), v.literal("group")),
+    }),
+  ),
 };
 
 export const createOrderInternal = internalMutation({
   args: createOrderArgs,
   handler: async (ctx, args) => {
     const currency = args.currency ?? "usd";
-    const { dedupeWindowMs, ...order } = args;
+    const { dedupeWindowMs, reserveInventory, ...order } = args;
 
     // The literal `guest` owner is shared by every failed Clerk fallback; never
     // dedupe across buyers.
@@ -549,9 +564,13 @@ export const createOrderInternal = internalMutation({
             failureMessage: undefined,
             failureDebugId: undefined,
           });
-          return await ctx.db.get(match._id);
         }
-        return match;
+        // Idempotent per order: a reused pending order keeps its hold, and a
+        // reused failed order re-takes the unit it released on failure.
+        if (reserveInventory) {
+          await reserveInventoryForOrder(ctx, match._id, reserveInventory);
+        }
+        return await ctx.db.get(match._id);
       }
     }
 
@@ -560,6 +579,10 @@ export const createOrderInternal = internalMutation({
       status: "pending",
       currency,
     });
+    if (reserveInventory) {
+      // Throws SOLD_OUT inside this transaction, so the order is not created.
+      await reserveInventoryForOrder(ctx, id, reserveInventory);
+    }
     return await ctx.db.get(id);
   },
 });
@@ -599,6 +622,10 @@ export const updateOrder = mutation({
       );
     }
     const { id, ...updates } = args;
+    if (updates.status === "failed") {
+      // A failed checkout must return its reservation; a retry re-takes it.
+      await releaseHoldForOrder(ctx, id, "checkout_failed");
+    }
     await ctx.db.patch(id, {
       ...updates,
       failureCode: updates.failureCode?.slice(0, 120),
@@ -805,6 +832,7 @@ export const cancelOrder = mutation({
         `Cannot cancel order in status "${order.status}"; only "pending" orders can be canceled.`,
       );
     }
+    await releaseHoldForOrder(ctx, args.id, "canceled");
     await ctx.db.patch(args.id, { status: "canceled" });
     return await ctx.db.get(args.id);
   },
@@ -826,6 +854,7 @@ export const cancelOrderInternal = internalMutation({
         `Cannot cancel order in status "${order.status}"; only "pending" orders can be canceled.`,
       );
     }
+    await releaseHoldForOrder(ctx, args.id, "canceled");
     await ctx.db.patch(args.id, { status: "canceled" });
     return await ctx.db.get(args.id);
   },
@@ -857,6 +886,9 @@ export const refundOrder = mutation({
       );
     }
 
+    // No-op when the hold was consumed and the pack close-out already
+    // returned the unit; returns the unit when no pack/seat exists.
+    await releaseHoldForOrder(ctx, args.id, "refund");
     await ctx.db.patch(args.id, { status: "refunded" });
     return await ctx.db.get(args.id);
   },

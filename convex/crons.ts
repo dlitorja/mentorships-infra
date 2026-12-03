@@ -152,6 +152,23 @@ crons.interval(
   {}
 );
 
+// W2: holds reserved at order creation expire if the buyer never pays.
+// Release returns the unit; paid orders are skipped (fulfilment consumes).
+crons.interval(
+  "expire-inventory-holds",
+  { minutes: 5 },
+  internal.instructors.releaseExpiredHolds,
+  {}
+);
+
+// W2: nightly reconciliation between stored inventory and the ledger.
+crons.cron(
+  "audit-inventory-drift",
+  "0 5 * * *",
+  internal.instructors.auditInventoryDrift,
+  {}
+);
+
 crons.interval(
   "reconcile-resend-suppression-list",
   { hours: 6 },

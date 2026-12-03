@@ -51,6 +51,19 @@ async function seed(t: ReturnType<typeof convexTest>, opts: {
       status: "completed",
     });
 
+    // The purchase recorded a decrement; refund close-out must find it before
+    // returning a unit (A6: no unconditional +1).
+    await ctx.db.insert("inventoryChangeLog", {
+      instructorSlug: "refund-instructor",
+      mentorshipType: "group",
+      changeType: "checkout_purchase",
+      oldValue: 1,
+      newValue: 0,
+      changedAt: Date.now(),
+      source: "checkout",
+      purchaseId: `checkout:${paymentId}`,
+    });
+
     const packId = await ctx.db.insert("sessionPacks", {
       userId: "user_student",
       instructorId,
@@ -213,4 +226,25 @@ test("a carried-credit pack that ends closed still only restores one seat", asyn
   expect(pack?.refundClosedAt).toBeTypeOf("number");
   expect(second.alreadyClosed).toBe(true);
   expect(instructor?.groupInventory).toBe(1);
+});
+
+test("a refund without a recorded decrement does not inflate inventory", async () => {
+  const t = convexTest(schema, modules);
+  // Seed, then remove the decrement log to model an imported/legacy pack that
+  // never consumed a unit.
+  const s = await seed(t);
+  await t.run(async (ctx) => {
+    const rows = await ctx.db.query("inventoryChangeLog").collect();
+    for (const row of rows) await ctx.db.delete(row._id);
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+  expect(result.closed).toBe(true);
+  expect(result.inventoryRestored).toBe(false);
+  expect(instructor?.groupInventory).toBe(0);
+  expect(instructor?.oneOnOneInventory).toBe(3);
 });

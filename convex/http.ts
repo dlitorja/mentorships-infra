@@ -1105,6 +1105,26 @@ http.route({
   }),
 });
 
+const httpConsumeInventoryHold = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const { orderId, instructorId, type, purchaseId } = await request.json();
+  const result = await ctx.runMutation(internal.instructors.consumeInventoryHold, {
+    orderId,
+    instructorId,
+    type,
+    purchaseId,
+  });
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/inventory/consume-hold",
+  method: "POST",
+  handler: httpConsumeInventoryHold,
+});
+
 http.route({
   path: "/inventory/decrement",
   method: "POST",
