@@ -170,6 +170,27 @@ describe("GET /api/health/paypal", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("uses the webhook id for the configured mode", async () => {
+    vi.stubEnv("PAYPAL_MODE", "live");
+    vi.stubEnv("PAYPAL_WEBHOOK_ID_LIVE", "LIVEID1234567890");
+    vi.stubEnv("PAYPAL_WEBHOOK_ID_SANDBOX", "SANDBOXID1234567");
+    const fetchMock = mockPayPal({
+      webhookBody: {
+        id: "LIVEID1234567890",
+        url: "https://mentorships-edge-functions.example.workers.dev/webhooks/paypal",
+        event_types: [],
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await GET();
+    expect(response.status).toBe(200);
+
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((url) => url.includes("/webhooks/LIVEID1234567890"))).toBe(true);
+    expect(urls.some((url) => url.includes("SANDBOXID"))).toBe(false);
+  });
+
   it("returns 503 without attempting a call when config is missing", async () => {
     vi.stubEnv("PAYPAL_CLIENT_ID", "");
     const fetchMock = vi.fn();

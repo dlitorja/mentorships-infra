@@ -120,7 +120,10 @@ export const getAllInstructors = query({
     const isAdmin = await isAdminUser(ctx, identity.subject);
     if (!isAdmin) return [];
 
-    const instructors = await ctx.db.query("instructors").collect();
+    const instructors = await ctx.db
+      .query("instructors")
+      .withIndex("by_deletedAt", (q) => q.eq("deletedAt", undefined))
+      .collect();
 
     const results: InstructorWithEmail[] = await Promise.all(
       instructors.map(async (instructor) => {

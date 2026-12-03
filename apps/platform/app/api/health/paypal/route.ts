@@ -48,7 +48,11 @@ export async function GET(): Promise<NextResponse> {
   const mode = (process.env.PAYPAL_MODE ?? "sandbox").toLowerCase();
   const clientId = process.env.PAYPAL_CLIENT_ID;
   const clientSecret = process.env.PAYPAL_CLIENT_SECRET;
-  const webhookId = process.env.PAYPAL_WEBHOOK_ID;
+  // Prefer the id for the configured mode; the single var is a fallback.
+  const webhookId =
+    mode === "live"
+      ? process.env.PAYPAL_WEBHOOK_ID_LIVE ?? process.env.PAYPAL_WEBHOOK_ID
+      : process.env.PAYPAL_WEBHOOK_ID_SANDBOX ?? process.env.PAYPAL_WEBHOOK_ID;
 
   // Checkout's client rejects anything other than sandbox/live; a typo such
   // as `production` must not report healthy here.

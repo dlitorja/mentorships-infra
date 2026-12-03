@@ -282,12 +282,21 @@ export async function verifyWebhookSignature(
  * @throws Error if PAYPAL_WEBHOOK_ID is not set
  */
 export function getWebhookId(): string {
-  const webhookId = process.env.PAYPAL_WEBHOOK_ID;
+  // Prefer the id for the configured mode. The single `PAYPAL_WEBHOOK_ID` is
+  // a fallback for older setups, but it cannot hold both ids at once — after
+  // the Live switch the sandbox id was overwritten, so sandbox deliveries
+  // failed verification. `PAYPAL_WEBHOOK_ID_LIVE` / `_SANDBOX` let both work.
+  const mode = (process.env.PAYPAL_MODE ?? "sandbox").toLowerCase();
+  const modeSpecific =
+    mode === "live"
+      ? process.env.PAYPAL_WEBHOOK_ID_LIVE
+      : process.env.PAYPAL_WEBHOOK_ID_SANDBOX;
+  const webhookId = modeSpecific || process.env.PAYPAL_WEBHOOK_ID;
 
   if (!webhookId) {
     throw new Error(
-      "PAYPAL_WEBHOOK_ID environment variable is required. " +
-      "Get it from PayPal Dashboard → Apps & Credentials → Webhooks → Select webhook → Webhook ID"
+      `PAYPAL_WEBHOOK_ID_${mode === "live" ? "LIVE" : "SANDBOX"} (or PAYPAL_WEBHOOK_ID) ` +
+      "is required. Get it from PayPal Dashboard → Apps & Credentials → Webhooks → Select webhook → Webhook ID"
     );
   }
 

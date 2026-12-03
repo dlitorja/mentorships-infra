@@ -175,9 +175,18 @@ export async function verifyPayPalWebhookSignature(
 }
 
 export function getPayPalWebhookId(env: Env): string {
-  const webhookId = env.PAYPAL_WEBHOOK_ID;
+  // Prefer the id for the configured mode; the single id is a fallback so an
+  // existing deployment keeps working until both secrets are added.
+  const mode = (env.PAYPAL_MODE ?? "sandbox").toLowerCase();
+  const modeSpecific =
+    mode === "live"
+      ? env.PAYPAL_WEBHOOK_ID_LIVE
+      : env.PAYPAL_WEBHOOK_ID_SANDBOX;
+  const webhookId = modeSpecific || env.PAYPAL_WEBHOOK_ID;
   if (!webhookId) {
-    throw new Error("PAYPAL_WEBHOOK_ID environment variable is required");
+    throw new Error(
+      `PAYPAL_WEBHOOK_ID_${mode === "live" ? "LIVE" : "SANDBOX"} (or PAYPAL_WEBHOOK_ID) is required`
+    );
   }
   return webhookId;
 }

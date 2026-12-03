@@ -9,7 +9,9 @@ export interface Env {
   // PayPal webhook verification and API access
   PAYPAL_CLIENT_ID: string;
   PAYPAL_CLIENT_SECRET: string;
-  PAYPAL_WEBHOOK_ID: string;
+  PAYPAL_WEBHOOK_ID?: string; // legacy single id; mode-specific vars win
+  PAYPAL_WEBHOOK_ID_LIVE?: string;
+  PAYPAL_WEBHOOK_ID_SANDBOX?: string;
   PAYPAL_MODE?: string; // "live" or "sandbox"; defaults to "sandbox"
 
   // Convex HTTP action invocation for Daily.co recording webhooks and share links
