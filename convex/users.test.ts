@@ -2,7 +2,7 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import schema from "./schema";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { createUser } from "./users";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -126,4 +126,45 @@ test("users.createUser is internal-only (F1 regression guard)", () => {
   };
   expect(registered.isInternal).toBe(true);
   expect(registered.isPublic).toBeUndefined();
+});
+
+test("users.getAllInstructors: flags deleted rows for pickers but keeps names", async () => {
+  // This query doubles as the display-name source for Admin → Files, so it
+  // must keep retired accounts (files can still point at them). `isDeleted`
+  // lets the picker hide them without losing the name resolution.
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_live_instructor",
+      clerkId: "user_live_instructor",
+      email: "live@example.com",
+      firstName: "Live",
+      role: "instructor",
+    });
+    await ctx.db.insert("users", {
+      userId: "user_soft_deleted",
+      clerkId: "user_soft_deleted",
+      email: "soft@example.com",
+      firstName: "Soft",
+      role: "instructor",
+      deletedAt: 1,
+    });
+    await ctx.db.insert("users", {
+      userId: "user_hard_deleted",
+      clerkId: "user_hard_deleted",
+      email: "hard@example.com",
+      firstName: "Hard",
+      role: "instructor",
+      hardDeletedAt: 1,
+    });
+  });
+
+  const rows = await t.query(api.users.getAllInstructors, {});
+  expect(
+    Object.fromEntries(rows.map((row) => [row.userId, row.isDeleted])),
+  ).toEqual({
+    user_live_instructor: false,
+    user_soft_deleted: true,
+    user_hard_deleted: true,
+  });
 });

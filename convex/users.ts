@@ -1401,12 +1401,17 @@ export const getAllInstructors = query({
   args: {},
   handler: async (ctx) => {
     const allUsers = await ctx.db.query("users").collect();
+    // Deleted instructors are kept in this list because it doubles as the
+    // display-name source for files that still point at a retired account
+    // (Admin → Files renders `instructorNameMap` from it). `isDeleted` lets
+    // pickers exclude them without losing those names.
     return allUsers
       .filter((u) => u.role === "instructor")
       .map((u) => ({
         userId: u.userId,
         name: [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email || "",
         email: u.email ?? "",
+        isDeleted: u.deletedAt !== undefined || u.hardDeletedAt !== undefined,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   },

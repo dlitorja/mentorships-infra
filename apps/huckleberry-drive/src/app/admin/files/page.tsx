@@ -345,11 +345,13 @@ setSelectedFileIds(new Set());
             >
               <option value="">All Instructors</option>
               <option value={UNASSIGNED_FILTER}>Unassigned</option>
-              {instructors.map((inst) => (
-                <option key={inst.id} value={inst.id}>
-                  {inst.name || inst.email}
-                </option>
-              ))}
+              {instructors
+                .filter((inst) => !inst.isDeleted)
+                .map((inst) => (
+                  <option key={inst.id} value={inst.id}>
+                    {inst.name || inst.email}
+                  </option>
+                ))}
             </select>
           </div>
 

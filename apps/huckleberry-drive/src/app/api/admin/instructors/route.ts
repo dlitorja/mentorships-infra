@@ -46,6 +46,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           i.email ||
           null,
         email: i.email || "",
+        isDeleted: false,
       }));
 
       return NextResponse.json({ instructors: formatted });
@@ -59,12 +60,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       userId: string;
       name: string;
       email: string;
+      isDeleted?: boolean;
     }[];
 
     const formatted: InstructorOption[] = instructors.map((i) => ({
       id: i.userId,
       name: i.name || null,
       email: i.email,
+      isDeleted: i.isDeleted ?? false,
     }));
 
     return NextResponse.json({ instructors: formatted });
