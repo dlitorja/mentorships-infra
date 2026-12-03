@@ -258,6 +258,8 @@ export type CheckoutStatus = {
   failureCode?: string | null;
   failureMessage?: string | null;
   failureDebugId?: string | null;
+  /** PayPal order the recorded failure belongs to, when known. */
+  failureProviderOrderId?: string | null;
   onboardingId: string | null;
 };
 
@@ -1455,6 +1457,9 @@ export type AdminOrder = {
   provider: string;
   totalAmount: string;
   currency: string;
+  fulfilmentState?: string | null;
+  fulfilmentError?: string | null;
+  checkoutAttempt?: number | null;
   createdAt: string;
   payments: {
     id: string;

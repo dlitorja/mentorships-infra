@@ -45,8 +45,10 @@ export const processPayPalCheckout = inngest.createFunction(
     triggers: [{ event: "paypal/payment.capture.completed" }],
   },
   async ({ event, step, defer }) => {
-    const { captureId, orderId, packId } = event.data as unknown as PaypalPaymentCompletedEvent["data"];
+    const { captureId, orderId, packId, force } = event.data as unknown as
+      PaypalPaymentCompletedEvent["data"] & { force?: boolean };
 
+    try {
     const order = await step.run("get-order", async () => {
       let attempts = 0;
       let foundOrder = null;
@@ -73,7 +75,16 @@ export const processPayPalCheckout = inngest.createFunction(
       return await ensureBuyerRecord(order.userId);
     });
 
-    if (order.status === "paid") {
+    // A duplicate webhook (or a second reconcile) must not start a concurrent
+    // fulfilment: `fulfilling` is a claim held by the run already working.
+    // `force` is the admin recovery path for a run that died mid-flight.
+    if (
+      order.status === "paid" &&
+      !force &&
+      (order.fulfilmentState === "done" ||
+        order.fulfilmentState === "fulfilling" ||
+        order.fulfilmentState === undefined)
+    ) {
       return {
         message: "Order already processed",
         orderId,
@@ -91,6 +102,13 @@ export const processPayPalCheckout = inngest.createFunction(
         buyerResolved: Boolean(buyer?.email),
       };
     }
+
+    await step.run("mark-fulfilling", async () => {
+      await convexServerCall("/orders/set-fulfilment-state", {
+        id: orderId,
+        state: "fulfilling",
+      }).catch(() => undefined);
+    }).catch(() => undefined);
 
     const completedOrder = await step.run("update-order", async () => {
       return await convexServerCall<any>("/orders/complete", {
@@ -122,6 +140,12 @@ export const processPayPalCheckout = inngest.createFunction(
     }
 
     const product = await step.run("get-product", async () => {
+      // Prefer the snapshot taken at checkout: deactivating or editing the
+      // product after payment must not strand the order. Legacy orders with no
+      // snapshot fall back to the live product.
+      if (order.productSnapshot) {
+        return order.productSnapshot;
+      }
       const productData = await convexServerCall<any>("/products/get-public-by-id", {
         id: packId as Id<"products">,
       });
@@ -382,11 +406,31 @@ export const processPayPalCheckout = inngest.createFunction(
       });
     });
 
+    // Required, not best-effort: if this write is lost the order stays in the
+    // needs-attention list despite being fulfilled. Let the step fail so
+    // Inngest retries it (the mutation is idempotent).
+    await step.run("mark-done", async () => {
+      await convexServerCall("/orders/set-fulfilment-state", {
+        id: orderId,
+        state: "done",
+      });
+    });
+
     return {
       success: true,
       orderId,
       sessionPackId: sessionPack._id,
       paymentId: payment._id,
     };
+    } catch (error) {
+      await step.run("mark-failed", async () => {
+        await convexServerCall("/orders/set-fulfilment-state", {
+          id: orderId,
+          state: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        }).catch(() => undefined);
+      }).catch(() => undefined);
+      throw error;
+    }
   }
 );

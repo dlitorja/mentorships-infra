@@ -136,9 +136,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    let order: { _id: string; _creationTime?: number };
+    let order: {
+      _id: string;
+      _creationTime?: number;
+      status?: string;
+      checkoutAttempt?: number;
+    };
     try {
-      order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
+      order = await convexServerCall<{
+        _id: string;
+        _creationTime?: number;
+        status?: string;
+        checkoutAttempt?: number;
+      }>("/orders/create", {
         userId: userIdForOrder!,
         provider: "paypal",
         totalAmount: pack.price,
@@ -152,6 +162,16 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         reserveInventory: {
           instructorId: pack.instructorId as Id<"instructors">,
           mentorshipType: pack.mentorshipType === "group" ? "group" : "oneOnOne",
+        },
+        productSnapshot: {
+          name: pack.title,
+          price: pack.price,
+          currency: pack.currency ?? "usd",
+          sessionsPerPack: pack.sessionsPerPack,
+          validityDays: pack.validityDays,
+          instructorId: pack.instructorId,
+          mentorshipType: pack.mentorshipType,
+          paypalProductId: pack.paypalProductId,
         },
       });
     } catch (error) {
@@ -182,6 +202,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       baseUrl = "http://localhost:3000";
     }
 
+    // Already paid: do not create a second PayPal order (double charge). Send
+    // the buyer to the success page, which polls fulfilment.
+    if (order.status === "paid") {
+      return NextResponse.json({
+        checkoutUrl: `${baseUrl}/checkout/success?checkout_order_id=${encodeURIComponent(orderId)}`,
+      });
+    }
+
+    let attempt = order.checkoutAttempt ?? 0;
     let paypalOrder;
     try {
       // Build signed cancel URL
@@ -197,26 +226,60 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         ? `${baseUrl}/api/checkout/cancel?order_id=${encodeURIComponent(orderId!)}&ts=${encodeURIComponent(ts)}&token=${encodeURIComponent(token)}`
         : `${baseUrl}/checkout/cancel`;
 
-      paypalOrder = await createPayPalOrder(
-        pack.price,
-        "usd",
-        {
-          userId: userIdForOrder!,
-          instructorId: pack.instructorId || "",
-          productId: packId,
-          paypalProductId: pack.paypalProductId || undefined,
-          orderId: JSON.stringify({ orderId: orderId, packId }),
-        },
-        // `order_id` is PayPal's order id (used by the capture call);
-        // `checkout_order_id` is our Convex order id (used to poll fulfilment).
-        // PayPal appends `token` (the PayPal order id) and `PayerID` to this
-        // URL itself. Embedding a literal `{ORDER_ID}` here made `return_url`
-        // fail PayPal's `uri` format check and rejected the whole order with
-        // INVALID_REQUEST.
-        `${baseUrl}/checkout/success?checkout_order_id=${encodeURIComponent(orderId)}${createdNewUser ? "&new=1" : ""}${userIdForOrder === "guest" ? "&guest=1" : ""}`,
-        cancelUrl,
-        { paypalRequestId: orderId }
-      );
+      const paypalMetadata = {
+        userId: userIdForOrder!,
+        instructorId: pack.instructorId || "",
+        productId: packId,
+        paypalProductId: pack.paypalProductId || undefined,
+        orderId: JSON.stringify({ orderId: orderId, packId }),
+        attempt,
+      };
+      // `order_id` is PayPal's order id (used by the capture call);
+      // `checkout_order_id` is our Convex order id (used to poll fulfilment).
+      // PayPal appends `token` (the PayPal order id) and `PayerID` to this
+      // URL itself. Embedding a literal `{ORDER_ID}` here made `return_url`
+      // fail PayPal's `uri` format check and rejected the whole order with
+      // INVALID_REQUEST.
+      const returnUrl = `${baseUrl}/checkout/success?checkout_order_id=${encodeURIComponent(orderId)}${createdNewUser ? "&new=1" : ""}${userIdForOrder === "guest" ? "&guest=1" : ""}`;
+
+      const createForAttempt = (nextAttempt: number) =>
+        createPayPalOrder(
+          pack.price,
+          "usd",
+          { ...paypalMetadata, attempt: nextAttempt },
+          returnUrl,
+          cancelUrl,
+          {
+            // Attempt 0 keeps the original request id so an order created
+            // before this change is still reused by PayPal idempotency.
+            paypalRequestId:
+              nextAttempt > 0 ? `${orderId!}-${nextAttempt}` : orderId!,
+          }
+        );
+
+      try {
+        paypalOrder = await createForAttempt(attempt);
+      } catch (error) {
+        // PayPal reports the actionable reason in `details[0].issue`, while the
+        // error name/message only says UNPROCESSABLE_ENTITY. The shared
+        // normalizer is the one place that separates them.
+        const failure = describeProviderError(error);
+        if (
+          failure.issue !== "DUPLICATE_INVOICE_ID" &&
+          failure.code !== "DUPLICATE_INVOICE_ID" &&
+          !(error instanceof Error && error.message.includes("DUPLICATE_INVOICE_ID"))
+        ) {
+          throw error;
+        }
+        // The invoice id was already used (a previous attempt captured or
+        // was left behind). A new attempt gets a fresh invoice/request id.
+        const bumped = await convexServerCall<{ attempt: number }>(
+          "/orders/bump-checkout-attempt",
+          { id: orderId }
+        );
+        attempt = bumped?.attempt ?? attempt + 1;
+        paypalOrder = await createForAttempt(attempt);
+      }
 
       if (paypalOrder?.orderId && orderId) {
         try {

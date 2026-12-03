@@ -45,16 +45,30 @@ async function recordCaptureFailure(
     );
     if (!order || order.providerOrderId !== paypalOrderId) return;
 
+    const code = failure.issue ?? failure.code ?? "paypal_capture_failed";
     await convexServerCall("/orders/record-fulfilment-error", {
       id: checkoutOrderId,
       // Prefer the actionable issue (INSTRUMENT_DECLINED) over the generic
       // 422 name (UNPROCESSABLE_ENTITY).
-      code: failure.issue ?? failure.code ?? "paypal_capture_failed",
+      code,
       message: failure.details.length
         ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)
         : failure.message,
       debugId: failure.debugId ?? undefined,
+      // Scope the failure to the PayPal order that produced it; a retried
+      // checkout creates a new order and must not inherit this error.
+      providerOrderId: paypalOrderId,
     });
+
+    if (code === "DUPLICATE_INVOICE_ID") {
+      // The current PayPal order can never be captured: its invoice id was
+      // already used. Advance the attempt so restarting checkout creates a
+      // fresh PayPal order (and invoice/request id) instead of dead-ending on
+      // the retry.
+      await convexServerCall("/orders/bump-checkout-attempt", {
+        id: checkoutOrderId,
+      });
+    }
   } catch (error) {
     await reportError({
       source: "checkout/paypal/capture",

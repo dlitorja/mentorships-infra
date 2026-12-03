@@ -1305,6 +1305,39 @@ http.route({
   handler: httpCompleteOrder,
 });
 
+const httpSetFulfilmentState = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(internal.orders.setFulfilmentState, args);
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/orders/set-fulfilment-state",
+  method: "POST",
+  handler: httpSetFulfilmentState,
+});
+
+const httpBumpCheckoutAttempt = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.orders.bumpCheckoutAttempt,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/orders/bump-checkout-attempt",
+  method: "POST",
+  handler: httpBumpCheckoutAttempt,
+});
+
 http.route({
   path: "/orders/cancel",
   method: "POST",

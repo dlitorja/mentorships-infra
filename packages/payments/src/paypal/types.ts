@@ -13,6 +13,12 @@ export interface PayPalOrderMetadata {
    */
   paypalProductId?: string;
   orderId?: string; // Order UUID (optional, if order created before checkout)
+  /**
+   * Checkout attempt for this Convex order. PayPal rejects a reused
+   * `invoice_id`; a retry after a failed fulfilment gets a fresh attempt and
+   * therefore a fresh invoice/request id.
+   */
+  attempt?: number;
 }
 
 /**
