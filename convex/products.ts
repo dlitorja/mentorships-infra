@@ -112,22 +112,23 @@ export const getPurchasableProductById = query({
     if ((product as any).active === false) return null;
     if ((product as any).deletedAt) return null;
 
+    // A product with no instructor cannot produce a pack (the fulfilment
+    // workers require one), so it must not reach payment either. This also
+    // covers legacy rows inserted without `instructorId`.
+    if (!product.instructorId) return null;
+
     // The instructor must still be able to take students. A product can stay
     // `active` after its instructor is deactivated or deleted; without this
     // check that pack remained purchasable.
-    if (product.instructorId) {
-      let instructor: Doc<"instructors"> | null = null;
-      try {
-        instructor = await ctx.db.get(
-          product.instructorId as Id<"instructors">
-        );
-      } catch {
-        instructor = null;
-      }
-      if (!instructor) return null;
-      if ((instructor as any).deletedAt) return null;
-      if ((instructor as any).isActive === false) return null;
+    let instructor: Doc<"instructors"> | null = null;
+    try {
+      instructor = await ctx.db.get(product.instructorId as Id<"instructors">);
+    } catch {
+      instructor = null;
     }
+    if (!instructor) return null;
+    if ((instructor as any).deletedAt) return null;
+    if ((instructor as any).isActive === false) return null;
 
     return product;
   },

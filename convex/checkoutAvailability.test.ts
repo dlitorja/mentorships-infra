@@ -187,3 +187,14 @@ test("purchase resolver refuses an inactive product", async () => {
 
   expect(result).toBeNull();
 });
+
+test("purchase resolver refuses a product with no instructor", async () => {
+  const t = convexTest(schema, modules);
+  const productId = await seedProduct(t, undefined);
+
+  const result = await t.query(api.products.getPurchasableProductById, {
+    id: productId,
+  });
+
+  expect(result).toBeNull();
+});

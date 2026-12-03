@@ -297,7 +297,19 @@ function CheckoutContent(): React.JSX.Element {
                   This instructor currently has no active mentorship packages available for purchase.
                 </p>
                 <Button asChild variant="outline">
-                  <Link href={`/instructors/${instructorSlug}`}>Back to Instructor Profile</Link>
+                  {/* An unlisted instructor's profile intentionally 404s, so
+                      never send the buyer there. */}
+                  <Link
+                    href={
+                      instructor?.isListed
+                        ? `/instructors/${instructorSlug}`
+                        : "/instructors"
+                    }
+                  >
+                    {instructor?.isListed
+                      ? "Back to Instructor Profile"
+                      : "Browse instructors"}
+                  </Link>
                 </Button>
               </div>
             ) : (
