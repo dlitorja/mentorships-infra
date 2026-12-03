@@ -39,15 +39,22 @@ const paypalWebhookEnvelopeSchema = z.object({
   resource: z.record(z.string(), z.unknown()),
 });
 
-type WebhookEventLog = { id: string; duplicate: boolean } | null;
+type WebhookEventLog = {
+  id: string;
+  duplicate: boolean;
+  status?: string;
+} | null;
 
 async function recordPayPalEvent(event: {
   id: string;
   eventType: string;
 }): Promise<WebhookEventLog> {
   try {
-    return await convexServerCall<{ id: string; duplicate: boolean }>(
-      "/webhook-events/record",
+    return await convexServerCall<{
+      id: string;
+      duplicate: boolean;
+      status?: string;
+    }>("/webhook-events/record",
       {
         provider: "paypal",
         providerEventId: event.id,
@@ -210,7 +217,9 @@ export async function POST(req: NextRequest) {
 
     // Durable delivery log: a duplicate is acknowledged, not dispatched again.
     eventLog = await recordPayPalEvent(parsedEvent);
-    if (eventLog?.duplicate) {
+    // Only a processed delivery is a true duplicate. A received/dispatch_failed
+    // row means the previous attempt did not complete; let the retry through.
+    if (eventLog?.duplicate && eventLog.status === "processed") {
       return NextResponse.json({
         received: true,
         duplicate: true,

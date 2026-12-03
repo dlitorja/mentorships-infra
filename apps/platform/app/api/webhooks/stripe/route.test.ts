@@ -116,3 +116,16 @@ describe("POST /api/webhooks/stripe", () => {
     );
   });
 });
+
+  it("re-dispatches a delivery whose previous dispatch failed", async () => {
+    mockConvexServerCall.mockImplementation(async (path: string) =>
+      path === "/webhook-events/record"
+        ? { duplicate: true, id: "log_1", status: "dispatch_failed" }
+        : {}
+    );
+
+    const response = await POST(postRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });

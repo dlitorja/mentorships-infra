@@ -6,12 +6,19 @@ import { reportError, reportInfo } from "@/lib/observability";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { isNonProductionDeployment } from "@/lib/env";
 
-type WebhookEventLog = { id: string; duplicate: boolean } | null;
+type WebhookEventLog = {
+  id: string;
+  duplicate: boolean;
+  status?: string;
+} | null;
 
 async function recordStripeEvent(event: Stripe.Event): Promise<WebhookEventLog> {
   try {
-    return await convexServerCall<{ id: string; duplicate: boolean }>(
-      "/webhook-events/record",
+    return await convexServerCall<{
+      id: string;
+      duplicate: boolean;
+      status?: string;
+    }>("/webhook-events/record",
       {
         provider: "stripe",
         providerEventId: event.id,
@@ -181,7 +188,10 @@ export async function POST(req: NextRequest) {
   // Durable delivery log. A duplicate is acknowledged but not dispatched
   // again; Inngest ids remain the second line of defence.
   const eventLog = await recordStripeEvent(event);
-  if (eventLog?.duplicate) {
+  // Only suppress a delivery that was actually processed. A row left in
+  // `received`/`dispatch_failed` means the previous dispatch did not complete;
+  // the provider retry must be allowed to try again (the Inngest id dedupes).
+  if (eventLog?.duplicate && eventLog.status === "processed") {
     return NextResponse.json({
       received: true,
       duplicate: true,
