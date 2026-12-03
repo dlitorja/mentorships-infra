@@ -612,6 +612,13 @@ export const updateOrder = mutation({
     failureCode: v.optional(v.string()),
     failureMessage: v.optional(v.string()),
     failureDebugId: v.optional(v.string()),
+    /**
+     * Trusted-server marker. Only a caller holding the service key may return
+     * a pending order's inventory reservation. An unauthenticated caller can
+     * still record the failure (historical order row), but cannot free a seat
+     * whose provider checkout is still payable.
+     */
+    serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const order = await ctx.db.get(args.id);
@@ -621,9 +628,19 @@ export const updateOrder = mutation({
         `Cannot update order in terminal state "${order.status}"; use completeOrder/refundOrder for paid/refunded transitions.`,
       );
     }
-    const { id, ...updates } = args;
-    if (updates.status === "failed") {
+    const { id, serviceKey, ...updates } = args;
+    let trusted = false;
+    if (serviceKey) {
+      try {
+        assertServiceKey(serviceKey);
+        trusted = true;
+      } catch {
+        trusted = false;
+      }
+    }
+    if (updates.status === "failed" && trusted) {
       // A failed checkout must return its reservation; a retry re-takes it.
+      // Only the checkout route (which holds the service key) may do this.
       await releaseHoldForOrder(ctx, id, "checkout_failed");
     }
     await ctx.db.patch(id, {

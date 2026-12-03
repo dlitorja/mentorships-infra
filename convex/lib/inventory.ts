@@ -190,6 +190,57 @@ export async function releaseHoldForOrder(
 }
 
 /**
+ * Re-targets a held reservation when the product's instructor or mentorship
+ * type changed while checkout was open. Returns the old unit and takes the
+ * new one in the same transaction; a missing unit in the new pool throws and
+ * rolls the whole move back.
+ */
+async function moveHeldReservation(
+  ctx: MutationCtx,
+  hold: Doc<"inventoryHolds">,
+  args: { instructorId: Id<"instructors">; type: InventoryType; purchaseId: string }
+): Promise<void> {
+  const oldInstructor = await ctx.db.get(hold.instructorId);
+  const newInstructor = await ctx.db.get(args.instructorId);
+  if (!oldInstructor || !newInstructor) throw new Error("Instructor not found");
+
+  const oldCurrent = inventoryValue(oldInstructor, hold.mentorshipType);
+  await ctx.db.patch(oldInstructor._id, {
+    [inventoryField(hold.mentorshipType)]: oldCurrent + 1,
+  });
+  await logChange(ctx, {
+    instructor: oldInstructor,
+    type: hold.mentorshipType,
+    changeType: "hold_released",
+    oldValue: oldCurrent,
+    newValue: oldCurrent + 1,
+    purchaseId: `hold-move:${hold.orderId}:${Date.now()}`,
+    source: "product_changed",
+  });
+
+  const newCurrent = inventoryValue(newInstructor, args.type);
+  if (newCurrent <= 0) throw new Error("No inventory available");
+
+  await ctx.db.patch(newInstructor._id, {
+    [inventoryField(args.type)]: newCurrent - 1,
+  });
+  await logChange(ctx, {
+    instructor: newInstructor,
+    type: args.type,
+    changeType: "checkout_purchase",
+    oldValue: newCurrent,
+    newValue: newCurrent - 1,
+    purchaseId: args.purchaseId,
+    source: "product_changed",
+  });
+
+  await ctx.db.patch(hold._id, {
+    instructorId: args.instructorId,
+    mentorshipType: args.type,
+  });
+}
+
+/**
  * Turns a reservation into the sale at fulfilment. Does NOT decrement again.
  *
  * If the hold was released while the buyer was paying (TTL exceeded), this
@@ -226,24 +277,36 @@ export async function consumeHoldForOrder(
     return { applied: false };
   }
 
+  // The product's instructor or mentorship type can change while a checkout
+  // is open. The pack the buyer receives uses the CURRENT product, so move
+  // the reservation to that pool instead of consuming the old one.
+  const typeChanged =
+    hold.instructorId !== args.instructorId ||
+    hold.mentorshipType !== args.type;
+
   if (hold.status === "held") {
     // The unit is still held (an expired-but-unswept row is still taken).
     // Consume it; do not decrement again. Write the sale row at fulfilment
     // with a zero delta so reporting keeps counting one checkout_purchase per
     // paid sale, not one per abandoned reservation.
+    if (typeChanged) {
+      await moveHeldReservation(ctx, hold, args);
+    }
     await ctx.db.patch(hold._id, { status: "consumed", consumedAt: now });
-    const instructor = await ctx.db.get(hold.instructorId);
-    if (instructor) {
-      const current = inventoryValue(instructor, hold.mentorshipType);
-      await logChange(ctx, {
-        instructor,
-        type: hold.mentorshipType,
-        changeType: "checkout_purchase",
-        oldValue: current,
-        newValue: current,
-        purchaseId: args.purchaseId,
-        source: "checkout",
-      });
+    if (!typeChanged) {
+      const instructor = await ctx.db.get(hold.instructorId);
+      if (instructor) {
+        const current = inventoryValue(instructor, hold.mentorshipType);
+        await logChange(ctx, {
+          instructor,
+          type: hold.mentorshipType,
+          changeType: "checkout_purchase",
+          oldValue: current,
+          newValue: current,
+          purchaseId: args.purchaseId,
+          source: "checkout",
+        });
+      }
     }
     return { applied: true, reacquired: false };
   }
@@ -256,25 +319,28 @@ export async function consumeHoldForOrder(
     return { applied: false, reason: "terminal" };
   }
 
-  const instructor = await ctx.db.get(hold.instructorId);
+  // Take the pool the buyer is actually receiving (current product).
+  const instructor = await ctx.db.get(args.instructorId);
   if (!instructor) throw new Error("Instructor not found");
 
-  const current = inventoryValue(instructor, hold.mentorshipType);
+  const current = inventoryValue(instructor, args.type);
   if (current <= 0) {
     throw new Error("No inventory available");
   }
 
   await ctx.db.patch(instructor._id, {
-    [inventoryField(hold.mentorshipType)]: current - 1,
+    [inventoryField(args.type)]: current - 1,
   });
   await ctx.db.patch(hold._id, {
+    instructorId: args.instructorId,
+    mentorshipType: args.type,
     status: "consumed",
     consumedAt: now,
     releasedReason: undefined,
   });
   await logChange(ctx, {
     instructor,
-    type: hold.mentorshipType,
+    type: args.type,
     changeType: "checkout_purchase",
     oldValue: current,
     newValue: current - 1,

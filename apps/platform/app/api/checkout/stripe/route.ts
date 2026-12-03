@@ -327,6 +327,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await convex.mutation(api.orders.updateOrder, {
             id: orderId as Id<"orders">,
             status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
           });
         } catch (updateError) {
           console.error(`Failed to update order ${orderId} to failed:`, updateError);
@@ -380,6 +381,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await convex.mutation(api.orders.updateOrder, {
             id: orderId as Id<"orders">,
             status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
             failureCode: error.code ?? "clerk_error",
             failureMessage: "Clerk user creation failed during checkout",
           });
@@ -409,6 +411,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         await convex.mutation(api.orders.updateOrder, {
           id: orderId as Id<"orders">,
           status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
           failureCode: failure.code ?? undefined,
           failureMessage: failure.details.length
             ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)

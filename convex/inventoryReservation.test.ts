@@ -156,9 +156,11 @@ test("a failed checkout releases the reservation; a retry re-takes it", async ()
   });
   expect(await inventory(t, instructorId)).toBe(4);
 
+  process.env.CONVEX_HTTP_KEY = "test-convex-http-key";
   await t.mutation(api.orders.updateOrder, {
     id: order!._id,
     status: "failed",
+    serviceKey: "test-convex-http-key",
   });
   expect(await inventory(t, instructorId)).toBe(5);
   expect((await holdFor(t, order!._id))?.status).toBe("released");
@@ -620,4 +622,82 @@ test("the drift audit ignores same-timestamp multi-write rows", async () => {
   const drift = await t.query(internal.instructors.getInventoryDrift, {});
   expect(drift).toHaveLength(1);
   expect(drift[0].expected).toBe(3);
+});
+
+test("an untrusted failed update does not release a payable seat", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 5);
+  const productId = await seedProduct(t, instructorId);
+  const order = await createOrder(t, {
+    userId: "user_a",
+    instructorId,
+    productId,
+  });
+
+  // No service key: anyone with the order id can record a failure, but the
+  // seat stays reserved while the provider checkout is still payable.
+  await t.mutation(api.orders.updateOrder, {
+    id: order!._id,
+    status: "failed",
+  });
+
+  expect(await inventory(t, instructorId)).toBe(4);
+  expect((await holdFor(t, order!._id))?.status).toBe("held");
+});
+
+test("a product type change at fulfilment moves the reservation", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 5);
+  const productId = await seedProduct(t, instructorId);
+  const order = await createOrder(t, {
+    userId: "user_a",
+    instructorId,
+    productId,
+    type: "oneOnOne",
+  });
+
+  const result = await t.mutation(internal.instructors.consumeInventoryHold, {
+    orderId: order!._id,
+    instructorId,
+    type: "group",
+    purchaseId: "checkout:payment_changed",
+  });
+
+  const inst = await t.run((ctx) => ctx.db.get(instructorId));
+  expect(result.applied).toBe(true);
+  // The old one-on-one unit is returned; the group pool funds the sale.
+  expect(inst?.oneOnOneInventory).toBe(5);
+  expect(inst?.groupInventory).toBe(4);
+  expect((await holdFor(t, order!._id))?.mentorshipType).toBe("group");
+  expect((await holdFor(t, order!._id))?.status).toBe("consumed");
+});
+
+test("a type change with no stock in the new pool rolls back and fails", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 5);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(instructorId, { groupInventory: 0 });
+  });
+  const productId = await seedProduct(t, instructorId);
+  const order = await createOrder(t, {
+    userId: "user_a",
+    instructorId,
+    productId,
+    type: "oneOnOne",
+  });
+
+  await expect(
+    t.mutation(internal.instructors.consumeInventoryHold, {
+      orderId: order!._id,
+      instructorId,
+      type: "group",
+      purchaseId: "checkout:payment_changed",
+    }),
+  ).rejects.toThrow(/No inventory available/);
+
+  // Transaction rolled back: the one-on-one unit is still held, not returned.
+  const inst = await t.run((ctx) => ctx.db.get(instructorId));
+  expect(inst?.oneOnOneInventory).toBe(4);
+  expect(inst?.groupInventory).toBe(0);
+  expect((await holdFor(t, order!._id))?.status).toBe("held");
 });
