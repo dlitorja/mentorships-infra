@@ -44,6 +44,9 @@ describe("GET /api/health/paypal", () => {
     vi.stubEnv("PAYPAL_CLIENT_SECRET", "test-client-secret");
     vi.stubEnv("PAYPAL_MODE", "sandbox");
     vi.stubEnv("PAYPAL_WEBHOOK_ID", WEBHOOK_ID);
+    // Clear inherited mode-specific ids; each test opts in.
+    vi.stubEnv("PAYPAL_WEBHOOK_ID_LIVE", "");
+    vi.stubEnv("PAYPAL_WEBHOOK_ID_SANDBOX", "");
   });
 
   afterEach(() => {
@@ -189,6 +192,19 @@ describe("GET /api/health/paypal", () => {
     const urls = fetchMock.mock.calls.map((call) => String(call[0]));
     expect(urls.some((url) => url.includes("/webhooks/LIVEID1234567890"))).toBe(true);
     expect(urls.some((url) => url.includes("SANDBOXID"))).toBe(false);
+  });
+
+  it("falls back to the legacy id when the mode-specific id is empty", async () => {
+    vi.stubEnv("PAYPAL_MODE", "sandbox");
+    vi.stubEnv("PAYPAL_WEBHOOK_ID_SANDBOX", "");
+    const fetchMock = mockPayPal();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await GET();
+    expect(response.status).toBe(200);
+
+    const urls = fetchMock.mock.calls.map((call) => String(call[0]));
+    expect(urls.some((url) => url.includes(`/webhooks/${WEBHOOK_ID}`))).toBe(true);
   });
 
   it("returns 503 without attempting a call when config is missing", async () => {
