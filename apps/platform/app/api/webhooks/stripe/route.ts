@@ -299,9 +299,10 @@ export async function POST(req: NextRequest) {
         )[0];
 
         await inngest.send({
-          // Per refund, not per charge: two partial refunds on one charge
-          // must not collide.
-          id: `stripe-refund-${latestRefund?.id ?? charge.id}`,
+          // The Stripe event id distinguishes two partial refunds on one
+          // charge (a charge-id key would collide when `refunds` is absent)
+          // and is stable across a redelivery of the same event.
+          id: `stripe-refund-${event.id}`,
           name: "stripe/charge.refunded",
           data: {
             chargeId: charge.id,
@@ -358,7 +359,9 @@ export async function POST(req: NextRequest) {
         }
 
         await inngest.send({
-          id: `stripe-refund-${refund.id}`,
+          // Unique per event; the downstream worker is idempotent on the
+          // cumulative amount for a charge.refund.updated re-emission.
+          id: `stripe-refund-${event.id}`,
           name: "stripe/charge.refunded",
           data: {
             chargeId: charge.id,
