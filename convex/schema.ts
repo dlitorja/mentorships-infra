@@ -352,6 +352,34 @@ export default defineSchema({
     .index("by_status", ["status"])
     .index("by_provider_providerPaymentId", ["provider", "providerPaymentId"]),
 
+  /**
+   * Durable record of provider webhook deliveries. The provider event id is
+   * the idempotency key: a duplicate delivery is acknowledged but not
+   * dispatched again. This is observability plus a hard duplicate guard; the
+   * Inngest ids and downstream payment/pack idempotency remain the primary
+   * correctness mechanisms.
+   */
+  webhookEvents: defineTable({
+    provider: v.union(
+      v.literal("stripe"),
+      v.literal("paypal"),
+      v.literal("daily")
+    ),
+    providerEventId: v.string(),
+    type: v.string(),
+    status: v.union(
+      v.literal("received"),
+      v.literal("processed"),
+      v.literal("dispatch_failed")
+    ),
+    receivedAt: v.number(),
+    processedAt: v.optional(v.number()),
+    orderId: v.optional(v.string()),
+    errorSummary: v.optional(v.string()),
+  })
+    .index("by_provider_eventId", ["provider", "providerEventId"])
+    .index("by_receivedAt", ["receivedAt"]),
+
   products: defineTable({
     instructorId: v.optional(v.string()),
     title: v.string(),

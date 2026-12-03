@@ -1,4 +1,5 @@
 import { clerkClient, clerkMiddleware, createRouteMatcher, type ClerkMiddlewareAuth } from "@clerk/nextjs/server";
+import { isTestWebhookBypassEnabled } from "@/lib/env";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { protectWithRateLimit, type RateLimitPolicy } from "@/lib/ratelimit";
@@ -476,7 +477,7 @@ async function middlewareHandler(auth: ClerkMiddlewareAuth, req: NextRequest) {
       userId &&
       isOnboardingGatedPath(req) &&
       !isOnboardingAllowedPath(req) &&
-      process.env.TEST_WEBHOOK_BYPASS !== "true"
+      !isTestWebhookBypassEnabled()
     ) {
       try {
         // Hit Convex for the gate decision. The query is READ-ONLY —

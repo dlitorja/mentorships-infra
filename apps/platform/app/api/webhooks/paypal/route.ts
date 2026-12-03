@@ -9,6 +9,7 @@ import {
 } from "@mentorships/payments";
 import { reportError, reportInfo } from "@/lib/observability";
 import { convexServerCall } from "@/lib/convex-server-call";
+import { hasValidTestWebhookBypassKey } from "@/lib/env";
 
 const paypalLinkSchema = z.object({
   rel: z.string().optional(),
@@ -38,22 +39,73 @@ const paypalWebhookEnvelopeSchema = z.object({
   resource: z.record(z.string(), z.unknown()),
 });
 
+type WebhookEventLog = {
+  id: string;
+  duplicate: boolean;
+  status?: string;
+} | null;
+
+async function recordPayPalEvent(event: {
+  id: string;
+  eventType: string;
+}): Promise<WebhookEventLog> {
+  try {
+    return await convexServerCall<{
+      id: string;
+      duplicate: boolean;
+      status?: string;
+    }>("/webhook-events/record",
+      {
+        provider: "paypal",
+        providerEventId: event.id,
+        type: event.eventType,
+      }
+    );
+  } catch (error) {
+    await reportError({
+      source: "webhooks/paypal",
+      error,
+      message: "Failed to record webhook event; continuing",
+      level: "warn",
+      context: { eventId: event.id, eventType: event.eventType },
+    });
+    return null;
+  }
+}
+
+async function markPayPalEvent(
+  id: string | undefined,
+  status: "processed" | "dispatch_failed",
+  errorSummary?: string
+): Promise<void> {
+  if (!id) return;
+  try {
+    await convexServerCall("/webhook-events/mark", {
+      id,
+      status,
+      ...(errorSummary ? { errorSummary } : {}),
+    });
+  } catch {
+    // The delivery already happened; the ledger is a diagnostic.
+  }
+}
+
 /**
  * POST /api/webhooks/paypal
  * Handles PayPal webhook events for payment processing.
  * Processes PAYMENT.CAPTURE.COMPLETED (creates session pack) and
  * PAYMENT.CAPTURE.REFUNDED (triggers refund flow) events. Verifies
  * webhook signature before processing. Events are dispatched to
- * Inngest for async processing. Includes test bypass for development
- * only (TEST_WEBHOOK_BYPASS=true + NODE_ENV=development required;
- * unlike Stripe, no shared key check - only guards on env vars).
+ * Inngest for async processing. The test bypass is available only on a
+ * non-production deployment and requires the same shared key + headers as
+ * Stripe (TEST_WEBHOOK_BYPASS, TEST_WEBHOOK_BYPASS_KEY, x-test-bypass,
+ * x-test-bypass-key).
  */
 export async function POST(req: NextRequest) {
-  // Test bypass for CI and local integration tests (development only)
-  // Requires env TEST_WEBHOOK_BYPASS=true and header x-test-bypass: 1
+  // Test bypass for CI/local integration tests. Same guards as Stripe: a
+  // non-production deployment, the flag, and the shared key in both headers.
   if (
-    process.env.TEST_WEBHOOK_BYPASS === "true" &&
-    process.env.NODE_ENV === "development" &&
+    hasValidTestWebhookBypassKey(req.headers.get("x-test-bypass-key")) &&
     req.headers.get("x-test-bypass") === "1"
   ) {
     try {
@@ -68,6 +120,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Missing fields in bypass payload" }, { status: 400 });
         }
         await inngest.send({
+          id: `paypal-capture-completed-${captureId}`,
           name: "paypal/payment.capture.completed",
           data: { captureId, orderId, packId },
         });
@@ -84,6 +137,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Missing captureId in bypass payload" }, { status: 400 });
         }
         await inngest.send({
+          id: `paypal-refund-${refundId}`,
           name: "paypal/payment.capture.refunded",
           data: { captureId, refundId },
         });
@@ -108,6 +162,8 @@ export async function POST(req: NextRequest) {
   req.headers.forEach((value, key) => {
     headers[key.toLowerCase()] = value;
   });
+
+  let eventLog: WebhookEventLog = null;
 
   try {
     const webhookId = getPayPalWebhookId();
@@ -157,6 +213,18 @@ export async function POST(req: NextRequest) {
         level: "error",
       });
       return NextResponse.json({ error: "Invalid event" }, { status: 400 });
+    }
+
+    // Durable delivery log: a duplicate is acknowledged, not dispatched again.
+    eventLog = await recordPayPalEvent(parsedEvent);
+    // Only a processed delivery is a true duplicate. A received/dispatch_failed
+    // row means the previous attempt did not complete; let the retry through.
+    if (eventLog?.duplicate && eventLog.status === "processed") {
+      return NextResponse.json({
+        received: true,
+        duplicate: true,
+        eventId: parsedEvent.id,
+      });
     }
 
     switch (parsedEvent.eventType) {
@@ -345,6 +413,7 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        await markPayPalEvent(eventLog?.id, "processed");
         await reportInfo({
           source: "webhooks/paypal",
           message: `Sent PAYMENT.CAPTURE.COMPLETED event to Inngest for order ${orderId}`,
@@ -410,6 +479,7 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        await markPayPalEvent(eventLog?.id, "processed");
         await reportInfo({
           source: "webhooks/paypal",
           message: `Sent PAYMENT.CAPTURE.REFUNDED event to Inngest for capture ${captureId}`,
@@ -427,6 +497,11 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ received: true });
     }
   } catch (error) {
+    await markPayPalEvent(
+      eventLog?.id,
+      "dispatch_failed",
+      error instanceof Error ? error.message : String(error)
+    );
     await reportError({
       source: "webhooks/paypal",
       error,

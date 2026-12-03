@@ -262,6 +262,8 @@ Defaults: hold TTL **35 minutes** (30 + a 5-minute margin over the 31-minute Str
 
 **Acceptance:** audit P0-3 test passes; replaying a signed `checkout.session.completed` produces one fulfilment, one pack, one inventory decrement, one confirmation; `/api/health/paypal` goes unhealthy with a sandbox id under live mode.
 
+**Implemented (this PR).** `isNonProductionDeployment()` moved to `apps/platform/lib/env.ts` and is now used by the Stripe route, PayPal route, Daily route, and the four onboarding-bypass UX sites. The PayPal bypass requires the same shared key and both headers as Stripe, and bypass sends carry the production Inngest ids. Stripe sends now carry `stripe-checkout-<session>`, `stripe-refund-<refund>` (per refund, not per charge), and a `webhookEvents` table persists every delivery: a duplicate is acknowledged without dispatching, and a ledger failure never blocks a verified delivery. `/api/health/paypal` already verifies the webhook id's mode (P1-12).
+
 ---
 
 ### W4 — Fulfilment recoverability

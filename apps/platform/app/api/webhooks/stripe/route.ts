@@ -3,22 +3,57 @@ import type Stripe from "stripe";
 import { inngest } from "@/inngest/client";
 import { stripe } from "@/lib/stripe";
 import { reportError, reportInfo } from "@/lib/observability";
+import { convexServerCall } from "@/lib/convex-server-call";
+import { isNonProductionDeployment } from "@/lib/env";
 
-/**
- * Returns true only for a non-production deployment.
- *
- * The Stripe test bypass must never be reachable from production: a leaked
- * shared key would let a caller forge `checkout.session.completed` (creating a
- * paid order, pack, seat, inventory decrement, and onboarding emails) or
- * `charge.refunded` without a valid Stripe signature. The previous
- * implementation deliberately skipped this check and relied on a plan-doc
- * assertion that the flag was unset in production; nothing enforced it.
- */
-function isNonProductionDeployment(): boolean {
-  return (
-    process.env.NODE_ENV !== "production" &&
-    process.env.VERCEL_ENV !== "production"
-  );
+type WebhookEventLog = {
+  id: string;
+  duplicate: boolean;
+  status?: string;
+} | null;
+
+async function recordStripeEvent(event: Stripe.Event): Promise<WebhookEventLog> {
+  try {
+    return await convexServerCall<{
+      id: string;
+      duplicate: boolean;
+      status?: string;
+    }>("/webhook-events/record",
+      {
+        provider: "stripe",
+        providerEventId: event.id,
+        type: event.type,
+      }
+    );
+  } catch (error) {
+    // Observability only: never block a verified delivery because the ledger
+    // write failed. Inngest ids and downstream idempotency still apply.
+    await reportError({
+      source: "webhooks/stripe",
+      error,
+      message: "Failed to record webhook event; continuing",
+      level: "warn",
+      context: { eventId: event.id, eventType: event.type },
+    });
+    return null;
+  }
+}
+
+async function markStripeEvent(
+  id: string | undefined,
+  status: "processed" | "dispatch_failed",
+  errorSummary?: string
+): Promise<void> {
+  if (!id) return;
+  try {
+    await convexServerCall("/webhook-events/mark", {
+      id,
+      status,
+      ...(errorSummary ? { errorSummary } : {}),
+    });
+  } catch {
+    // The delivery already happened; the ledger is a diagnostic.
+  }
 }
 
 /**
@@ -61,6 +96,7 @@ export async function POST(req: NextRequest) {
           );
         }
         await inngest.send({
+          id: `stripe-checkout-${sessionId}`,
           name: "stripe/checkout.session.completed",
           data: { sessionId, orderId, userId, packId },
         });
@@ -81,6 +117,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Missing charge id in bypass payload" }, { status: 400 });
         }
         await inngest.send({
+          id: `stripe-refund-${chargeId}-${payload?.data?.object?.amount_refunded ?? "full"}`,
           name: "stripe/charge.refunded",
           data: {
             chargeId,
@@ -148,6 +185,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
 
+  // Durable delivery log. A duplicate is acknowledged but not dispatched
+  // again; Inngest ids remain the second line of defence.
+  const eventLog = await recordStripeEvent(event);
+  // Only suppress a delivery that was actually processed. A row left in
+  // `received`/`dispatch_failed` means the previous dispatch did not complete;
+  // the provider retry must be allowed to try again (the Inngest id dedupes).
+  if (eventLog?.duplicate && eventLog.status === "processed") {
+    return NextResponse.json({
+      received: true,
+      duplicate: true,
+      eventId: event.id,
+    });
+  }
+
   try {
     switch (event.type) {
       case "checkout.session.completed": {
@@ -186,6 +237,8 @@ export async function POST(req: NextRequest) {
         }
 
         await inngest.send({
+          // Dedupe a redelivery of the same session.
+          id: `stripe-checkout-${session.id}`,
           name: "stripe/checkout.session.completed",
           data: {
             sessionId: session.id,
@@ -195,6 +248,7 @@ export async function POST(req: NextRequest) {
             studentEmail,
           },
         });
+        await markStripeEvent(eventLog?.id, "processed");
 
         await reportInfo({
           source: "webhooks/stripe",
@@ -245,6 +299,10 @@ export async function POST(req: NextRequest) {
         )[0];
 
         await inngest.send({
+          // The Stripe event id distinguishes two partial refunds on one
+          // charge (a charge-id key would collide when `refunds` is absent)
+          // and is stable across a redelivery of the same event.
+          id: `stripe-refund-${event.id}`,
           name: "stripe/charge.refunded",
           data: {
             chargeId: charge.id,
@@ -262,6 +320,7 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        await markStripeEvent(eventLog?.id, "processed");
         await reportInfo({
           source: "webhooks/stripe",
           message: `Sent charge.refunded event to Inngest for charge ${charge.id}`,
@@ -300,6 +359,9 @@ export async function POST(req: NextRequest) {
         }
 
         await inngest.send({
+          // Unique per event; the downstream worker is idempotent on the
+          // cumulative amount for a charge.refund.updated re-emission.
+          id: `stripe-refund-${event.id}`,
           name: "stripe/charge.refunded",
           data: {
             chargeId: charge.id,
@@ -311,6 +373,7 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        await markStripeEvent(eventLog?.id, "processed");
         await reportInfo({
           source: "webhooks/stripe",
           message: `Re-emitted cumulative refund for charge ${charge.id}`,
@@ -328,6 +391,11 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ received: true });
     }
   } catch (error) {
+    await markStripeEvent(
+      eventLog?.id,
+      "dispatch_failed",
+      error instanceof Error ? error.message : String(error)
+    );
     await reportError({
       source: "webhooks/stripe",
       error,
