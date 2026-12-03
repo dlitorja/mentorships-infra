@@ -1119,6 +1119,39 @@ const httpConsumeInventoryHold = httpAction(async (ctx, request) => {
   });
 });
 
+const httpRecordWebhookEvent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(internal.webhookEvents.record, args);
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/webhook-events/record",
+  method: "POST",
+  handler: httpRecordWebhookEvent,
+});
+
+const httpMarkWebhookEvent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.webhookEvents.markProcessed,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/webhook-events/mark",
+  method: "POST",
+  handler: httpMarkWebhookEvent,
+});
+
 http.route({
   path: "/inventory/consume-hold",
   method: "POST",

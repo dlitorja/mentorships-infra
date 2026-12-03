@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { getConvexClient } from "@/lib/convex";
 import { api } from "@/convex/_generated/api";
 import { reportError } from "@/lib/observability";
+import {
+  hasValidTestWebhookBypassKey,
+  isTestWebhookBypassEnabled,
+} from "@/lib/env";
 import { tasks } from "@trigger.dev/sdk";
 import type { transferDailyRecordingToB2 } from "@/trigger/recording-transfer";
 
@@ -57,22 +61,9 @@ interface DailyWebhookEvent {
 }
 
 function isTestBypassEnabled(req: NextRequest): boolean {
-  if (process.env.TEST_WEBHOOK_BYPASS !== "true") return false;
-  const expected = process.env.TEST_WEBHOOK_BYPASS_KEY;
-  if (typeof expected !== "string" || expected.length === 0) return false;
+  if (!isTestWebhookBypassEnabled()) return false;
   if (req.headers.get("x-test-bypass") !== "1") return false;
-  const provided = req.headers.get("x-test-bypass-key");
-  if (typeof provided !== "string") return false;
-  // Timing-safe comparison: avoid leaking the bypass secret length via
-  // timing. Pad to a fixed-length buffer to neutralise length leakage.
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  const len = Math.max(a.length, b.length, 64);
-  const aPadded = Buffer.alloc(len);
-  const bPadded = Buffer.alloc(len);
-  a.copy(aPadded);
-  b.copy(bPadded);
-  return timingSafeEqual(aPadded, bPadded) && a.length === b.length;
+  return hasValidTestWebhookBypassKey(req.headers.get("x-test-bypass-key"));
 }
 
 /**

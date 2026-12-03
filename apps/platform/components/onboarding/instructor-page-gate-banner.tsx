@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { isTestWebhookBypassEnabled } from "@/lib/env";
 import { auth } from "@clerk/nextjs/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
@@ -57,7 +58,7 @@ export async function InstructorPageGateBanner() {
   // Greptile round-9 P2: mirror proxy.ts + ProtectedLayout —
   // if the platform is running under bypass, the banner should
   // never render.
-  if (process.env.TEST_WEBHOOK_BYPASS === "true") return null;
+  if (isTestWebhookBypassEnabled()) return null;
 
   const session = await auth();
   const userId = session.userId;

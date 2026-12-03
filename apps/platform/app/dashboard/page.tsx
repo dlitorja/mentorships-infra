@@ -1,4 +1,5 @@
 import { ProtectedLayout } from "@/components/navigation/protected-layout";
+import { isTestWebhookBypassEnabled } from "@/lib/env";
 import { Suspense } from "react";
 import { Loader2 } from "lucide-react";
 import { DashboardContent } from "./DashboardContent";
@@ -20,7 +21,7 @@ export default async function DashboardPage() {
   // and the banner doesn't render mid-E2E. Mirrors the same env-
   // var short-circuit that `proxy.ts` and `<ProtectedLayout />`
   // use.
-  const isTestWebhookBypass = process.env.TEST_WEBHOOK_BYPASS === "true";
+  const isTestWebhookBypass = isTestWebhookBypassEnabled();
   return (
     <ProtectedLayout currentPath="/dashboard">
       <div className="container mx-auto p-4 md:p-8">

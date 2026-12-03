@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { isTestWebhookBypassEnabled } from "@/lib/env";
 import { auth } from "@clerk/nextjs/server";
 import { requireAuth } from "@/lib/auth";
 import { getConvexAuthToken } from "@/lib/auth-helpers";
@@ -118,7 +119,7 @@ export async function ProtectedLayout({ children, currentPath }: ProtectedLayout
   // confused the test reporter. We mirror the proxy.ts env-var
   // check at the top of this layout so test users never see
   // either reminder.
-  const isTestWebhookBypass = process.env.TEST_WEBHOOK_BYPASS === "true";
+  const isTestWebhookBypass = isTestWebhookBypassEnabled();
   const SAFE_DEFAULT: StudentOnboardingGateEnvelope = {
     requiresOnboardingCompletion: false,
     onboardingId: null,
