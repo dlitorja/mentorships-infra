@@ -1239,6 +1239,8 @@ export default defineSchema({
       v.literal("kajabi_purchase"),
       // Native checkout purchase; idempotent on the payment id.
       v.literal("checkout_purchase"),
+      // A unit taken at order creation (before payment).
+      v.literal("hold_reserved"),
       // A held unit returned when a checkout/order is abandoned or expires.
       v.literal("hold_released"),
       // A unit returned when a seat is released (expiry sweep, admin close,

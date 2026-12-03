@@ -51,7 +51,11 @@ async function logChange(
   args: {
     instructor: Doc<"instructors">;
     type: InventoryType;
-    changeType: "checkout_purchase" | "hold_released" | "seat_released";
+    changeType:
+      | "checkout_purchase"
+      | "hold_reserved"
+      | "hold_released"
+      | "seat_released";
     oldValue: number;
     newValue: number;
     purchaseId: string;
@@ -141,7 +145,7 @@ export async function reserveInventoryForOrder(
   await logChange(ctx, {
     instructor,
     type: reservation.mentorshipType,
-    changeType: "checkout_purchase",
+    changeType: "hold_reserved",
     oldValue: current,
     newValue: current - 1,
     purchaseId: `hold:${orderId}:${now}`,
@@ -219,8 +223,23 @@ export async function consumeHoldForOrder(
 
   if (hold.status === "held") {
     // The unit is still held (an expired-but-unswept row is still taken).
-    // Consume it; do not decrement again.
+    // Consume it; do not decrement again. Write the sale row at fulfilment
+    // with a zero delta so reporting keeps counting one checkout_purchase per
+    // paid sale, not one per abandoned reservation.
     await ctx.db.patch(hold._id, { status: "consumed", consumedAt: now });
+    const instructor = await ctx.db.get(hold.instructorId);
+    if (instructor) {
+      const current = inventoryValue(instructor, hold.mentorshipType);
+      await logChange(ctx, {
+        instructor,
+        type: hold.mentorshipType,
+        changeType: "checkout_purchase",
+        oldValue: current,
+        newValue: current,
+        purchaseId: args.purchaseId,
+        source: "checkout",
+      });
+    }
     return { applied: true, reacquired: false };
   }
 
@@ -248,7 +267,7 @@ export async function consumeHoldForOrder(
     changeType: "checkout_purchase",
     oldValue: current,
     newValue: current - 1,
-    purchaseId: `reacquire:${args.orderId}:${now}`,
+    purchaseId: args.purchaseId,
     source: "checkout_reacquire",
   });
 
