@@ -663,6 +663,8 @@ export default function AdminOrdersPage() {
                     variant="outline"
                     onClick={() => {
                       setSearch(row.id);
+                      // The row is paid; a pending/failed filter would hide it.
+                      setStatusFilter("paid");
                       setPage(1);
                     }}
                   >

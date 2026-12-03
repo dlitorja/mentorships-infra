@@ -406,12 +406,15 @@ export const processPayPalCheckout = inngest.createFunction(
       });
     });
 
+    // Required, not best-effort: if this write is lost the order stays in the
+    // needs-attention list despite being fulfilled. Let the step fail so
+    // Inngest retries it (the mutation is idempotent).
     await step.run("mark-done", async () => {
       await convexServerCall("/orders/set-fulfilment-state", {
         id: orderId,
         state: "done",
-      }).catch(() => undefined);
-    }).catch(() => undefined);
+      });
+    });
 
     return {
       success: true,

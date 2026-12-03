@@ -260,11 +260,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       try {
         paypalOrder = await createForAttempt(attempt);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        // The typed PayPal error carries the provider issue code; older paths
-        // only surfaced it inside the message.
-        const code = (error as { code?: string | null })?.code;
-        if (code !== "DUPLICATE_INVOICE_ID" && !message.includes("DUPLICATE_INVOICE_ID")) {
+        // PayPal reports the actionable reason in `details[0].issue`, while the
+        // error name/message only says UNPROCESSABLE_ENTITY. The shared
+        // normalizer is the one place that separates them.
+        const failure = describeProviderError(error);
+        if (
+          failure.issue !== "DUPLICATE_INVOICE_ID" &&
+          failure.code !== "DUPLICATE_INVOICE_ID" &&
+          !(error instanceof Error && error.message.includes("DUPLICATE_INVOICE_ID"))
+        ) {
           throw error;
         }
         // The invoice id was already used (a previous attempt captured or

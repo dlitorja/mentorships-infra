@@ -86,9 +86,9 @@ export async function POST(
     const buyer = await repairBuyer(order);
 
     if (order.status === "paid") {
-      // Re-sending fulfilment would be a no-op (the worker returns early on a
-      // paid order), so report the real entitlement state instead of pretending
-      // to send something.
+      // Without `force` this only reports the real entitlement state instead of
+      // pretending to send something; the worker skips a paid order whose
+      // fulfilment is done (or predates the state).
       const status = await convexServerCall<any>("/orders/checkout-status", {
         id,
       }).catch(() => null);
@@ -115,21 +115,29 @@ export async function POST(
         status?.hasWorkspace &&
         seatIsUsable;
 
-      if (!force || ready) {
+      // Core records existing is not proof that every fulfilment step finished
+      // (inventory consumption, rollover, confirmation email). Only `done` is.
+      // Legacy orders have no state; `ready` is the best signal for them.
+      const fulfilmentComplete =
+        order.fulfilmentState === "done" ||
+        (order.fulfilmentState === undefined && ready);
+
+      if (!force || fulfilmentComplete) {
         return NextResponse.json({
           alreadyFulfilled: true,
           buyerRepaired: Boolean(buyer?.email),
-          fulfilled: ready,
-        ...(ready
-          ? {}
+          fulfilled: fulfilmentComplete,
+          ...(fulfilmentComplete
+            ? {}
             : {
-                warning:
-                  "Order is paid but its core records are incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
+                warning: ready
+                  ? `Order is paid and its core records exist, but fulfilment state is ${order.fulfilmentState ?? "unknown"}. Use Re-send fulfilment to rebuild any missing step.`
+                  : "Order is paid but its core records are incomplete (payment, pack, seat, or workspace missing). Fulfilment cannot resume automatically — check Convex for a partially-created entitlement.",
               }),
         });
       }
-      // force=true and not ready: fall through to provider verification and a
-      // fresh Inngest event; the worker resumes because fulfilmentState is not
+      // force=true and unfinished: fall through to provider verification and a
+      // fresh Inngest event; the worker resumes because the state is not
       // `done`.
     }
 

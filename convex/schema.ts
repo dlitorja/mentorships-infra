@@ -363,7 +363,10 @@ export default defineSchema({
     checkoutAttempt: v.optional(v.number()),
   }).index("by_userId", ["userId"])
     .index("by_status", ["status"])
-    .index("by_userId_status", ["userId", "status"]),
+    .index("by_userId_status", ["userId", "status"])
+    // The needs-attention probe reads only unfinished paid orders; without
+    // this it scans every paid order in history on each admin page load.
+    .index("by_status_fulfilmentState", ["status", "fulfilmentState"]),
 
   payments: defineTable({
     orderId: v.id("orders"),

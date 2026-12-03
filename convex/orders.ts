@@ -1166,21 +1166,27 @@ export const getOrdersNeedingAttention = query({
     if (!(await isAdminUser(ctx, identity.subject))) throw new Error("Forbidden");
 
     const cutoff = Date.now() - (args.olderThanMs ?? 10 * 60 * 1000);
-    const paid = await ctx.db
-      .query("orders")
-      .withIndex("by_status", (q) => q.eq("status", "paid"))
-      .collect();
+    // Read only the unfinished states through the compound index. Collecting
+    // every paid order and filtering in memory would re-read the whole sales
+    // history on each admin page load. Legacy orders have no state and are
+    // deliberately excluded (they were fulfilled before the state existed).
+    const unfinished = await Promise.all(
+      (["pending", "fulfilling", "failed"] as const).map((state) =>
+        ctx.db
+          .query("orders")
+          .withIndex("by_status_fulfilmentState", (q) =>
+            q.eq("status", "paid").eq("fulfilmentState", state)
+          )
+          .collect()
+      )
+    );
 
     const lastChange = (order: { fulfilmentUpdatedAt?: number; _creationTime: number }) =>
       order.fulfilmentUpdatedAt ?? order._creationTime;
 
-    return paid
-      .filter(
-        (order) =>
-          order.fulfilmentState !== undefined &&
-          order.fulfilmentState !== "done" &&
-          lastChange(order) < cutoff
-      )
+    return unfinished
+      .flat()
+      .filter((order) => lastChange(order) < cutoff)
       .sort((a, b) => lastChange(a) - lastChange(b))
       .slice(0, args.limit ?? 50)
       .map((order) => ({

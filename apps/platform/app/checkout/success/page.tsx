@@ -252,7 +252,11 @@ function CheckoutSuccessContent(): React.JSX.Element {
   }, [deadlineAt]);
 
   const missingOrder = !orderId;
-  const canRetry = isPayPalReturn;
+  // A duplicate invoice is permanent for this PayPal order: recapturing it
+  // will fail again. The buyer restarts checkout (a new attempt) instead.
+  const failureCode = capture.data?.code ?? status?.failureCode ?? null;
+  const canRetry =
+    isPayPalReturn && failureCode !== "DUPLICATE_INVOICE_ID";
 
   // Cross-tab reload: the order carries the recorded failure. Ignore it once
   // this page has captured successfully — the worker may not have cleared it
