@@ -561,11 +561,19 @@ function CheckoutContent(): React.JSX.Element {
 
           {instructorSlug && (
             <div className="pt-4 border-t">
+              {/* Unlisted instructors intentionally 404 on their public
+                  profile, so never link there. */}
               <Link
-                href={`/instructors/${instructorSlug}`}
+                href={
+                  instructor?.isListed
+                    ? `/instructors/${instructorSlug}`
+                    : "/instructors"
+                }
                 className="text-sm text-muted-foreground hover:text-foreground"
               >
-                ← Back to instructor profile
+                {instructor?.isListed
+                  ? "← Back to instructor profile"
+                  : "← Browse instructors"}
               </Link>
             </div>
           )}
