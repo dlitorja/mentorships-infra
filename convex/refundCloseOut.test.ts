@@ -248,3 +248,25 @@ test("a refund without a recorded decrement does not inflate inventory", async (
   expect(instructor?.groupInventory).toBe(0);
   expect(instructor?.oneOnOneInventory).toBe(3);
 });
+
+test("a legacy pack whose seat was already released still returns its unit", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+  await t.run(async (ctx) => {
+    // Pre-W2 sweep released the seat without returning inventory, and the
+    // pack predates the mentorshipType field on refunds.
+    await ctx.db.patch(s.seatId, { status: "released" });
+    await ctx.db.patch(s.packId, { mentorshipType: undefined });
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+  expect(result.seatReleased).toBe(false);
+  expect(result.inventoryRestored).toBe(true);
+  // The legacy decrement recorded the group pool; use it, not the default.
+  expect(instructor?.groupInventory).toBe(1);
+  expect(instructor?.oneOnOneInventory).toBe(3);
+});

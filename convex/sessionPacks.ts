@@ -958,6 +958,8 @@ export const closeOutRefund = internalMutation({
       }
 
       await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
+      // This pack's seat was released when it rolled over; return its unit
+      // directly (the release key makes a repeat a no-op).
       const inventoryRestored = await restoreInventoryForPack(ctx, pack, "refund");
       return { alreadyClosed: false, closed: true, seatReleased: false, inventoryRestored };
     }
@@ -990,21 +992,31 @@ export const closeOutRefund = internalMutation({
       }
 
       const seatResult = await releasePackSeat(ctx, pack._id, "refund");
+      // Also call the restore directly: a legacy pack whose seat was released
+      // by the pre-W2 sweep never returned its unit, and `releasePackSeat`
+      // short-circuits on an already-released seat. The release key makes this
+      // a no-op when the seat transition already restored it.
+      const inventoryRestored =
+        seatResult.inventoryRestored ||
+        (await restoreInventoryForPack(ctx, pack, "refund"));
       return {
         alreadyClosed: false,
         closed: true,
         seatReleased: seatResult.released,
-        inventoryRestored: seatResult.inventoryRestored,
+        inventoryRestored,
       };
     }
 
     await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
     const seatResult = await releasePackSeat(ctx, pack._id, "refund");
+    const inventoryRestored =
+      seatResult.inventoryRestored ||
+      (await restoreInventoryForPack(ctx, pack, "refund"));
     return {
       alreadyClosed: false,
       closed: true,
       seatReleased: seatResult.released,
-      inventoryRestored: seatResult.inventoryRestored,
+      inventoryRestored,
     };
   },
 });

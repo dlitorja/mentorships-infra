@@ -4794,20 +4794,29 @@ export const getInventoryDrift = internalQuery({
         const typed = rows.filter((row) => row.mentorshipType === type);
         if (typed.length === 0) continue;
 
-        const latest = typed.reduce((a, b) =>
-          a.changedAt >= b.changedAt ? a : b
+        // Multiple rows can share a timestamp (one mutation releasing several
+        // units). If ANY row at the latest timestamp equals the stored value,
+        // the last write is consistent; comparing an arbitrary intermediate
+        // row would report a phantom drift.
+        const latestAt = typed.reduce(
+          (max, row) => Math.max(max, row.changedAt),
+          0
         );
+        const latestRows = typed.filter((row) => row.changedAt === latestAt);
         const current =
           (inst[inventoryField(type)] as number | undefined) ?? 0;
 
-        if (latest.newValue !== current) {
+        if (latestRows.some((row) => row.newValue === current)) continue;
+
+        const expected = latestRows[latestRows.length - 1].newValue;
+        if (expected !== current) {
           drift.push({
             instructorId: inst._id,
             instructorSlug: slug,
             type,
             current,
-            expected: latest.newValue,
-            lastChangeAt: latest.changedAt,
+            expected,
+            lastChangeAt: latestAt,
           });
         }
       }

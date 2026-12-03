@@ -554,3 +554,70 @@ test("consuming a held-but-expired hold consumes it instead of re-acquiring", as
   expect(await inventory(t, instructorId)).toBe(4);
   expect((await holdFor(t, order!._id))?.status).toBe("consumed");
 });
+
+test("a refunded order's released hold is not re-taken by a late consume", async () => {
+  const t = convexTest(schema, modules);
+  const seed = await seedFulfilledPack(t);
+
+  // The refund finishes before the worker reaches its inventory step:
+  // close-out releases the hold and returns the unit, and the payment path
+  // marks the order refunded.
+  await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: seed.packId,
+  });
+  await t.run(async (ctx) => {
+    await ctx.db.patch(seed.orderId, { status: "refunded" });
+  });
+  expect(await inventory(t, seed.instructorId)).toBe(5);
+
+  const late = await t.mutation(internal.instructors.consumeInventoryHold, {
+    orderId: seed.orderId,
+    instructorId: seed.instructorId,
+    type: "oneOnOne",
+    purchaseId: "checkout:payment_1",
+  });
+
+  expect(late.applied).toBe(false);
+  expect(late.reason).toBe("terminal");
+  expect(await inventory(t, seed.instructorId)).toBe(5);
+});
+
+test("the drift audit ignores same-timestamp multi-write rows", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  const at = Date.now();
+  await t.run(async (ctx) => {
+    // Two releases in one mutation: an intermediate 5→4 and the final 4→3.
+    await ctx.db.insert("inventoryChangeLog", {
+      instructorSlug: "grace",
+      mentorshipType: "oneOnOne",
+      changeType: "seat_released",
+      oldValue: 5,
+      newValue: 4,
+      changedAt: at,
+      source: "test",
+      purchaseId: "release-a",
+    });
+    await ctx.db.insert("inventoryChangeLog", {
+      instructorSlug: "grace",
+      mentorshipType: "oneOnOne",
+      changeType: "seat_released",
+      oldValue: 4,
+      newValue: 3,
+      changedAt: at,
+      source: "test",
+      purchaseId: "release-b",
+    });
+  });
+
+  const clean = await t.query(internal.instructors.getInventoryDrift, {});
+  expect(clean).toEqual([]);
+
+  // A real mismatch is still reported.
+  await t.run(async (ctx) => {
+    await ctx.db.patch(instructorId, { oneOnOneInventory: 2 });
+  });
+  const drift = await t.query(internal.instructors.getInventoryDrift, {});
+  expect(drift).toHaveLength(1);
+  expect(drift[0].expected).toBe(3);
+});

@@ -209,7 +209,12 @@ export async function consumeHoldForOrder(
     type: InventoryType;
     purchaseId: string;
   }
-): Promise<{ applied: boolean; reacquired?: boolean; legacy?: boolean }> {
+): Promise<{
+  applied: boolean;
+  reacquired?: boolean;
+  legacy?: boolean;
+  reason?: "terminal";
+}> {
   const now = Date.now();
   const hold = await findHold(ctx, args.orderId);
 
@@ -244,7 +249,13 @@ export async function consumeHoldForOrder(
   }
 
   // Released: the sweep returned the unit and the seat may have been resold.
-  // Re-acquire if possible.
+  // A refund/cancel can also release it while the worker is between steps;
+  // that order is terminal, so do not take a unit for it again.
+  const order = await ctx.db.get(hold.orderId);
+  if (order?.status === "refunded" || order?.status === "canceled") {
+    return { applied: false, reason: "terminal" };
+  }
+
   const instructor = await ctx.db.get(hold.instructorId);
   if (!instructor) throw new Error("Instructor not found");
 
@@ -346,18 +357,19 @@ export async function restoreInventoryForPack(
   }
 
   let shouldRestore = false;
+  let legacyLog: Doc<"inventoryChangeLog"> | null = null;
   if (hold) {
     // A held unit was already taken (reservation) even if fulfilment had not
     // consumed it yet; return it. A released unit was already returned.
     shouldRestore = hold.status !== "released";
   } else if (pack.paymentId) {
-    const legacy = await ctx.db
+    legacyLog = await ctx.db
       .query("inventoryChangeLog")
       .withIndex("by_purchaseId", (q) =>
         q.eq("purchaseId", `checkout:${pack.paymentId}`)
       )
       .first();
-    shouldRestore = Boolean(legacy);
+    shouldRestore = Boolean(legacyLog);
   }
 
   if (!shouldRestore) return false;
@@ -365,11 +377,11 @@ export async function restoreInventoryForPack(
   const instructor = await ctx.db.get(pack.instructorId);
   if (!instructor) return false;
 
+  // The legacy decrement logged which pool it reduced; prefer that over the
+  // pack field, which may be missing on old rows (and defaulted to 1-on-1).
   const type: InventoryType = hold
     ? hold.mentorshipType
-    : pack.mentorshipType === "group"
-      ? "group"
-      : "oneOnOne";
+    : legacyLog?.mentorshipType ?? (pack.mentorshipType === "group" ? "group" : "oneOnOne");
 
   const current = inventoryValue(instructor, type);
   await ctx.db.patch(instructor._id, {

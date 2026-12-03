@@ -288,9 +288,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         },
         allow_promotion_codes: discounts.length === 0,
         // Match the 35-minute inventory hold (30-minute session + margin).
-        // Without this Stripe's default 24h session could be paid long after
-        // the seat was released.
-        expires_at: Math.floor(Date.now() / 1000) + 31 * 60,
+        // Derive it from the order's fixed creation time, not `now`: a retry
+        // within 60s reuses the same order and idempotency key, and Stripe
+        // rejects an identical request whose parameters changed.
+        expires_at:
+          Math.floor((order._creationTime ?? Date.now()) / 1000) + 32 * 60,
       };
 
       if (discounts.length > 0) {
