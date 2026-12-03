@@ -1342,6 +1342,45 @@ export const getInstructorBySlug = query({
   },
 });
 
+/**
+ * Resolves an instructor for CHECKOUT, without the public-listing filter.
+ *
+ * `getInstructorBySlug` returns null for `isListed === false`, which is right
+ * for the public profile but wrong for checkout: per D-6, an unlisted
+ * instructor is "not publicly displayed", not "not sellable". An instructor
+ * who mentors privately (listed=false, active=true) must still be purchasable
+ * by direct link and renewal.
+ *
+ * Returns the row plus an `available` flag instead of hiding it, so the
+ * checkout page can say "not accepting students" rather than failing to load
+ * products. A soft-deleted instructor is not returned at all.
+ */
+export const getCheckoutInstructorBySlug = query({
+  args: { slug: v.string() },
+  handler: async (ctx, args) => {
+    const candidates = await ctx.db
+      .query("instructors")
+      .withIndex("by_slug", (q) => q.eq("slug", args.slug))
+      .collect();
+    const live = candidates.filter((c) => !c.deletedAt);
+    if (live.length === 0) return null;
+
+    // A slug can be shared by a hidden historical row and its live
+    // replacement; prefer the row that is accepting students.
+    const instructor = live.find((c) => c.isActive !== false) ?? live[0];
+
+    return {
+      _id: instructor._id,
+      instructorId: instructor._id,
+      slug: instructor.slug,
+      name: instructor.name,
+      isActive: instructor.isActive !== false,
+      isListed: instructor.isListed !== false,
+      available: instructor.isActive !== false,
+    };
+  },
+});
+
 /** HUC-46: narrow public read for the marketing public offer page.
  *
  * Returns ONLY the inventory fields the public offer page needs to

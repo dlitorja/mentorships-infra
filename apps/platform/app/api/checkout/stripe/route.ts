@@ -54,7 +54,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const convex = getConvexClient();
 
     // Use public product lookup to support guest checkout
-    const pack = await convex.query(api.products.getPublicProductById, {
+    const pack = await convex.query(api.products.getPurchasableProductById, {
       id: packId as Id<"products">,
     });
 

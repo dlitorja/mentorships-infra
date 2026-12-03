@@ -231,7 +231,7 @@ const isOnboardingAllowedPath = createRouteMatcher([
  */
 const isPublicApiRoute = createRouteMatcher([
   "/api/webhooks(.*)",
-  "/api/health",
+  "/api/health(.*)",
   "/api/errors", // Client-side error forwarding endpoint
   "/api/inngest(.*)", // Inngest dev server needs unauthenticated access
   "/api/seats/availability(.*)", // Public seat availability endpoint
@@ -314,7 +314,7 @@ async function middlewareHandler(auth: ClerkMiddlewareAuth, req: NextRequest) {
   if (
     pathname.startsWith("/api/") &&
     !pathname.startsWith("/api/inngest") &&
-    pathname !== "/api/health"
+    !pathname.startsWith("/api/health")
   ) {
         const { policy, requested }: { policy: RateLimitPolicy; requested: number } = (() => {
       // Webhooks: public, but protect against request floods.
@@ -702,7 +702,7 @@ export default hasClerkKey
       if (
         pathname.startsWith("/api/") &&
         !pathname.startsWith("/api/inngest") &&
-        pathname !== "/api/health"
+        !pathname.startsWith("/api/health")
       ) {
     const { policy, requested }: { policy: RateLimitPolicy; requested: number } = (() => {
           if (pathname.startsWith("/api/webhooks/")) {

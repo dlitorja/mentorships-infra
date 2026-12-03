@@ -2,7 +2,7 @@ import { query, mutation, internalMutation } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
-import { Id } from "./_generated/dataModel";
+import { Doc, Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
 
 /** Returns a single product by ID, or null if not authenticated. */
@@ -73,8 +73,37 @@ export const getPublicActiveProducts = query({
 
 /** Returns a single product by ID without requiring authentication.
  * Ensures product is active and not soft-deleted.
+ *
+ * Deliberately does NOT check the instructor: the fulfilment workers use this
+ * after money has been taken. If an instructor is deactivated between checkout
+ * and fulfilment, a paid order must still be fulfilable (or refunded by an
+ * admin), not stranded. New sales are gated by `getPurchasableProductById`.
  */
 export const getPublicProductById = query({
+  args: { id: v.id("products") },
+  handler: async (ctx, args) => {
+    const product = await ctx.db.get(args.id);
+    if (!product) return null;
+    if ((product as any).active === false) return null;
+    if ((product as any).deletedAt) return null;
+    return product;
+  },
+});
+
+/**
+ * Returns a single product by ID for PURCHASE, without authentication.
+ *
+ * This is the checkout resolver, not a display query. It enforces the full
+ * sellable state:
+ * - the product is active and not soft-deleted;
+ * - its instructor exists, is not soft-deleted, and is accepting students
+ *   (`isActive !== false`).
+ *
+ * `isListed` is deliberately NOT checked. Per D-6 it means "publicly
+ * displayed", not "sellable": instructors who mentor privately are unlisted
+ * but still take students, and existing students renew by direct link.
+ */
+export const getPurchasableProductById = query({
   args: { id: v.id("products") },
   handler: async (ctx, args) => {
     const product = await ctx.db.get(args.id);
@@ -82,6 +111,25 @@ export const getPublicProductById = query({
     // Only allow purchasing active, non-deleted products
     if ((product as any).active === false) return null;
     if ((product as any).deletedAt) return null;
+
+    // A product with no instructor cannot produce a pack (the fulfilment
+    // workers require one), so it must not reach payment either. This also
+    // covers legacy rows inserted without `instructorId`.
+    if (!product.instructorId) return null;
+
+    // The instructor must still be able to take students. A product can stay
+    // `active` after its instructor is deactivated or deleted; without this
+    // check that pack remained purchasable.
+    let instructor: Doc<"instructors"> | null = null;
+    try {
+      instructor = await ctx.db.get(product.instructorId as Id<"instructors">);
+    } catch {
+      instructor = null;
+    }
+    if (!instructor) return null;
+    if ((instructor as any).deletedAt) return null;
+    if ((instructor as any).isActive === false) return null;
+
     return product;
   },
 });

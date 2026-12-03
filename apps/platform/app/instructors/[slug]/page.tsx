@@ -374,7 +374,11 @@ function InstructorProfileContent({ slug }: { slug: string }) {
                     kajabiCheckoutUrlGroup={publicInstructor.kajabiCheckoutUrlGroup}
                   />
                 ) : instructorIdForQueries ? (
-                  <p className="text-muted-foreground">Purchasing will be available soon.</p>
+                  <p className="text-muted-foreground">
+                    {publicInstructor.name ?? "This instructor"} isn&apos;t
+                    currently accepting new students. If you already have a
+                    pack with them, you can still book from your dashboard.
+                  </p>
                 ) : null}
 
                 {socialLinks.length > 0 && (

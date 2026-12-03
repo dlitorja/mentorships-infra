@@ -117,6 +117,19 @@ export function usePublicInstructorBySlug(slug: string) {
 }
 
 /**
+ * Fetches an instructor for checkout. Unlike `usePublicInstructorBySlug`,
+ * this does NOT hide unlisted instructors: per D-6, `isListed` means
+ * "publicly displayed", not "sellable". The result carries `available` so the
+ * page can explain an inactive instructor instead of failing to load.
+ */
+export function useCheckoutInstructorBySlug(slug: string) {
+  return useQuery({
+    ...convexQuery(api.instructors.getCheckoutInstructorBySlug, { slug }),
+    enabled: !!slug,
+  });
+}
+
+/**
  * Fetches a single instructor by slug.
  * Used for instructor dashboard and settings pages.
  */
