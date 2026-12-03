@@ -115,7 +115,6 @@ describe("POST /api/webhooks/stripe", () => {
       })
     );
   });
-});
 
   it("re-dispatches a delivery whose previous dispatch failed", async () => {
     mockConvexServerCall.mockImplementation(async (path: string) =>
@@ -129,3 +128,4 @@ describe("POST /api/webhooks/stripe", () => {
     expect(response.status).toBe(200);
     expect(mockSend).toHaveBeenCalledTimes(1);
   });
+});
