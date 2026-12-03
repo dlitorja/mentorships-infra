@@ -1145,6 +1145,12 @@ export const bumpCheckoutAttempt = internalMutation({
       checkoutAttempt: attempt,
       providerOrderId: undefined,
       providerStatus: undefined,
+      // A new attempt supersedes the previous provider failure. Keeping it
+      // would make the success page for the fresh PayPal order read a stale
+      // DUPLICATE_INVOICE_ID and hide the retry the buyer can now use.
+      failureCode: undefined,
+      failureMessage: undefined,
+      failureDebugId: undefined,
     });
     return { attempt };
   },

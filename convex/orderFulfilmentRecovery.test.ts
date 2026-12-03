@@ -138,6 +138,27 @@ test("bumpCheckoutAttempt gives a retry a fresh invoice attempt", async () => {
   expect(second.attempt).toBe(2);
 });
 
+test("bumpCheckoutAttempt clears the previous provider failure", async () => {
+  const t = convexTest(schema, modules);
+  const id = await seedOrder(t, {
+    status: "pending",
+    providerOrderId: "PAYPAL-ORDER-1",
+  });
+  await t.run(async (ctx) => {
+    await ctx.db.patch(id, {
+      failureCode: "DUPLICATE_INVOICE_ID",
+      failureMessage: "Invoice ID has already been used.",
+      failureDebugId: "debug_1",
+    });
+  });
+
+  await t.mutation(internal.orders.bumpCheckoutAttempt, { id });
+  const order = await t.run((ctx) => ctx.db.get(id));
+  expect(order?.failureCode).toBeUndefined();
+  expect(order?.failureMessage).toBeUndefined();
+  expect(order?.failureDebugId).toBeUndefined();
+});
+
 test("bumpCheckoutAttempt refuses a paid order", async () => {
   const t = convexTest(schema, modules);
   const id = await seedOrder(t, {
