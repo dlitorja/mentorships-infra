@@ -136,17 +136,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
-      userId: userIdForOrder!,
-      provider: "paypal",
-      totalAmount: pack.price,
-      currency: "usd",
-      productId: packId,
-      // A double-click (or a client retry) created two identical pending
-      // orders per attempt. Reuse one inside a short window; the provider
-      // request id below reuses the PayPal order as well.
-      dedupeWindowMs: 60_000,
-    });
+    let order: { _id: string; _creationTime?: number };
+    try {
+      order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
+        userId: userIdForOrder!,
+        provider: "paypal",
+        totalAmount: pack.price,
+        currency: "usd",
+        productId: packId,
+        // A double-click (or a client retry) created two identical pending
+        // orders per attempt. Reuse one inside a short window; the provider
+        // request id below reuses the PayPal order as well.
+        dedupeWindowMs: 60_000,
+        // Hold the seat in the same transaction as the order (see Stripe).
+        reserveInventory: {
+          instructorId: pack.instructorId as Id<"instructors">,
+          mentorshipType: pack.mentorshipType === "group" ? "group" : "oneOnOne",
+        },
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("SOLD_OUT")) {
+        return NextResponse.json(
+          { error: "This mentorship is sold out. Join the waitlist or check back later." },
+          { status: 409 }
+        );
+      }
+      throw error;
+    }
 
     if (!order) {
       return NextResponse.json({ error: "Failed to create order" }, { status: 500 });
@@ -220,6 +236,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await convex.mutation(api.orders.updateOrder, {
             id: orderId as Id<"orders">,
             status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
           });
         } catch (updateError) {
           console.error(`Failed to update order ${orderId} to failed:`, updateError);
@@ -245,6 +262,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         await convex.mutation(api.orders.updateOrder, {
           id: orderId as Id<"orders">,
           status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
           failureCode: failure.code ?? undefined,
           failureMessage: failure.details.length
             ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)

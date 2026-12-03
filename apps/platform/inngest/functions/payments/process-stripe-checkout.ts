@@ -344,11 +344,14 @@ export const processStripeCheckout = inngest.createFunction(
     });
 
     const inventoryType = product.mentorshipType === "group" ? "group" : "oneOnOne";
-    await step.run("decrement-inventory", async () => {
+    await step.run("consume-inventory-hold", async () => {
       if (!product.instructorId) {
         throw new Error(`Product has no instructorId: ${packId}`);
       }
-      await convexServerCall<any>("/inventory/decrement-once", {
+      await convexServerCall<any>("/inventory/consume-hold", {
+        // The seat was reserved when the order was created; this marks it
+        // consumed instead of decrementing again.
+        orderId,
         instructorId: product.instructorId as Id<"instructors">,
         type: inventoryType,
         // Idempotent per payment: a duplicate fulfilment (webhook + capture,

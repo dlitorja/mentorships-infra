@@ -3,6 +3,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { writeAuditLog } from "./auditLog";
+import { releaseSeatCore } from "./lib/seatLifecycle";
 
 /**
  * Admin attention queue for packs that still have sessions left (D6).
@@ -278,14 +279,12 @@ export const closePack = mutation({
       .first();
 
     if (seat) {
-      await ctx.db.patch(seat._id, { status: "released" });
-      const workspaces = await ctx.db
-        .query("workspaces")
-        .withIndex("by_seatReservationId", (q) => q.eq("seatReservationId", seat._id))
-        .collect();
-      for (const workspace of workspaces) {
-        await ctx.db.patch(workspace._id, { endedAt: Date.now() });
-      }
+      // Shared release path: status, workspaces, notification, and the
+      // one-time inventory return.
+      await releaseSeatCore(ctx, seat._id, {
+        endWorkspaces: true,
+        reason: "admin_close",
+      });
     }
 
     await writeAuditLog(ctx, {

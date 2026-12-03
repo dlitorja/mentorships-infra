@@ -202,16 +202,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
-    const order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
-      userId: userIdForOrder!,
-      provider: "stripe",
-      totalAmount: finalPrice,
-      currency: "usd",
-      productId: packId,
-      // Collapse a double-submit into one pending order. The provider
-      // idempotency key below also reuses the Stripe session.
-      dedupeWindowMs: 60_000,
-    });
+    let order: { _id: string; _creationTime?: number };
+    try {
+      order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
+        userId: userIdForOrder!,
+        provider: "stripe",
+        totalAmount: finalPrice,
+        currency: "usd",
+        productId: packId,
+        // Collapse a double-submit into one pending order. The provider
+        // idempotency key below also reuses the Stripe session.
+        dedupeWindowMs: 60_000,
+        // Hold the seat in the same transaction as the order. Sold out →
+        // SOLD_OUT → 409 below, before the buyer ever reaches Stripe.
+        reserveInventory: {
+          instructorId: pack.instructorId as Id<"instructors">,
+          mentorshipType: pack.mentorshipType === "group" ? "group" : "oneOnOne",
+        },
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("SOLD_OUT")) {
+        return NextResponse.json(
+          { error: "This mentorship is sold out. Join the waitlist or check back later." },
+          { status: 409 }
+        );
+      }
+      throw error;
+    }
 
     if (!order) {
       return NextResponse.json({ error: "Failed to create order" }, { status: 500 });
@@ -270,6 +287,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           pack_id: packId,
         },
         allow_promotion_codes: discounts.length === 0,
+        // Match the 35-minute inventory hold (30-minute session + margin).
+        // Derive it from the order's fixed creation time, not `now`: a retry
+        // within 60s reuses the same order and idempotency key, and Stripe
+        // rejects an identical request whose parameters changed.
+        expires_at:
+          Math.floor((order._creationTime ?? Date.now()) / 1000) + 32 * 60,
       };
 
       if (discounts.length > 0) {
@@ -304,6 +327,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await convex.mutation(api.orders.updateOrder, {
             id: orderId as Id<"orders">,
             status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
           });
         } catch (updateError) {
           console.error(`Failed to update order ${orderId} to failed:`, updateError);
@@ -357,6 +381,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           await convex.mutation(api.orders.updateOrder, {
             id: orderId as Id<"orders">,
             status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
             failureCode: error.code ?? "clerk_error",
             failureMessage: "Clerk user creation failed during checkout",
           });
@@ -386,6 +411,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         await convex.mutation(api.orders.updateOrder, {
           id: orderId as Id<"orders">,
           status: "failed",
+            serviceKey: process.env.CONVEX_HTTP_KEY,
           failureCode: failure.code ?? undefined,
           failureMessage: failure.details.length
             ? `${failure.message} (${failure.details.join("; ")})`.slice(0, 500)

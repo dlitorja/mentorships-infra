@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
-import { createNotification } from "./notificationsCenter";
+import { releaseSeatCore } from "./lib/seatLifecycle";
 
 /**
  * Reads the caller's private alias for a workspace, returning `null`
@@ -575,49 +575,14 @@ export const updateSeatReservation = internalMutation({
  * Refunds call the pack-keyed variant: a refunded pack must free the seat
  * and close the workspace, which the admin refund path previously never did.
  */
-/**
- * Writes the student-facing "seat ended" notification once per seat.
- *
- * Both release paths must call this: `releaseSeatImpl` (admin/refund/expiry
- * sweep) and `releaseSeatById` (the hourly `checkSeatExpiration` action).
- * Missing it on the sweep path left normal grace expiry silent.
- */
-async function notifySeatReleased(
-  ctx: MutationCtx,
-  seat: Pick<Doc<"seatReservations">, "_id" | "userId">
-): Promise<void> {
-  await createNotification(ctx, {
-    userId: seat.userId,
-    kind: "seat_released",
-    title: "Your mentorship seat has ended",
-    body: "You can rejoin at any time by purchasing a new session pack.",
-    href: "/instructors",
-    dedupeKey: `seat_released:${seat._id}`,
-  });
-}
-
+// The seat-release implementation lives in `lib/seatLifecycle.ts` so every
+// lifecycle (sweep, admin close, rollover, refund) returns inventory exactly
+// once. This wrapper preserves the original return shape.
 async function releaseSeatImpl(
   ctx: MutationCtx,
   seatId: Id<"seatReservations">
 ) {
-  const seat = await ctx.db.get(seatId);
-  if (!seat) {
-    throw new Error("Seat reservation not found");
-  }
-
-  await ctx.db.patch(seatId, { status: "released" });
-
-  const workspaces = await ctx.db
-    .query("workspaces")
-    .withIndex("by_seatReservationId", (q) => q.eq("seatReservationId", seatId))
-    .collect();
-
-  for (const workspace of workspaces) {
-    await ctx.db.patch(workspace._id, { endedAt: Date.now() });
-  }
-
-  await notifySeatReleased(ctx, seat);
-
+  await releaseSeatCore(ctx, seatId);
   return await ctx.db.get(seatId);
 }
 
@@ -654,8 +619,15 @@ export const releaseSeatBySessionPackId = internalMutation({
       return { released: false, reason: "already_released" as const };
     }
 
-    await releaseSeatImpl(ctx, seat._id);
-    return { released: true, seatId: seat._id };
+    const result = await releaseSeatCore(ctx, seat._id, {
+      endWorkspaces: true,
+      reason: "refund",
+    });
+    return {
+      released: result.released,
+      seatId: seat._id,
+      inventoryRestored: result.inventoryRestored,
+    };
   },
 });
 
@@ -814,10 +786,13 @@ export const getSeatBySessionPackId = internalQuery({
 export const releaseSeatById = internalMutation({
   args: { seatId: v.id("seatReservations") },
   handler: async (ctx, args) => {
-    const seat = await ctx.db.get(args.seatId);
-    await ctx.db.patch(args.seatId, { status: "released" });
-    if (seat) await notifySeatReleased(ctx, seat);
-    return { success: true };
+    // The hourly sweep historically did not end workspaces; keep that and
+    // only add the inventory return.
+    const result = await releaseSeatCore(ctx, args.seatId, {
+      endWorkspaces: false,
+      reason: "expired",
+    });
+    return { success: true, ...result };
   },
 });
 

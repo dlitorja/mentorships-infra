@@ -1238,7 +1238,14 @@ export default defineSchema({
       v.literal("manual_update"),
       v.literal("kajabi_purchase"),
       // Native checkout purchase; idempotent on the payment id.
-      v.literal("checkout_purchase")
+      v.literal("checkout_purchase"),
+      // A unit taken at order creation (before payment).
+      v.literal("hold_reserved"),
+      // A held unit returned when a checkout/order is abandoned or expires.
+      v.literal("hold_released"),
+      // A unit returned when a seat is released (expiry sweep, admin close,
+      // rollover, or refund close-out). Exactly once per seat lifecycle.
+      v.literal("seat_released")
     ),
     oldValue: v.number(),
     newValue: v.number(),
@@ -1261,6 +1268,34 @@ export default defineSchema({
     .index("by_instructorSlug", ["instructorSlug"])
     .index("by_legacyId", ["legacyId"])
     .index("by_purchaseId", ["purchaseId"]),
+
+  /**
+   * Time-boxed inventory reservation created with the order, so two buyers
+   * cannot both pay for the last seat.
+   *
+   * `oneOnOneInventory` / `groupInventory` are decremented when the hold is
+   * created and returned exactly once when it is released. Fulfilment marks
+   * the hold `consumed` instead of decrementing again. Indexed by order for
+   * idempotency, and by status+expiry for the release sweep.
+   */
+  inventoryHolds: defineTable({
+    orderId: v.id("orders"),
+    instructorId: v.id("instructors"),
+    mentorshipType: v.union(v.literal("oneOnOne"), v.literal("group")),
+    status: v.union(
+      v.literal("held"),
+      v.literal("consumed"),
+      v.literal("released")
+    ),
+    expiresAt: v.number(),
+    createdAt: v.number(),
+    consumedAt: v.optional(v.number()),
+    /** `expired`, `canceled`, `checkout_failed`, `refund`, ... */
+    releasedReason: v.optional(v.string()),
+  })
+    .index("by_orderId", ["orderId"])
+    .index("by_status_expiresAt", ["status", "expiresAt"])
+    .index("by_instructorId_status", ["instructorId", "status"]),
 
   studentSessionCounts: defineTable({
     userId: v.string(),

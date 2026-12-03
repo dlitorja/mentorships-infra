@@ -4,6 +4,8 @@ import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
+import { releaseSeatCore } from "./lib/seatLifecycle";
+import { restoreInventoryForPack } from "./lib/inventory";
 
 /** Returns a session pack by its ID, or null if not authenticated. */
 export const getSessionPackById = query({
@@ -857,8 +859,15 @@ export const rolloverPriorPacks = internalMutation({
 
       if (seat && seat.status !== "released") {
         // Status only: the workspace is shared with the new seat, so ending it
-        // would close the thread the student is meant to keep using.
-        await ctx.db.patch(seat._id, { status: "released" });
+        // would close the thread the student is meant to keep using. The
+        // inventory unit is returned exactly once by the core.
+        await releaseSeatCore(ctx, seat._id, {
+          endWorkspaces: false,
+          reason: "rollover",
+          // The student is continuing on the new pack; do not tell them
+          // their seat ended.
+          notify: false,
+        });
       }
     }
 
@@ -876,43 +885,22 @@ export const rolloverPriorPacks = internalMutation({
   },
 });
 
-async function releasePackSeat(ctx: MutationCtx, sessionPackId: Id<"sessionPacks">) {
+async function releasePackSeat(
+  ctx: MutationCtx,
+  sessionPackId: Id<"sessionPacks">,
+  reason = "refund"
+) {
   const seat = await ctx.db
     .query("seatReservations")
     .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", sessionPackId))
     .first();
-  if (!seat || seat.status === "released") return false;
-
-  await ctx.db.patch(seat._id, { status: "released" });
-  const workspaces = await ctx.db
-    .query("workspaces")
-    .withIndex("by_seatReservationId", (q) => q.eq("seatReservationId", seat._id))
-    .collect();
-  for (const workspace of workspaces) {
-    await ctx.db.patch(workspace._id, { endedAt: Date.now() });
+  if (!seat || seat.status === "released") {
+    return { released: false, inventoryRestored: false };
   }
-  return true;
-}
-
-async function restoreInventoryOnce(ctx: MutationCtx, pack: Doc<"sessionPacks">) {
-  const instructor = await ctx.db.get(pack.instructorId);
-  if (!instructor) return false;
-
-  let type = pack.mentorshipType;
-  if (!type) {
-    const products = await ctx.db
-      .query("products")
-      .withIndex("by_instructorId", (q) => q.eq("instructorId", pack.instructorId as any))
-      .collect();
-    const match = products.find((p) => p.sessionsPerPack === pack.totalSessions);
-    type = match?.mentorshipType === "group" ? "group" : "oneOnOne";
-  }
-
-  const field = type === "group" ? "groupInventory" : "oneOnOneInventory";
-  await ctx.db.patch(instructor._id, {
-    [field]: (instructor[field] ?? 0) + 1,
-  } as Partial<Doc<"instructors">>);
-  return true;
+  return await releaseSeatCore(ctx, seat._id, {
+    endWorkspaces: true,
+    reason,
+  });
 }
 
 /**
@@ -970,7 +958,9 @@ export const closeOutRefund = internalMutation({
       }
 
       await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
-      const inventoryRestored = await restoreInventoryOnce(ctx, pack);
+      // This pack's seat was released when it rolled over; return its unit
+      // directly (the release key makes a repeat a no-op).
+      const inventoryRestored = await restoreInventoryForPack(ctx, pack, "refund");
       return { alreadyClosed: false, closed: true, seatReleased: false, inventoryRestored };
     }
 
@@ -1001,14 +991,32 @@ export const closeOutRefund = internalMutation({
         };
       }
 
-      const seatReleased = await releasePackSeat(ctx, pack._id);
-      const inventoryRestored = await restoreInventoryOnce(ctx, pack);
-      return { alreadyClosed: false, closed: true, seatReleased, inventoryRestored };
+      const seatResult = await releasePackSeat(ctx, pack._id, "refund");
+      // Also call the restore directly: a legacy pack whose seat was released
+      // by the pre-W2 sweep never returned its unit, and `releasePackSeat`
+      // short-circuits on an already-released seat. The release key makes this
+      // a no-op when the seat transition already restored it.
+      const inventoryRestored =
+        seatResult.inventoryRestored ||
+        (await restoreInventoryForPack(ctx, pack, "refund"));
+      return {
+        alreadyClosed: false,
+        closed: true,
+        seatReleased: seatResult.released,
+        inventoryRestored,
+      };
     }
 
     await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
-    const seatReleased = await releasePackSeat(ctx, pack._id);
-    const inventoryRestored = await restoreInventoryOnce(ctx, pack);
-    return { alreadyClosed: false, closed: true, seatReleased, inventoryRestored };
+    const seatResult = await releasePackSeat(ctx, pack._id, "refund");
+    const inventoryRestored =
+      seatResult.inventoryRestored ||
+      (await restoreInventoryForPack(ctx, pack, "refund"));
+    return {
+      alreadyClosed: false,
+      closed: true,
+      seatReleased: seatResult.released,
+      inventoryRestored,
+    };
   },
 });

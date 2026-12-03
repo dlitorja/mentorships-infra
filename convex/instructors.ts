@@ -5,6 +5,12 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
 import { writeAuditLog } from "./auditLog";
+import {
+  consumeHoldForOrder,
+  inventoryField,
+  releaseHoldForOrder,
+  type InventoryType,
+} from "./lib/inventory";
 
 /**
  * True if `id` matches the Clerk user ID format. Clerk user IDs always
@@ -3695,14 +3701,16 @@ export const checkSeatAvailability = query({
       )
       .collect();
 
-    const maxSeats = instructor.oneOnOneInventory ?? 0;
+    // `oneOnOneInventory` is REMAINING SELLABLE (D-1), not capacity. The old
+    // `capacity - activeSeats` subtraction double-counted every sale. Keep the
+    // response shape; `maxSeats` now reports the same remaining number.
+    const remainingSeats = Math.max(0, instructor.oneOnOneInventory ?? 0);
     const activeCount = activeSeats.length;
-    const remainingSeats = Math.max(0, maxSeats - activeCount);
 
     return {
       available: remainingSeats > 0,
       activeSeats: activeCount,
-      maxSeats,
+      maxSeats: remainingSeats,
       remainingSeats,
     };
   },
@@ -3728,8 +3736,18 @@ export const incrementOneOnOneSeat = mutation({
     const instructor = await ctx.db.get(args.id);
     if (!instructor) throw new Error("Instructor not found");
 
-    await ctx.db.patch(args.id, {
-      oneOnOneInventory: (instructor.oneOnOneInventory ?? 0) + 1,
+    const oldValue = instructor.oneOnOneInventory ?? 0;
+    await ctx.db.patch(args.id, { oneOnOneInventory: oldValue + 1 });
+    // Log the manual change so the nightly drift audit does not report a
+    // phantom mismatch between the stored value and the ledger.
+    await ctx.db.insert("inventoryChangeLog", {
+      instructorSlug: instructor.slug ?? String(instructor._id),
+      mentorshipType: "oneOnOne",
+      changeType: "manual_update",
+      oldValue,
+      newValue: oldValue + 1,
+      changedAt: Date.now(),
+      source: `admin:${identity.subject}`,
     });
     return await ctx.db.get(args.id);
   },
@@ -3754,6 +3772,9 @@ export const updateInstructorInventory = mutation({
     if (user?.role !== "admin") throw new Error("Forbidden");
 
     const { id, ...updates } = args;
+    const instructor = await ctx.db.get(id);
+    if (!instructor) throw new Error("Instructor not found");
+
     const filteredUpdates: Record<string, number> = {};
     if (updates.oneOnOneInventory !== undefined) filteredUpdates.oneOnOneInventory = updates.oneOnOneInventory;
     if (updates.groupInventory !== undefined) filteredUpdates.groupInventory = updates.groupInventory;
@@ -3761,6 +3782,27 @@ export const updateInstructorInventory = mutation({
 
     if (Object.keys(filteredUpdates).length === 0) {
       throw new Error("No valid fields to update");
+    }
+
+    // Log inventory edits (not maxActiveStudents) so the drift audit stays
+    // meaningful.
+    for (const [field, type] of [
+      ["oneOnOneInventory", "oneOnOne"],
+      ["groupInventory", "group"],
+    ] as const) {
+      const next = filteredUpdates[field];
+      if (next === undefined) continue;
+      const prev = (instructor[field] as number | undefined) ?? 0;
+      if (next === prev) continue;
+      await ctx.db.insert("inventoryChangeLog", {
+        instructorSlug: instructor.slug ?? String(instructor._id),
+        mentorshipType: type,
+        changeType: "manual_update",
+        oldValue: prev,
+        newValue: next,
+        changedAt: Date.now(),
+        source: `admin:${identity.subject}`,
+      });
     }
 
     await ctx.db.patch(id, { ...filteredUpdates, updatedAt: Date.now() });
@@ -4657,3 +4699,144 @@ type StudentInvitationDoc = {
   deletedAt?: number;
   legacyId?: string;
 };
+
+// ---------------------------------------------------------------------------
+// Inventory holds (W2)
+// ---------------------------------------------------------------------------
+
+/**
+ * Consumes the reservation created with the order. Called by both fulfilment
+ * workers after the pack/seat exist. Does not decrement again; a legacy order
+ * with no hold falls back to the old decrement-once path.
+ */
+export const consumeInventoryHold = internalMutation({
+  args: {
+    orderId: v.id("orders"),
+    instructorId: v.id("instructors"),
+    type: v.union(v.literal("oneOnOne"), v.literal("group")),
+    purchaseId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    return await consumeHoldForOrder(ctx, {
+      orderId: args.orderId,
+      instructorId: args.instructorId,
+      type: args.type as InventoryType,
+      purchaseId: args.purchaseId,
+    });
+  },
+});
+
+/** Returns a held unit for an abandoned/canceled/failed order. */
+export const releaseInventoryHold = internalMutation({
+  args: { orderId: v.id("orders"), reason: v.string() },
+  handler: async (ctx, args) => {
+    return await releaseHoldForOrder(ctx, args.orderId, args.reason);
+  },
+});
+
+/**
+ * Releases holds whose TTL elapsed while the order never became paid.
+ * A paid order is skipped: its worker consumes the hold, and a missed
+ * consume is surfaced by the drift audit rather than silently resold.
+ */
+export const releaseExpiredHolds = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const expired = await ctx.db
+      .query("inventoryHolds")
+      .withIndex("by_status_expiresAt", (q) =>
+        q.eq("status", "held").lt("expiresAt", now)
+      )
+      .collect();
+
+    let released = 0;
+    for (const hold of expired) {
+      const order = await ctx.db.get(hold.orderId);
+      if (order?.status === "paid") continue;
+      const result = await releaseHoldForOrder(ctx, hold.orderId, "expired");
+      if (result.released) released++;
+    }
+
+    return { expired: expired.length, released };
+  },
+});
+
+/**
+ * Compares each instructor's stored inventory with the latest ledger value.
+ * A mismatch means a path moved the number without logging it (or vice
+ * versa). Intended for the nightly audit, not a hot path.
+ */
+type InventoryDriftRow = {
+  instructorId: Id<"instructors">;
+  instructorSlug: string;
+  type: InventoryType;
+  current: number;
+  expected: number;
+  lastChangeAt: number;
+};
+
+export const getInventoryDrift = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<InventoryDriftRow[]> => {
+    const instructors = await ctx.db.query("instructors").collect();
+    const drift: InventoryDriftRow[] = [];
+
+    for (const inst of instructors) {
+      if (inst.deletedAt) continue;
+      const slug = inst.slug ?? String(inst._id);
+      const rows = await ctx.db
+        .query("inventoryChangeLog")
+        .withIndex("by_instructorSlug", (q) => q.eq("instructorSlug", slug))
+        .collect();
+
+      for (const type of ["oneOnOne", "group"] as const) {
+        const typed = rows.filter((row) => row.mentorshipType === type);
+        if (typed.length === 0) continue;
+
+        // Multiple rows can share a timestamp (one mutation releasing several
+        // units). If ANY row at the latest timestamp equals the stored value,
+        // the last write is consistent; comparing an arbitrary intermediate
+        // row would report a phantom drift.
+        const latestAt = typed.reduce(
+          (max, row) => Math.max(max, row.changedAt),
+          0
+        );
+        const latestRows = typed.filter((row) => row.changedAt === latestAt);
+        const current =
+          (inst[inventoryField(type)] as number | undefined) ?? 0;
+
+        if (latestRows.some((row) => row.newValue === current)) continue;
+
+        const expected = latestRows[latestRows.length - 1].newValue;
+        if (expected !== current) {
+          drift.push({
+            instructorId: inst._id,
+            instructorSlug: slug,
+            type,
+            current,
+            expected,
+            lastChangeAt: latestAt,
+          });
+        }
+      }
+    }
+
+    return drift;
+  },
+});
+
+/** Nightly drift audit; logs when the ledger and stored values disagree. */
+export const auditInventoryDrift = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ drift: number }> => {
+    const drift: InventoryDriftRow[] = await ctx.runQuery(
+      internal.instructors.getInventoryDrift,
+      {}
+    );
+    if (drift.length > 0) {
+      console.error("Inventory drift detected", drift);
+    }
+    return { drift: drift.length };
+  },
+});

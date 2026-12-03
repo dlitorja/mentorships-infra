@@ -240,6 +240,10 @@ Implement the refund-by-state table in §7.2. Add explicit branches in `closeOut
 
 **Acceptance (audit's own):** set `oneOnOneInventory=1`; run two complete purchases concurrently for the same instructor; exactly one paid order ends with an active pack/seat, the other is refused before payment (or failed+refunded if it races past checkout); then refund the winner and assert inventory is exactly 1.
 
+**Implemented (this PR).** `inventoryHolds` is created inside the order mutation, so the check-and-decrement is atomic and a lost race returns 409 before the buyer reaches the provider. Fulfilment consumes the hold instead of decrementing again; abandon/failure/cancel releases it; a 5-minute sweep releases expired holds for unpaid orders. `releaseSeatCore` is now the single seat-release path (sweep, admin close, rollover, refund) and returns the unit exactly once, guarded by a `seat-release:<packId>` ledger row; refund close-out no longer restores unconditionally (A6). Admin inventory edits are logged. `checkSeatAvailability` now reports remaining-sellable. A nightly drift audit compares stored inventory with the latest ledger value.
+
+Defaults: hold TTL **35 minutes** (30 + a 5-minute margin over the 31-minute Stripe session), expiry sweep every **5 minutes**. Known follow-ups: a late capture whose hold was resold fails loudly and needs the W4 refund path; `closeOutRefund` still ends shared workspaces for carried-credit packs (pre-existing).
+
 **Risk:** the 30-minute hold can expire during a slow provider checkout. Mitigation: Stripe session `expires_at = 30 min`; PayPal capture re-verifies the hold and falls back to (4).
 
 ---
