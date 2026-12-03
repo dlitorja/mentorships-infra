@@ -16,9 +16,8 @@ import {
 import { Loader2, Check, CreditCard, Wallet } from "lucide-react";
 import Link from "next/link";
 import { createCheckoutSession, createPayPalCheckoutSession } from "@/lib/queries/api-client";
-import { usePublicInstructorBySlug } from "@/lib/queries/convex/use-instructors";
+import { useCheckoutInstructorBySlug } from "@/lib/queries/convex/use-instructors";
 import { useProductsByInstructorId, usePublicActiveProducts, type Product } from "@/lib/queries/convex/use-products";
-import { type PublicInstructor } from "@/lib/queries/convex/use-instructors";
 import { Id } from "@/convex/_generated/dataModel";
 import { clsx } from "clsx";
 import { useUser } from "@clerk/nextjs";
@@ -41,11 +40,17 @@ function CheckoutContent(): React.JSX.Element {
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; fullName?: string }>({});
 
-  const { data: instructorData, isLoading: isLoadingInstructor } = usePublicInstructorBySlug(
+  // Checkout resolves instructors WITHOUT the public-listing filter. An
+  // unlisted instructor is "not publicly displayed", not "not sellable"
+  // (D-6): instructors who mentor privately still take students, and existing
+  // students renew by direct link. The result carries `available`, so an
+  // inactive instructor produces a clear message instead of "Failed to load
+  // products".
+  const { data: instructorData, isLoading: isLoadingInstructor } = useCheckoutInstructorBySlug(
     instructorSlug || ""
   );
 
-  const instructor: PublicInstructor | undefined = instructorData ?? undefined;
+  const instructor = instructorData ?? undefined;
   const instructorId = instructor?.instructorId;
 
   const {
@@ -180,6 +185,11 @@ function CheckoutContent(): React.JSX.Element {
   const isLoading = instructorSlug ? (isLoadingInstructor || isLoadingProducts) : isLoadingProducts;
   const instructorName = instructor?.name;
 
+  const instructorNotFound =
+    Boolean(instructorSlug) && !isLoadingInstructor && instructorData === null;
+  const instructorUnavailable =
+    Boolean(instructorSlug) && !isLoadingInstructor && instructor?.available === false;
+
   if (isLoading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
@@ -191,6 +201,59 @@ function CheckoutContent(): React.JSX.Element {
           <CardContent>
             <div className="flex items-center justify-center py-8">
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (instructorNotFound) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
+        <Card className="max-w-2xl w-full">
+          <CardHeader>
+            <CardTitle>Checkout</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-muted-foreground">
+              This instructor isn&apos;t available for checkout. The link may be
+              out of date, or the instructor may have left the platform.
+            </p>
+            <Button asChild variant="outline">
+              <Link href="/instructors">Browse instructors</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (instructorUnavailable) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
+        <Card className="max-w-2xl w-full">
+          <CardHeader>
+            <CardTitle>Checkout</CardTitle>
+            <CardDescription>
+              {instructorName ? `${instructorName} is currently unavailable` : "Currently unavailable"}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-muted-foreground">
+              This instructor isn&apos;t accepting new students right now. If
+              you already have a pack with them, you can still book from your
+              dashboard.
+            </p>
+            <div className="flex gap-3">
+              {instructor?.isListed ? (
+                <Button asChild variant="outline">
+                  <Link href={`/instructors/${instructorSlug}`}>View profile</Link>
+                </Button>
+              ) : null}
+              <Button asChild variant="outline">
+                <Link href="/instructors">Browse instructors</Link>
+              </Button>
             </div>
           </CardContent>
         </Card>

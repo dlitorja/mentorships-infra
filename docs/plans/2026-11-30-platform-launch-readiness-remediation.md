@@ -21,7 +21,8 @@
 | P-4 | DNS / domain-move owner (Cloudflare?) | Operator confirms | W7 Phases 1–2 |
 | P-5 | Cutover window + customer comms channel | Pick a low-traffic 30-minute window | W7 Phase 2 |
 | P-6 | Confirm `dev.` becomes a permanent 301 → production | Yes (never serve test creds on a customer bookmark) | W7 Phase 2 |
-| P-7 | `PAYPAL_WEBHOOK_ID` live verification (Peter holds login) | Verify before launch | P0-4 |
+| P-7 | ~~`PAYPAL_WEBHOOK_ID` live verification~~ **RESOLVED 2026-12-02** — Live webhook created and id updated in the Worker + Vercel | — | P0-4 |
+| P-11 | **Create live Stripe keys + a live webhook endpoint in `acct_1SbMQzPDfvNtCoOW`**; Production env only | Required before cutover; none exist today | cutover |
 | P-8 | Clerk Pro + 90-day session lifetime | Buy Pro; set 90 days after upgrade | D-7 |
 | P-9 | Discord `ALERT_WEBHOOK_URL` (Production + Staging secrets) | Create channel + webhook, add in Vercel, redeploy | W6 |
 | P-10 | Marketing route redirect map | Build before removing the marketing project | W7 Phase 3 |
@@ -29,6 +30,15 @@
 Full detail for P-2…P-6 and P-10: [`docs/runbooks/environment-cutover.md`](../runbooks/environment-cutover.md) §5.
 
 ---
+
+### 0.2 Post-merge verification — 2026-12-02
+
+- **W1 money correctness merged (#1094, `de662d4e`) and verified live.** All four acceptance tests passed on `dev.`: PayPal double-submit partial refund (one refund, one receipt, one webhook), capture replay after refund (order stays `refunded`, no new pack/seat), Stripe 50 % promo (charged = order = payment = email = $10), and two $10 partials with duplicate `charge.refunded` deliveries (exactly two receipts, total stays $20). PayPal used live money, fully refunded; Stripe ran in test mode.
+- **P0-4 resolved.** The Live PayPal app had zero webhooks, so the stored id could not have been valid. A Live webhook was created and `PAYPAL_WEBHOOK_ID` updated in the Worker and Vercel `Production` + `Preview`; `/api/health/paypal` reports healthy/live. Follow-ups: the Worker stores a single id, so sandbox deliveries now fail Worker verification (dual-id support is a follow-up), and P1-12 (health verifies the id belongs to the configured mode) remains open.
+- **Stripe test repointed (option b).** New sandbox `acct_1SbMRJA4l1a5LDm7` under live `acct_1SbMQzPDfvNtCoOW`; new test keys + webhook endpoint `we_1Td9D7A4l1a5LDm7vCnYgsIJ`; Vercel Production + Preview updated and redeployed; test catalog recreated (old `stripePriceId` values pointed at the old sandbox, as predicted). **Live keys still do not exist** — P-11.
+- **P1-2 confirmed and fixed.** An unlisted-but-active instructor's checkout failed at product load, because checkout resolved the instructor through the public (listed-only) query. `getCheckoutInstructorBySlug` now resolves unlisted instructors and reports `available` from `isActive`; `getPublicProductById` enforces the instructor's `isActive`/deleted state for purchasing and fulfilment. `isListed` never gates a sale.
+- **Health sub-paths made public.** `/api/health(.*)` is now in the proxy's public matcher (and excluded from rate limiting) so monitoring can reach `/api/health/stripe` and `/api/health/paypal`. They expose mode and endpoint counts, never URLs or secrets.
+- **Cleanup.** 28 unpaid pending orders cancelled; test packs deactivated; inventory 1:1 = 6; dev remains on live PayPal + Stripe test (new sandbox).
 
 ## 0. Verdict
 
