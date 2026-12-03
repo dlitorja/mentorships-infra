@@ -1469,12 +1469,18 @@ type InstructorListItem = {
   createdAt?: number;
   deletedAt?: number;
   isCompletelySoldOut?: boolean;
+  /** False when the instructor exists but is not accepting new students. */
+  available?: boolean;
 };
 
 async function toInstructorListItem(
   ctx: QueryCtx,
   inst: Doc<"instructors">,
-  extra?: { isCompletelySoldOut?: boolean; activeStudentCount?: number }
+  extra?: {
+    isCompletelySoldOut?: boolean;
+    activeStudentCount?: number;
+    available?: boolean;
+  }
 ): Promise<InstructorListItem> {
   const profileImageUrl = await getFreshProfileUrl(
     ctx,
@@ -1502,6 +1508,7 @@ async function toInstructorListItem(
     createdAt: inst._creationTime,
     deletedAt: inst.deletedAt,
     isCompletelySoldOut: extra?.isCompletelySoldOut,
+    available: extra?.available ?? inst.isActive !== false,
   };
 }
 
@@ -1549,11 +1556,14 @@ export const getPublicInstructors = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const limit = args.limit ?? DEFAULT_INSTRUCTOR_LIST_LIMIT;
-    // Fetch non-deleted, active instructors. Treat undefined isActive as active (legacy data).
+    // Fetch non-deleted, publicly listed instructors. `isActive === false`
+    // is intentionally INCLUDED: a listed instructor who is paused should be
+    // visible as "currently unavailable" (D-6), not silently disappear.
+    // `isListed === false` stays hidden (private/secret instructors and rows
+    // being retired before deletion).
     const publicVisible = await ctx.db
       .query("instructors")
       .withIndex("by_deletedAt", (q) => q.eq("deletedAt", undefined))
-      .filter((q) => q.neq(q.field("isActive"), false))
       .filter((q) => q.neq(q.field("isListed"), false))
       .take(limit);
 
@@ -1586,7 +1596,10 @@ export const getPublicInstructors = query({
           });
         }
 
-        return toInstructorListItem(ctx, inst, { isCompletelySoldOut });
+        return toInstructorListItem(ctx, inst, {
+          isCompletelySoldOut,
+          available: inst.isActive !== false,
+        });
       })
     );
   },

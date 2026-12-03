@@ -19,7 +19,7 @@ function getPriorityIds(instructors: PublicInstructor[]): Set<string> {
   );
 }
 
-function InstructorCardImage({ instructor, priority, soldOut }: { instructor: PublicInstructor; priority: boolean; soldOut: boolean }) {
+function InstructorCardImage({ instructor, priority, soldOut, unavailable }: { instructor: PublicInstructor; priority: boolean; soldOut: boolean; unavailable: boolean }) {
   const [hasError, setHasError] = useState(false);
   // Use an in-repo SVG placeholder that always exists
   const placeholder = "/placeholder-instructor.svg";
@@ -43,7 +43,15 @@ function InstructorCardImage({ instructor, priority, soldOut }: { instructor: Pu
         priority={priority}
         onError={() => setHasError(true)}
       />
-      {soldOut && (
+      {unavailable && (
+        <div
+          aria-label='Currently unavailable'
+          className='absolute top-2 left-2 bg-amber-600/90 text-white text-xs font-semibold px-2 py-1 rounded shadow-sm'
+        >
+          UNAVAILABLE
+        </div>
+      )}
+      {soldOut && !unavailable && (
         <div
           aria-label='Sold out'
           className='absolute top-2 right-2 bg-red-600/90 text-white text-xs font-semibold px-2 py-1 rounded shadow-sm'
@@ -61,19 +69,28 @@ export function InstructorGrid(): React.JSX.Element {
   );
 
   const priorityIds = getPriorityIds(instructors);
+  // Keep paused instructors visible but after the available roster.
+  const ordered = [...instructors].sort(
+    (a, b) => Number(a.available === false) - Number(b.available === false)
+  );
 
   useEffect(() => {
-    sessionStorage.setItem('instructorOrder', JSON.stringify(instructors.map((i) => i.slug)));
-  }, [instructors]);
+    sessionStorage.setItem('instructorOrder', JSON.stringify(ordered.map((i) => i.slug)));
+  }, [ordered]);
 
   return (
     <div className='grid gap-8 md:grid-cols-2 lg:grid-cols-3'>
-      {instructors.map((instructor) => (
+      {ordered.map((instructor) => (
         <div
           key={instructor._id}
           className='flex flex-col'
         >
-          <InstructorCardImage instructor={instructor} priority={priorityIds.has(instructor._id)} soldOut={Boolean(instructor.isCompletelySoldOut)} />
+          <InstructorCardImage
+            instructor={instructor}
+            priority={priorityIds.has(instructor._id)}
+            soldOut={Boolean(instructor.isCompletelySoldOut)}
+            unavailable={instructor.available === false}
+          />
 
           <div className='pt-4 text-center'>
             <h3 className='text-lg font-bold uppercase tracking-wide'>{instructor.name}</h3>

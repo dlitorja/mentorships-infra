@@ -21,6 +21,8 @@ export type PublicInstructor = {
   isNew?: boolean;
   isListed?: boolean;
   isCompletelySoldOut?: boolean;
+  /** False when the instructor exists but is not accepting new students. */
+  available?: boolean;
   oneOnOneInventory?: number;
   groupInventory?: number;
   deletedAt?: number;
