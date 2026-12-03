@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -69,9 +69,14 @@ export function InstructorGrid(): React.JSX.Element {
   );
 
   const priorityIds = getPriorityIds(instructors);
-  // Keep paused instructors visible but after the available roster.
-  const ordered = [...instructors].sort(
-    (a, b) => Number(a.available === false) - Number(b.available === false)
+  // Keep paused instructors visible but after the available roster. Memoized
+  // so the storage effect below does not run on every render.
+  const ordered = useMemo(
+    () =>
+      [...instructors].sort(
+        (a, b) => Number(a.available === false) - Number(b.available === false)
+      ),
+    [instructors]
   );
 
   useEffect(() => {
