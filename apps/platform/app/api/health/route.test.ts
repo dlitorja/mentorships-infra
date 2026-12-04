@@ -7,6 +7,7 @@ const keys = [
   "UPSTASH_REDIS_REST_URL",
   "UPSTASH_REDIS_REST_TOKEN",
   "ALERT_WEBHOOK_URL",
+  "VERCEL_GIT_COMMIT_SHA",
 ] as const;
 const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
 
@@ -45,6 +46,15 @@ describe("GET /api/health", () => {
     expect(serialized).not.toContain("axiom-secret-token");
     expect(serialized).not.toContain("upstash-secret-token");
     expect(serialized).not.toContain("discord.example");
+  });
+
+  it("reports the deployed commit without any secret material", async () => {
+    setEnv({ VERCEL_GIT_COMMIT_SHA: "abc123def456" });
+
+    const res = await GET();
+    const body = await res.json();
+
+    expect(body.data.commit).toBe("abc123def456");
   });
 
   it("reports missing integrations honestly", async () => {

@@ -1,0 +1,144 @@
+name: Deploy on Staging
+
+# After CI passes on `staging`, deploy the Convex functions to the staging
+# deployment and let the Vercel `staging` custom environment build the app.
+#
+# Order matters: Convex goes first so the app build does not point at a stale
+# schema. Vercel's Git integration normally creates the staging deployment
+# from the push itself; this workflow only falls back to a deploy hook when no
+# deployment exists yet. Nothing here touches production credentials.
+#
+# W7b (operator) is the enabling step: second Convex project + deploy key,
+# Vercel custom environment bound to `staging`, and optionally the hook/URL
+# below. Until then the missing pieces are warnings, not failures, so merging
+# this workflow does not red-X anything.
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: |
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'staging'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-on-staging
+      cancel-in-progress: false
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY_STAGING }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      # setup-pnpm must not see the production deploy key; the installer has no
+      # codegen step today, but keep the boundary explicit.
+      - uses: ./.github/actions/setup-pnpm
+        env:
+          CONVEX_DEPLOY_KEY: ""
+          CONVEX_DEPLOYMENT: ""
+
+      - name: Deploy Convex to staging
+        if: env.CONVEX_DEPLOY_KEY != ''
+        run: pnpm exec convex deploy --yes
+
+      - name: Skip Convex deploy (staging key not configured)
+        if: env.CONVEX_DEPLOY_KEY == ''
+        run: |
+          echo "::warning::CONVEX_DEPLOY_KEY_STAGING is not configured. Add the staging Convex deploy key in W7b; staging currently has no isolated backend."
+
+      - name: Check for an existing staging deployment for this commit
+        id: check
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "No VERCEL_TOKEN; cannot pre-check for a Git-integration deployment."
+            exit 0
+          fi
+          resp=$(curl -sf -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v6/deployments?app=mentorships-infra-platform&sha=${SHA}&limit=20") \
+            || resp='{"deployments":[]}'
+          parsed=$(node -e '
+            const j = JSON.parse(process.argv[1]);
+            const deps = Array.isArray(j.deployments) ? j.deployments : [];
+            const state = (d) => d.readyState || d.state || "";
+            const ready = deps.filter((d) => state(d) === "READY").length;
+            const pending = deps.filter((d) =>
+              ["BUILDING", "QUEUED", "INITIALIZING"].includes(state(d))
+            ).length;
+            console.log(`${ready} ${pending}`);
+          ' "$resp" 2>/dev/null) || parsed="0 0"
+          read -r ready pending <<< "$parsed" || true
+          ready="${ready:-0}"; pending="${pending:-0}"
+          case "$ready" in ''|*[!0-9]*) ready=0;; esac
+          case "$pending" in ''|*[!0-9]*) pending=0;; esac
+          echo "deployments for ${SHA}: ready=${ready} pending=${pending}"
+          # A READY or in-flight deployment for this exact SHA means the Git
+          # integration is already handling it; do not start a duplicate.
+          if [ "$ready" -gt 0 ] || [ "$pending" -gt 0 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger the staging deploy hook
+        if: steps.check.outputs.exists != 'true'
+        env:
+          STAGING_HOOK: ${{ secrets.VERCEL_STAGING_PLATFORM_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$STAGING_HOOK" ]; then
+            echo "::warning::No staging deployment exists for $SHA and VERCEL_STAGING_PLATFORM_DEPLOY_HOOK_URL is not set. Bind the Vercel 'staging' custom environment to the staging branch (W7b) or add the hook."
+            exit 0
+          fi
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$STAGING_HOOK")
+          echo "Staging deploy hook HTTP status: $code"
+          if [ "$code" != "200" ] && [ "$code" != "201" ] && [ "$code" != "202" ]; then
+            echo "::error::Staging deploy hook failed with status $code"
+            exit 1
+          fi
+
+      # A 200 from the alias is not proof the requested commit is live: an
+      # older healthy deployment can still answer. `/api/health` reports
+      # VERCEL_GIT_COMMIT_SHA, so wait for that exact SHA.
+      - name: Verify the staging alias serves this commit
+        if: vars.VERCEL_STAGING_URL != ''
+        env:
+          STAGING_URL: ${{ vars.VERCEL_STAGING_URL }}
+        run: |
+          url="${STAGING_URL%/}/api/health"
+          for attempt in $(seq 1 30); do
+            code=$(curl -s -o /tmp/staging-health.json -w "%{http_code}" "$url" || true)
+            served=$(node -e '
+              const fs = require("fs");
+              try {
+                const body = JSON.parse(fs.readFileSync("/tmp/staging-health.json", "utf8"));
+                const data = body.data ?? body;
+                process.stdout.write(String(data.commit ?? ""));
+              } catch { process.stdout.write(""); }
+            ' 2>/dev/null || true)
+            if [ "$code" = "200" ] && [ "$served" = "$SHA" ]; then
+              echo "Staging serves ${SHA} after ${attempt} attempt(s)."
+              cat /tmp/staging-health.json
+              exit 0
+            fi
+            echo "Attempt ${attempt}: HTTP ${code}, commit=${served:-unknown}; waiting for ${SHA}..."
+            sleep 15
+          done
+          echo "::error::Staging did not serve ${SHA} at $url"
+          cat /tmp/staging-health.json 2>/dev/null || true
+          exit 1
+
+      - name: Staging URL not configured
+        if: vars.VERCEL_STAGING_URL == ''
+        run: |
+          echo "::warning::VERCEL_STAGING_URL is not set; the staging deployment was not verified against $SHA."

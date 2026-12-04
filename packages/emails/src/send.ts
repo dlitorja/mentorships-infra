@@ -1,6 +1,6 @@
 import { Resend } from "resend";
 import { requireBaseUrl } from "./base-url";
-import { EmailKind, resolveFrom } from "./envelope";
+import { defaultEmailKind, EmailKind, resolveFrom } from "./envelope";
 
 export type SendEmailArgs = {
   to: string;
@@ -67,7 +67,7 @@ function getResendClient(): Resend | null {
  */
 export async function sendEmail(args: SendEmailArgs): Promise<SendEmailResult> {
   const resend = getResendClient();
-  const kind: EmailKind = args.kind ?? "transactional";
+  const kind: EmailKind = args.kind ?? defaultEmailKind();
   const from = resolveFrom(kind);
   if (!resend || !from) {
     if (process.env.NODE_ENV === "production") {
@@ -162,7 +162,7 @@ export async function sendTemplateEmail(args: {
   idempotencyKey?: string;
 }): Promise<SendEmailResult> {
   const resend = getResendClient();
-  const kind: EmailKind = args.kind ?? "transactional";
+  const kind: EmailKind = args.kind ?? defaultEmailKind();
   const from = resolveFrom(kind);
   const replyTo = args.replyTo || process.env.EMAIL_REPLY_TO || undefined;
   if (!resend || !from) {

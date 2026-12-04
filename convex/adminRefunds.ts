@@ -19,7 +19,11 @@ const PAYPAL_API_BASE_SANDBOX = "https://api-m.sandbox.paypal.com";
 const PAYPAL_API_BASE_LIVE = "https://api-m.paypal.com";
 
 function paypalBase(): string {
-  return process.env.PAYPAL_ENV === "live" ? PAYPAL_API_BASE_LIVE : PAYPAL_API_BASE_SANDBOX;
+  // `PAYPAL_ENV` is the legacy name; the platform already uses `PAYPAL_MODE`.
+  // Read the new name first so a staging deployment cannot silently refund
+  // against live PayPal just because Convex still has the old variable.
+  const mode = process.env.PAYPAL_MODE ?? process.env.PAYPAL_ENV;
+  return mode === "live" ? PAYPAL_API_BASE_LIVE : PAYPAL_API_BASE_SANDBOX;
 }
 
 function stripeReason(reason: RefundReason): "duplicate" | "fraudulent" | "requested_by_customer" {

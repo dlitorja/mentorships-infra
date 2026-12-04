@@ -5,7 +5,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    branches: [ main ]
+    # `staging` runs the same gate so a promotion to main is tested code.
+    # Production-only steps below are gated to `refs/heads/main`.
+    branches: [ main, staging ]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -14,18 +16,26 @@ concurrency:
 jobs:
   convex-codegen:
     runs-on: ubuntu-latest
-    env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
     steps:
       - uses: actions/checkout@v4
+      # The root postinstall runs convex codegen whenever CONVEX_DEPLOY_KEY is
+      # set. Blank it for the install so a staging push cannot upload functions
+      # to the production deployment during `pnpm install`.
       - uses: ./.github/actions/setup-pnpm
-      - name: Convex codegen (push to main only)
-        if: ${{ github.event_name == 'push' && env.CONVEX_DEPLOY_KEY != '' }}
-        run: npx convex codegen
         env:
-          CONVEX_DEPLOY_KEY: ${{ env.CONVEX_DEPLOY_KEY }}
-          CONVEX_DEPLOYMENT: ${{ env.CONVEX_DEPLOYMENT }}
+          CONVEX_DEPLOY_KEY: ""
+          CONVEX_DEPLOYMENT: ""
+      - name: Convex codegen (push to main only)
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          CONVEX_DEPLOYMENT: production
+        run: |
+          if [ -z "$CONVEX_DEPLOY_KEY" ]; then
+            echo "Skipping convex codegen: missing CONVEX_DEPLOY_KEY"
+            exit 0
+          fi
+          npx convex codegen
       - name: Skip codegen on PRs (avoid mutating prod deployment during review)
         if: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -42,12 +52,13 @@ jobs:
           echo "that don't break tsc. A dev-deployment-based freshness check"
           echo "would close this gap but requires a non-prod Convex deployment"
           echo "that we don't have today; follow-up if/when one is provisioned."
-      - name: Skip codegen (no deploy key)
-        if: ${{ github.event_name != 'pull_request' && env.CONVEX_DEPLOY_KEY == '' }}
+      - name: Skip production codegen on staging
+        if: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
         run: |
-          echo "Skipping convex codegen: missing CONVEX_DEPLOY_KEY"
+          echo "Skipping production codegen on a non-main branch."
+          echo "The staging Convex deployment is synced by Deploy on Staging, not here."
       - name: Fail if codegen produced unstaged changes
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.ref == 'refs/heads/main' }}
         run: |
           git status --porcelain
           if [ -n "$(git status --porcelain)" ]; then

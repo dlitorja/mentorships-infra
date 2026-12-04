@@ -1,0 +1,50 @@
+name: Fast-forward guard
+
+# `main` is production. It accepts only the `staging` branch, and only when
+# `main` is an ancestor of the PR head, so the commit tested on staging is the
+# commit released. Branch protection must require this check (W7b).
+#
+# The guard does not itself perform the merge. After a GitHub rebase/rebase-ish
+# merge, fast-forward `staging` back to `main` before the next promotion (see
+# docs/runbooks/deploy-promotion.md); otherwise the next guard run fails
+# because `main` is no longer an ancestor of `staging`.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  fast-forward:
+    name: Fast-forward guard
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Require the staging branch in this repository
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "staging" ]; then
+            echo "::error::PRs into main must come from this repository's staging branch (got '$HEAD_REPO:$HEAD_REF'). Merge the change into staging first."
+            exit 1
+          fi
+          echo "OK: source is $HEAD_REPO:staging."
+
+      - name: Require main to be an ancestor of the PR head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor origin/main "$HEAD_SHA"; then
+            echo "::error::staging is not a fast-forward of main. Rebase staging onto origin/main and push again."
+            exit 1
+          fi
+          echo "OK: origin/main is an ancestor of $HEAD_SHA."
