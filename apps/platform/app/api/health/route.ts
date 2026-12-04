@@ -14,6 +14,23 @@ export async function GET() {
       uptime: process.uptime(),
       version: process.env.npm_package_version || "1.0.0",
       environment: process.env.NODE_ENV,
+      // Configuration presence only — never the values. `/api/health/redis`
+      // probes reachability; this says whether the limiter/logger/alert
+      // channel are wired at all.
+      observability: {
+        axiomConfigured: Boolean(
+          process.env.AXIOM_TOKEN && process.env.AXIOM_DATASET
+        ),
+      },
+      ratelimit: {
+        configured: Boolean(
+          process.env.UPSTASH_REDIS_REST_URL &&
+            process.env.UPSTASH_REDIS_REST_TOKEN
+        ),
+      },
+      alerts: {
+        webhookConfigured: Boolean(process.env.ALERT_WEBHOOK_URL),
+      },
     };
 
     return NextResponse.json(createApiSuccess(status, "System is healthy"));

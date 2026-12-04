@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { AdminStats } from "./admin-stats";
 import { AdminInstructorsSection } from "./admin-instructors-section";
 import { EmailHealthSummaryCard } from "./email-health-summary-card";
+import { OpsAlertsCard } from "./ops-alerts-card";
 
 export default function AdminDashboard() {
   return (
@@ -18,6 +19,10 @@ export default function AdminDashboard() {
 
       <Suspense fallback={null}>
         <EmailHealthSummaryCard />
+      </Suspense>
+
+      <Suspense fallback={null}>
+        <OpsAlertsCard />
       </Suspense>
 
       {/* Quick Actions */}

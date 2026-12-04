@@ -2,6 +2,7 @@ import { Ratelimit, type Duration } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 import { NextResponse, type NextRequest } from "next/server";
 import { reportError } from "@/lib/observability";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 
 const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
 const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -79,6 +80,23 @@ const policies: Record<RateLimitPolicy, PolicyConfig> = {
   },
 };
 
+/**
+ * In-memory throttle before the durable Convex dedupe. Without it, an
+ * unconfigured/unreachable Redis would add a Convex round-trip (and a Discord
+ * attempt on the first request) to every request in the instance. The Convex
+ * key still dedupes globally; this only keeps the hot path cheap.
+ */
+const alertThrottle = new Map<string, number>();
+const ALERT_THROTTLE_MS = 5 * 60 * 1000;
+
+function shouldEmitAlert(key: string): boolean {
+  const now = Date.now();
+  const last = alertThrottle.get(key) ?? 0;
+  if (now - last < ALERT_THROTTLE_MS) return false;
+  alertThrottle.set(key, now);
+  return true;
+}
+
 function getIp(req: NextRequest): string {
   return (
     req.headers.get("cf-connecting-ip") ||
@@ -146,6 +164,17 @@ export async function protectWithRateLimit(
       message: `Redis not configured: redisEnabled=${redisEnabled}, redis=${Boolean(redis)}`,
       context: { policy, pathname: req.nextUrl.pathname },
     });
+    if (shouldEmitAlert(`disabled:${policy}`)) {
+      await sendOpsAlert({
+        severity: "critical",
+        event: "ratelimit.disabled",
+        message: "Rate limiting is disabled because Redis is not configured",
+        source: "ratelimit.middleware",
+        entityId: policy,
+        dedupeKey: `ratelimit.disabled:${policy}`,
+        context: { policy },
+      });
+    }
     return null;
   }
 
@@ -214,6 +243,17 @@ export async function protectWithRateLimit(
         requested,
       },
     });
+    if (shouldEmitAlert(`fail_open:${policy}`)) {
+      await sendOpsAlert({
+        severity: "warning",
+        event: "ratelimit.fail_open",
+        message: "Rate limit check failed; requests are being allowed through",
+        source: "ratelimit.middleware",
+        entityId: policy,
+        dedupeKey: `ratelimit.fail_open:${policy}`,
+        context: { policy },
+      });
+    }
     return null;
   }
 }

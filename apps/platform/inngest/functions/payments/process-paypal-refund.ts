@@ -3,6 +3,7 @@ import { Id } from "@/convex/_generated/dataModel";
 import { getPayPalRefund } from "@mentorships/payments";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError, reportInfo } from "@/lib/observability";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 import { sendRefundNotification } from "@/lib/emails/refund-notification";
 
 /**
@@ -32,6 +33,20 @@ export const processPayPalRefund = inngest.createFunction(
     name: "Process PayPal Refund",
     retries: 3,
     triggers: [{ event: "paypal/payment.capture.refunded" }],
+    // The refund worker exhausted its retries. Money may already be refunded
+    // at the provider; this alert exists so a human runs the close-out/receipt.
+    onFailure: async ({ error, event }: { error: unknown; event: { data?: unknown } }) => {
+      await sendOpsAlert({
+        severity: "critical",
+        event: "refund.failed",
+        message: "Refund worker exhausted its retries; verify the refund and close-out",
+        source: "inngest:process-paypal-refund",
+        entityId: String((event.data as any)?.captureId ?? "unknown"),
+        context: {
+          error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
+        },
+      });
+    },
   },
   async ({ event, step }) => {
     const { captureId, refundId, refundAmount } = event.data as {
