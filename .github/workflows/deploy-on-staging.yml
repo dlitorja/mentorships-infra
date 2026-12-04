@@ -66,11 +66,26 @@ jobs:
             exit 0
           fi
           resp=$(curl -sf -H "Authorization: Bearer $VERCEL_TOKEN" \
-            "https://api.vercel.com/v6/deployments?app=mentorships-infra-platform&sha=${SHA}&limit=5") \
+            "https://api.vercel.com/v6/deployments?app=mentorships-infra-platform&sha=${SHA}&limit=20") \
             || resp='{"deployments":[]}'
-          count=$(node -e "const j=JSON.parse(process.argv[1]); console.log(Array.isArray(j.deployments) ? j.deployments.length : 0)" "$resp")
-          echo "deployments for ${SHA}: ${count}"
-          if [ "$count" -gt 0 ]; then
+          parsed=$(node -e '
+            const j = JSON.parse(process.argv[1]);
+            const deps = Array.isArray(j.deployments) ? j.deployments : [];
+            const state = (d) => d.readyState || d.state || "";
+            const ready = deps.filter((d) => state(d) === "READY").length;
+            const pending = deps.filter((d) =>
+              ["BUILDING", "QUEUED", "INITIALIZING"].includes(state(d))
+            ).length;
+            console.log(`${ready} ${pending}`);
+          ' "$resp" 2>/dev/null) || parsed="0 0"
+          read -r ready pending <<< "$parsed" || true
+          ready="${ready:-0}"; pending="${pending:-0}"
+          case "$ready" in ''|*[!0-9]*) ready=0;; esac
+          case "$pending" in ''|*[!0-9]*) pending=0;; esac
+          echo "deployments for ${SHA}: ready=${ready} pending=${pending}"
+          # A READY or in-flight deployment for this exact SHA means the Git
+          # integration is already handling it; do not start a duplicate.
+          if [ "$ready" -gt 0 ] || [ "$pending" -gt 0 ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
@@ -92,22 +107,38 @@ jobs:
             exit 1
           fi
 
-      - name: Verify the staging alias responds
+      # A 200 from the alias is not proof the requested commit is live: an
+      # older healthy deployment can still answer. `/api/health` reports
+      # VERCEL_GIT_COMMIT_SHA, so wait for that exact SHA.
+      - name: Verify the staging alias serves this commit
         if: vars.VERCEL_STAGING_URL != ''
         env:
           STAGING_URL: ${{ vars.VERCEL_STAGING_URL }}
         run: |
           url="${STAGING_URL%/}/api/health"
-          for attempt in $(seq 1 20); do
+          for attempt in $(seq 1 30); do
             code=$(curl -s -o /tmp/staging-health.json -w "%{http_code}" "$url" || true)
-            if [ "$code" = "200" ] && grep -q '"success":true' /tmp/staging-health.json; then
-              echo "Staging health OK after ${attempt} attempt(s)."
+            served=$(node -e '
+              const fs = require("fs");
+              try {
+                const body = JSON.parse(fs.readFileSync("/tmp/staging-health.json", "utf8"));
+                const data = body.data ?? body;
+                process.stdout.write(String(data.commit ?? ""));
+              } catch { process.stdout.write(""); }
+            ' 2>/dev/null || true)
+            if [ "$code" = "200" ] && [ "$served" = "$SHA" ]; then
+              echo "Staging serves ${SHA} after ${attempt} attempt(s)."
               cat /tmp/staging-health.json
               exit 0
             fi
-            echo "Attempt ${attempt}: HTTP ${code}; waiting for the deployment..."
+            echo "Attempt ${attempt}: HTTP ${code}, commit=${served:-unknown}; waiting for ${SHA}..."
             sleep 15
           done
-          echo "::error::Staging health did not become ready at $url"
+          echo "::error::Staging did not serve ${SHA} at $url"
           cat /tmp/staging-health.json 2>/dev/null || true
           exit 1
+
+      - name: Staging URL not configured
+        if: vars.VERCEL_STAGING_URL == ''
+        run: |
+          echo "::warning::VERCEL_STAGING_URL is not set; the staging deployment was not verified against $SHA."

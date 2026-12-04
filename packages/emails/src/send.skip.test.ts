@@ -169,3 +169,29 @@ describe("defaultEmailKind sender selection", () => {
     expect(defaultEmailKind({})).toBe("transactional");
   });
 });
+
+describe("staging environment sender override", () => {
+  const originalVercelEnv = process.env.VERCEL_ENV;
+
+  afterEach(() => {
+    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercelEnv;
+  });
+
+  it("forces EMAIL_FROM_STAGING even when a caller pins transactional or marketing", () => {
+    process.env.EMAIL_FROM_STAGING = "stg@stg.example";
+    process.env.EMAIL_FROM_TRANSACTIONAL = "tx@tx.example";
+    process.env.EMAIL_FROM_MARKETING = "mkt@mkt.example";
+    process.env.VERCEL_ENV = "staging";
+
+    expect(resolveFrom("transactional")).toBe("stg@stg.example");
+    expect(resolveFrom("marketing")).toBe("stg@stg.example");
+  });
+
+  it("falls back to EMAIL_FROM when the staging sender is unset", () => {
+    process.env.EMAIL_FROM = "legacy@legacy.example";
+    process.env.VERCEL_ENV = "staging";
+
+    expect(resolveFrom("transactional")).toBe("legacy@legacy.example");
+  });
+});

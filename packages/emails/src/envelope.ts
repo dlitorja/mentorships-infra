@@ -15,6 +15,12 @@ export function defaultEmailKind(
 }
 
 export function resolveFrom(kind: EmailKind): string | null {
+  // Environment wins over the caller's purpose: a staging deployment must
+  // never send from a production sender, including purchase receipts that
+  // explicitly pass `kind: "transactional"`.
+  if (process.env.VERCEL_ENV === "staging") {
+    return process.env.EMAIL_FROM_STAGING ?? process.env.EMAIL_FROM ?? null;
+  }
   if (kind === "marketing") {
     return process.env.EMAIL_FROM_MARKETING ?? process.env.EMAIL_FROM ?? null;
   }

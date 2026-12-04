@@ -26,15 +26,17 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
-      - name: Require the staging branch
+      - name: Require the staging branch in this repository
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
         run: |
-          if [ "$HEAD_REF" != "staging" ]; then
-            echo "::error::PRs into main must come from the staging branch (got '$HEAD_REF'). Merge the change into staging first."
+          if [ "$HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "staging" ]; then
+            echo "::error::PRs into main must come from this repository's staging branch (got '$HEAD_REPO:$HEAD_REF'). Merge the change into staging first."
             exit 1
           fi
-          echo "OK: source branch is staging."
+          echo "OK: source is $HEAD_REPO:staging."
 
       - name: Require main to be an ancestor of the PR head
         env:

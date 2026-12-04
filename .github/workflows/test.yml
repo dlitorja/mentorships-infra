@@ -45,6 +45,9 @@ jobs:
             # make the diff empty and skip every job. Compare against the
             # first parent (or the root commit) instead.
             if [ "$base_sha" = "0000000000000000000000000000000000000000" ]; then
+              # The branch is brand new; comparing to the tip's parent would
+              # miss earlier commits. Run every check instead.
+              run_all=true
               base_sha=$(git rev-parse "${head_sha}^" 2>/dev/null || git rev-list --max-parents=0 "$head_sha" | tail -1)
             fi
           fi
@@ -65,7 +68,7 @@ jobs:
             [convex]='^(convex/|\.github/workflows/test\.yml$|package\.json$|pnpm-lock\.yaml$)'
           )
           for key in "${!patterns[@]}"; do
-            if echo "$changed_files" | grep -qE "${patterns[$key]}"; then
+            if [ "${run_all:-false}" = "true" ] || echo "$changed_files" | grep -qE "${patterns[$key]}"; then
               echo "$key=true" >> "$GITHUB_OUTPUT"
             else
               echo "$key=false" >> "$GITHUB_OUTPUT"

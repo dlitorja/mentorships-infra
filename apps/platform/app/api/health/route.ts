@@ -14,6 +14,9 @@ export async function GET() {
       uptime: process.uptime(),
       version: process.env.npm_package_version || "1.0.0",
       environment: process.env.NODE_ENV,
+      // Vercel's deployed commit; lets the staging workflow prove the alias is
+      // serving the SHA it built instead of any healthy deployment.
+      commit: process.env.VERCEL_GIT_COMMIT_SHA ?? null,
       // Configuration presence only — never the values. `/api/health/redis`
       // probes reachability; this says whether the limiter/logger/alert
       // channel are wired at all.
