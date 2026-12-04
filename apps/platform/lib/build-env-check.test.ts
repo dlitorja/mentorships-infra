@@ -35,6 +35,17 @@ describe("production build URL guard", () => {
     ).toEqual({ ok: false, reason: "not_absolute_http_url" });
   });
 
+  it("rejects a parsed URL with no real host", () => {
+    for (const value of ["https://?x", "https://%20", "mailto:user@example.com"]) {
+      expect(
+        validateProductionUrl({
+          VERCEL_ENV: "production",
+          NEXT_PUBLIC_URL: value,
+        })
+      ).toEqual({ ok: false, reason: "not_absolute_http_url" });
+    }
+  });
+
   it("accepts an absolute https URL", () => {
     expect(
       validateProductionUrl({

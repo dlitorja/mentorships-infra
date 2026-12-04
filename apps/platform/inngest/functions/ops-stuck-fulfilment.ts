@@ -36,49 +36,69 @@ export const opsStuckFulfilmentCheck = inngest.createFunction(
     triggers: [{ cron: "*/10 * * * *" }],
   },
   async ({ step }) => {
-    const stuck = await step.run("get-stuck-orders", async () => {
-      try {
-        return await convexServerCall<StuckOrder[]>("/orders/stuck-for-alert", {
-          olderThanMs: STUCK_AFTER_MS,
-          limit: 50,
-        });
-      } catch (error) {
-        await reportError({
-          source: "inngest:ops-stuck-fulfilment-check",
-          error,
-          message: "Could not list stuck orders",
-          level: "warn",
-        });
-        return [];
-      }
-    });
+    // Page through every eligible order. Selecting only the oldest 50 would
+    // keep re-alerting the same rows while order 51+ never reached the alert
+    // path; dedupe happens after selection, so it cannot rescue them.
+    const PAGE_SIZE = 50;
+    const MAX_PAGES = 10;
 
+    let offset = 0;
+    let checked = 0;
     let alerted = 0;
 
-    for (const order of stuck ?? []) {
-      const result = await step.run(`alert-${order.id}`, async () => {
-        return await sendOpsAlert({
-          severity: "critical",
-          event: "fulfilment.stuck",
-          message: "Paid order has not finished fulfilment; recover it from Admin",
-          source: "inngest:ops-stuck-fulfilment-check",
-          entityId: order.id,
-          dedupeKey: `fulfilment.stuck:${order.id}`,
-          dedupeWindowMs: ONCE_PER_ORDER_MS,
-          context: {
-            orderId: order.id,
-            provider: order.provider,
-            fulfilmentState: order.fulfilmentState,
-            fulfilmentError: order.fulfilmentError,
-            paidAt: order.createdAt,
-            fulfilmentUpdatedAt: order.fulfilmentUpdatedAt,
-          },
-        });
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const stuck = await step.run(`get-stuck-orders-${offset}`, async () => {
+        try {
+          return await convexServerCall<StuckOrder[]>(
+            "/orders/stuck-for-alert",
+            {
+              olderThanMs: STUCK_AFTER_MS,
+              limit: PAGE_SIZE,
+              offset,
+            }
+          );
+        } catch (error) {
+          await reportError({
+            source: "inngest:ops-stuck-fulfilment-check",
+            error,
+            message: "Could not list stuck orders",
+            level: "warn",
+          });
+          return [];
+        }
       });
 
-      if (result?.sent) alerted += 1;
+      checked += stuck?.length ?? 0;
+
+      for (const order of stuck ?? []) {
+        const result = await step.run(`alert-${order.id}`, async () => {
+          return await sendOpsAlert({
+            severity: "critical",
+            event: "fulfilment.stuck",
+            message:
+              "Paid order has not finished fulfilment; recover it from Admin",
+            source: "inngest:ops-stuck-fulfilment-check",
+            entityId: order.id,
+            dedupeKey: `fulfilment.stuck:${order.id}`,
+            dedupeWindowMs: ONCE_PER_ORDER_MS,
+            context: {
+              orderId: order.id,
+              provider: order.provider,
+              fulfilmentState: order.fulfilmentState,
+              fulfilmentError: order.fulfilmentError,
+              paidAt: order.createdAt,
+              fulfilmentUpdatedAt: order.fulfilmentUpdatedAt,
+            },
+          });
+        });
+
+        if (result?.sent) alerted += 1;
+      }
+
+      if ((stuck?.length ?? 0) < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
     }
 
-    return { checked: stuck?.length ?? 0, alerted };
+    return { checked, alerted };
   }
 );

@@ -118,15 +118,13 @@ export async function OpsAlertsCard(): Promise<React.JSX.Element | null> {
           </p>
         )}
 
-        {summary.recent.some((alert) => !alert.delivered) ? (
+        {summary.undelivered > 0 ? (
           <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
             <ShieldAlert className="mt-0.5 h-4 w-4 text-destructive" />
             <span>
-              {summary.recent.filter((alert) => !alert.delivered).length} alert
-              {summary.recent.filter((alert) => !alert.delivered).length === 1
-                ? ""
-                : "s"}{" "}
-              could not be delivered. Check{" "}
+              {summary.undelivered} alert
+              {summary.undelivered === 1 ? "" : "s"} in the window could not be
+              delivered. Check{" "}
               <code className="font-mono text-xs">ALERT_WEBHOOK_URL</code>.
             </span>
           </div>

@@ -88,10 +88,43 @@ test("the admin summary counts by event and reports the last fail-open", async (
     .query(api.opsAlerts.getOpsAlertSummary, {});
 
   expect(summary.total).toBe(2);
+  expect(summary.undelivered).toBe(2);
   expect(summary.byEvent["ratelimit.fail_open"]).toBe(1);
   expect(summary.byEvent["fulfilment.failed"]).toBe(1);
   expect(summary.lastRatelimitFailOpenAt).toBeTypeOf("number");
   expect(summary.recent).toHaveLength(2);
+});
+
+test("the summary counts the whole window, not just the newest 200", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_admin",
+      clerkId: "user_admin",
+      email: "admin@example.com",
+      role: "admin",
+    });
+    for (let i = 0; i < 205; i += 1) {
+      await ctx.db.insert("opsAlerts", {
+        severity: "warning",
+        event: i < 5 ? "ratelimit.fail_open" : "fulfilment.stuck",
+        dedupeKey: `window-test:${i}`,
+        message: "test",
+        delivered: i >= 5,
+        createdAt: Date.now() - i * 1000,
+      });
+    }
+  });
+
+  const summary = await t
+    .withIdentity({ subject: "user_admin" })
+    .query(api.opsAlerts.getOpsAlertSummary, {});
+
+  expect(summary.total).toBe(205);
+  expect(summary.byEvent["ratelimit.fail_open"]).toBe(5);
+  expect(summary.byEvent["fulfilment.stuck"]).toBe(200);
+  expect(summary.undelivered).toBe(5);
+  expect(summary.recent).toHaveLength(10);
 });
 
 test("the summary refuses a caller without the admin role", async () => {

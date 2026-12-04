@@ -2312,7 +2312,11 @@ export default defineSchema({
     delivered: v.boolean(),
     deliveryError: v.optional(v.string()),
     deliveredAt: v.optional(v.number()),
+    // Explicit so the Admin summary can read exactly the window instead of
+    // taking the newest N rows and under-counting a sustained incident.
+    createdAt: v.number(),
   })
     .index("by_dedupeKey", ["dedupeKey"])
-    .index("by_event", ["event"]),
+    .index("by_event", ["event"])
+    .index("by_createdAt", ["createdAt"]),
 });

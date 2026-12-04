@@ -1202,12 +1202,15 @@ export const getStuckOrdersForAlert = internalQuery({
   args: {
     olderThanMs: v.optional(v.number()),
     limit: v.optional(v.number()),
+    /** Pagination for the cron so orders past the first page still alert. */
+    offset: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     return (await collectUnfinishedPaidOrders(
       ctx,
       args.olderThanMs ?? 10 * 60 * 1000,
-      args.limit ?? 50
+      args.limit ?? 50,
+      args.offset ?? 0
     )).map((order) => ({
       id: order._id,
       userId: order.userId,

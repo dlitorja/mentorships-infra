@@ -12,8 +12,6 @@
  * builds (which legitimately have no public URL) are not blocked.
  */
 
-const ABSOLUTE_HTTP_URL = /^https?:\/\/[^\s]+$/i;
-
 export function validateProductionUrl(env) {
   if (env.VERCEL_ENV !== "production") {
     return { ok: true, skipped: true };
@@ -23,7 +21,22 @@ export function validateProductionUrl(env) {
   if (!url || !url.trim()) {
     return { ok: false, reason: "missing" };
   }
-  if (!ABSOLUTE_HTTP_URL.test(url) || url.includes("[SENSITIVE]")) {
+  if (url.includes("[SENSITIVE]")) {
+    return { ok: false, reason: "not_absolute_http_url" };
+  }
+
+  // A regex alone accepts `https://?x` or `https://%20`: no host, unusable
+  // links. Parse it and require a real http(s) hostname.
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, reason: "not_absolute_http_url" };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, reason: "not_absolute_http_url" };
+  }
+  if (!parsed.hostname || parsed.hostname === "%20") {
     return { ok: false, reason: "not_absolute_http_url" };
   }
   return { ok: true, url };

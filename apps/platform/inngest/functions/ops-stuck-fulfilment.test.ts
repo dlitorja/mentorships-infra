@@ -99,6 +99,30 @@ describe("opsStuckFulfilmentCheck", () => {
     expect(sendOpsAlert).not.toHaveBeenCalled();
   });
 
+  it("pages through more than one batch so newer stuck orders still alert", async () => {
+    const firstPage = Array.from({ length: 50 }, (_, i) =>
+      stuckOrder(`orders_${i + 1}`)
+    );
+    convexServerCall
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce([stuckOrder("orders_51")]);
+
+    const result = await (opsStuckFulfilmentCheck as any)({
+      step: inlineStep(),
+    });
+
+    expect(result).toEqual({ checked: 51, alerted: 51 });
+    expect(sendOpsAlert).toHaveBeenCalledTimes(51);
+    expect(convexServerCall).toHaveBeenNthCalledWith(
+      2,
+      "/orders/stuck-for-alert",
+      expect.objectContaining({ offset: 50, limit: 50 })
+    );
+    expect(sendOpsAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ entityId: "orders_51" })
+    );
+  });
+
   it("does not count an alert that was deduped", async () => {
     convexServerCall.mockResolvedValueOnce([stuckOrder("orders_1")]);
     sendOpsAlert.mockResolvedValue({ sent: false, deduped: true });

@@ -63,6 +63,7 @@ export const recordOpsAlert = internalMutation({
       entityId: args.entityId?.slice(0, 240),
       context: args.context?.slice(0, 4000),
       delivered: false,
+      createdAt: Date.now(),
     });
 
     return { recorded: true, deduped: false, alertId: id };
@@ -103,26 +104,30 @@ export const getOpsAlertSummary = query({
 
     const windowMs = Math.max(60_000, args.windowMs ?? 24 * 60 * 60 * 1000);
     const cutoff = Date.now() - windowMs;
-    const rows = await ctx.db
+    // Read exactly the window through the index. Taking the newest N rows
+    // first silently capped totals at N during a sustained incident.
+    const inWindow = await ctx.db
       .query("opsAlerts")
+      .withIndex("by_createdAt", (q) => q.gte("createdAt", cutoff))
       .order("desc")
-      .take(200);
+      .collect();
 
-    const inWindow = rows.filter((row) => row._creationTime >= cutoff);
     const byEvent: Record<string, number> = {};
     for (const row of inWindow) {
       byEvent[row.event] = (byEvent[row.event] ?? 0) + 1;
     }
 
-    const failOpenRows = inWindow.filter(
+    const failOpen = inWindow.find(
       (row) => row.event === "ratelimit.fail_open"
     );
 
     return {
       windowMs,
       total: inWindow.length,
+      // Counted over the whole window, not just the recent list below.
+      undelivered: inWindow.filter((row) => !row.delivered).length,
       byEvent,
-      lastRatelimitFailOpenAt: failOpenRows[0]?._creationTime ?? null,
+      lastRatelimitFailOpenAt: failOpen?.createdAt ?? null,
       recent: inWindow.slice(0, args.limit ?? 10).map((row) => ({
         id: row._id,
         severity: row.severity,
@@ -146,7 +151,8 @@ export const getOpsAlertSummary = query({
 export async function collectUnfinishedPaidOrders(
   ctx: QueryCtx,
   olderThanMs: number,
-  limit: number
+  limit: number,
+  offset = 0
 ) {
   const cutoff = Date.now() - olderThanMs;
   const unfinished = await Promise.all(
@@ -169,5 +175,5 @@ export async function collectUnfinishedPaidOrders(
     .flat()
     .filter((order) => lastChange(order) < cutoff)
     .sort((a, b) => lastChange(a) - lastChange(b))
-    .slice(0, limit);
+    .slice(offset, offset + limit);
 }
