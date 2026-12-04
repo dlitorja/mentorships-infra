@@ -5243,4 +5243,58 @@ http.route({
   handler: httpOnboardingSubmissionForInstructorNotification,
 });
 
+const httpRecordOpsAlert = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.opsAlerts.recordOpsAlert,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/ops-alerts/record",
+  method: "POST",
+  handler: httpRecordOpsAlert,
+});
+
+const httpMarkOpsAlertDelivered = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.opsAlerts.markOpsAlertDelivered,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/ops-alerts/mark-delivered",
+  method: "POST",
+  handler: httpMarkOpsAlertDelivered,
+});
+
+const httpStuckOrdersForAlert = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json().catch(() => ({}));
+  const result = await ctx.runQuery(
+    internal.orders.getStuckOrdersForAlert,
+    args ?? {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/orders/stuck-for-alert",
+  method: "POST",
+  handler: httpStuckOrdersForAlert,
+});
+
 export default http;

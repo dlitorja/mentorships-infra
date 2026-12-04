@@ -1,0 +1,210 @@
+import { convexServerCall } from "@/lib/convex-server-call";
+
+/**
+ * Operator alerts (W6).
+ *
+ * Delivered to the Discord incoming webhook in `ALERT_WEBHOOK_URL` (D-3),
+ * deliberately independent of Resend so an email outage can still alert.
+ * Dedupe lives in Convex (`opsAlerts`), which also gives the Admin dashboard a
+ * durable record; if Convex is unreachable the alert is still delivered
+ * without dedupe — alerting must not depend on the system being healthy.
+ *
+ * Never throws: a broken alert channel must not break checkout or a webhook.
+ */
+
+export type OpsAlertSeverity = "critical" | "warning" | "info";
+
+export type OpsAlertArgs = {
+  severity: OpsAlertSeverity;
+  /** Stable event name, e.g. `fulfilment.failed`. Shown in the alert. */
+  event: string;
+  message: string;
+  source?: string;
+  /** The order/payment/capture id this alert is about. */
+  entityId?: string;
+  /**
+   * Overrides the default `event:entityId` key. Use when the same entity can
+   * raise different alerts (or when there is no entity).
+   */
+  dedupeKey?: string;
+  /** Defaults to 30 minutes. Use e.g. 24h for "once per order" crons. */
+  dedupeWindowMs?: number;
+  context?: Record<string, unknown>;
+};
+
+export type OpsAlertResult = {
+  sent: boolean;
+  deduped?: boolean;
+  reason?: string;
+};
+
+const SENSITIVE_KEY =
+  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
+const MAX_CONTEXT_CHARS = 1200;
+const MAX_CONTENT_CHARS = 1900;
+
+function redact(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    return value.length > 300 ? `${value.slice(0, 300)}…` : value;
+  }
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (depth >= 4) return "[truncated]";
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((entry) => redact(entry, depth + 1));
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(
+      value as Record<string, unknown>
+    )) {
+      if (SENSITIVE_KEY.test(key)) continue;
+      out[key] = redact(entry, depth + 1);
+    }
+    return out;
+  }
+  return String(value);
+}
+
+/** Safe JSON for the alert body and the `opsAlerts` row. */
+export function sanitizeAlertContext(
+  context: Record<string, unknown> | undefined
+): string | null {
+  if (!context) return null;
+  try {
+    const serialized = JSON.stringify(redact(context));
+    if (serialized === undefined) return null;
+    return serialized.length > MAX_CONTEXT_CHARS
+      ? `${serialized.slice(0, MAX_CONTEXT_CHARS)}…(truncated)`
+      : serialized;
+  } catch {
+    return null;
+  }
+}
+
+const SEVERITY_PREFIX: Record<OpsAlertSeverity, string> = {
+  critical: "🚨 CRITICAL",
+  warning: "⚠️ WARNING",
+  info: "ℹ️ INFO",
+};
+
+/** Exported for the payload test. */
+export function buildDiscordPayload(args: OpsAlertArgs): {
+  content: string;
+  allowed_mentions: { parse: never[] };
+} {
+  const lines = [
+    `${SEVERITY_PREFIX[args.severity]} · ${args.event}`,
+    args.message,
+  ];
+  if (args.source) lines.push(`source: ${args.source}`);
+  if (args.entityId) lines.push(`id: ${args.entityId}`);
+  const context = sanitizeAlertContext(args.context);
+  if (context) lines.push(context);
+
+  let content = lines.join("\n");
+  if (content.length > MAX_CONTENT_CHARS) {
+    content = `${content.slice(0, MAX_CONTENT_CHARS - 1)}…`;
+  }
+  // Never ping @everyone/@here from an automated alert.
+  return { content, allowed_mentions: { parse: [] } };
+}
+
+export function resolveDedupeKey(args: OpsAlertArgs): string {
+  return (
+    args.dedupeKey ?? `${args.event}:${args.entityId ?? "global"}`
+  ).slice(0, 240);
+}
+
+export function isAlertWebhookConfigured(): boolean {
+  return Boolean(process.env.ALERT_WEBHOOK_URL);
+}
+
+/**
+ * Fetch errors can include the request URL, which for Discord is the webhook
+ * itself (a credential). Only ever store/display a coarse code.
+ */
+function deliveryFailureReason(error: unknown): string {
+  if (error instanceof Error && error.name === "TimeoutError") return "timeout";
+  return "network_error";
+}
+
+async function markDelivered(
+  alertId: string | null,
+  delivered: boolean,
+  error?: string
+): Promise<void> {
+  if (!alertId) return;
+  try {
+    await convexServerCall("/ops-alerts/mark-delivered", {
+      id: alertId,
+      delivered,
+      error,
+    });
+  } catch {
+    // Best-effort bookkeeping only.
+  }
+}
+
+export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> {
+  let alertId: string | null = null;
+
+  try {
+    const record = await convexServerCall<{
+      recorded: boolean;
+      deduped: boolean;
+      alertId?: string;
+    }>("/ops-alerts/record", {
+      severity: args.severity,
+      event: args.event,
+      dedupeKey: resolveDedupeKey(args),
+      message: args.message.slice(0, 1000),
+      source: args.source,
+      entityId: args.entityId,
+      context: sanitizeAlertContext(args.context) ?? undefined,
+      dedupeWindowMs: args.dedupeWindowMs,
+    });
+
+    if (!record.recorded) {
+      return { sent: false, deduped: true };
+    }
+    alertId = record.alertId ?? null;
+  } catch (error) {
+    // Degraded but not fatal: deliver anyway, without dedupe.
+    console.error(
+      `[ops-alert] could not record ${args.event} in Convex; delivering without dedupe`,
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
+  const webhook = process.env.ALERT_WEBHOOK_URL;
+  if (!webhook) {
+    await markDelivered(alertId, false, "ALERT_WEBHOOK_URL not configured");
+    return { sent: false, reason: "not_configured" };
+  }
+
+  try {
+    const response = await fetch(webhook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(buildDiscordPayload(args)),
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!response.ok) {
+      const reason = `HTTP ${response.status}`;
+      await markDelivered(alertId, false, reason);
+      console.error(`[ops-alert] ${args.event} delivery failed: ${reason}`);
+      return { sent: false, reason };
+    }
+
+    await markDelivered(alertId, true);
+    return { sent: true };
+  } catch (error) {
+    const reason = deliveryFailureReason(error);
+    await markDelivered(alertId, false, reason);
+    console.error(`[ops-alert] ${args.event} delivery failed: ${reason}`);
+    return { sent: false, reason };
+  }
+}

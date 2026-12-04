@@ -124,7 +124,28 @@ export function errorToContext(error: unknown): Record<string, JsonValue> {
 /**
  * Sends a single observability event to Axiom ingest.
  */
+let warnedMissingAxiom = false;
+
+/**
+ * A production deployment without Axiom is silently dropping every log.
+ * Warn once per instance (not per request) so the omission is visible in the
+ * first place an operator looks after a deploy. The alert channel is
+ * independent of Axiom (Discord), so this cannot loop through reportError.
+ */
+function warnIfAxiomMissing(): void {
+  if (warnedMissingAxiom) return;
+  if (typeof window !== "undefined") return;
+  if (process.env.NODE_ENV !== "production") return;
+  warnedMissingAxiom = true;
+  if (!process.env.AXIOM_TOKEN || !process.env.AXIOM_DATASET) {
+    console.error(
+      "[observability] AXIOM_TOKEN/AXIOM_DATASET are not configured in production; log events are being dropped"
+    );
+  }
+}
+
 async function sendToAxiom(event: ObservabilityEvent): Promise<void> {
+  warnIfAxiomMissing();
   const token = process.env.AXIOM_TOKEN;
   const dataset = process.env.AXIOM_DATASET;
   if (!token || !dataset) return;

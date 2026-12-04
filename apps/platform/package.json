@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "dev:turbo": "next dev --turbo",
-    "build": "NODE_OPTIONS=--max-old-space-size=4096 next build",
+    "build": "node scripts/check-build-env.mjs && NODE_OPTIONS=--max-old-space-size=4096 next build",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit --skipLibCheck"

@@ -78,6 +78,7 @@ import type * as onboardingQuestionnaireActions from "../onboardingQuestionnaire
 import type * as onboardingReminderReview from "../onboardingReminderReview.js";
 import type * as onboardingWorkExamples from "../onboardingWorkExamples.js";
 import type * as onboardingWorkExamplesActions from "../onboardingWorkExamplesActions.js";
+import type * as opsAlerts from "../opsAlerts.js";
 import type * as orders from "../orders.js";
 import type * as packAttention from "../packAttention.js";
 import type * as payments from "../payments.js";
@@ -186,6 +187,7 @@ declare const fullApi: ApiFromModules<{
   onboardingReminderReview: typeof onboardingReminderReview;
   onboardingWorkExamples: typeof onboardingWorkExamples;
   onboardingWorkExamplesActions: typeof onboardingWorkExamplesActions;
+  opsAlerts: typeof opsAlerts;
   orders: typeof orders;
   packAttention: typeof packAttention;
   payments: typeof payments;

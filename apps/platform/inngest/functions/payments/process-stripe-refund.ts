@@ -2,6 +2,7 @@ import { inngest } from "../../client";
 import { Id } from "@/convex/_generated/dataModel";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportInfo } from "@/lib/observability";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 import { sendRefundNotification } from "@/lib/emails/refund-notification";
 
 /**
@@ -32,6 +33,20 @@ export const processStripeRefund = inngest.createFunction(
     name: "Process Stripe Refund",
     retries: 3,
     triggers: [{ event: "stripe/charge.refunded" }],
+    // The refund worker exhausted its retries. Money may already be refunded
+    // at the provider; this alert exists so a human runs the close-out/receipt.
+    onFailure: async ({ error, event }: { error: unknown; event: { data?: unknown } }) => {
+      await sendOpsAlert({
+        severity: "critical",
+        event: "refund.failed",
+        message: "Refund worker exhausted its retries; verify the refund and close-out",
+        source: "inngest:process-stripe-refund",
+        entityId: String((event.data as any)?.paymentIntentId ?? "unknown"),
+        context: {
+          error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
+        },
+      });
+    },
   },
   async ({ event, step }) => {
     const { paymentIntentId, amountRefunded, chargeId, refundId, refundAmount } =

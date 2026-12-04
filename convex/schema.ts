@@ -2290,4 +2290,29 @@ export default defineSchema({
     .index("by_onboardingId", ["onboardingId"])
     .index("by_status", ["status"])
     .index("by_expiresAt", ["expiresAt"]),
+
+  /**
+   * Operational alerts (W6). A row is written before the alert is delivered so
+   * dedupe survives across serverless instances; `delivered` + `deliveryError`
+   * make a missing/broken alert channel visible on the Admin dashboard.
+   */
+  opsAlerts: defineTable({
+    severity: v.union(
+      v.literal("critical"),
+      v.literal("warning"),
+      v.literal("info")
+    ),
+    event: v.string(),
+    dedupeKey: v.string(),
+    message: v.string(),
+    source: v.optional(v.string()),
+    entityId: v.optional(v.string()),
+    /** Pre-sanitized JSON; never a raw provider body or credential. */
+    context: v.optional(v.string()),
+    delivered: v.boolean(),
+    deliveryError: v.optional(v.string()),
+    deliveredAt: v.optional(v.number()),
+  })
+    .index("by_dedupeKey", ["dedupeKey"])
+    .index("by_event", ["event"]),
 });

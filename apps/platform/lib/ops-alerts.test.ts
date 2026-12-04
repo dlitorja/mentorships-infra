@@ -1,0 +1,203 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { convexServerCall } = vi.hoisted(() => ({ convexServerCall: vi.fn() }));
+
+vi.mock("@/lib/convex-server-call", () => ({
+  convexServerCall,
+  ConvexServerCallError: class ConvexServerCallError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+      super(message);
+      this.name = "ConvexServerCallError";
+      this.status = status;
+    }
+  },
+}));
+
+import {
+  buildDiscordPayload,
+  sanitizeAlertContext,
+  sendOpsAlert,
+} from "./ops-alerts";
+
+const originalFetch = global.fetch;
+const originalWebhook = process.env.ALERT_WEBHOOK_URL;
+
+function mockFetch(ok = true, status = 204) {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok,
+    status,
+  });
+  global.fetch = fetchMock as unknown as typeof fetch;
+  return fetchMock;
+}
+
+describe("sendOpsAlert", () => {
+  beforeEach(() => {
+    convexServerCall.mockReset();
+    process.env.ALERT_WEBHOOK_URL = "https://discord.example/webhook";
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    if (originalWebhook === undefined) {
+      delete process.env.ALERT_WEBHOOK_URL;
+    } else {
+      process.env.ALERT_WEBHOOK_URL = originalWebhook;
+    }
+  });
+
+  it("records, delivers once, and marks the row delivered", async () => {
+    convexServerCall
+      .mockResolvedValueOnce({ recorded: true, deduped: false, alertId: "a1" })
+      .mockResolvedValueOnce({ updated: true });
+    const fetchMock = mockFetch();
+
+    const result = await sendOpsAlert({
+      severity: "critical",
+      event: "fulfilment.failed",
+      message: "Order paid but no pack",
+      entityId: "orders_1",
+      context: { code: "PRODUCT_MISSING" },
+    });
+
+    expect(result).toEqual({ sent: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(convexServerCall).toHaveBeenNthCalledWith(
+      1,
+      "/ops-alerts/record",
+      expect.objectContaining({
+        event: "fulfilment.failed",
+        dedupeKey: "fulfilment.failed:orders_1",
+      })
+    );
+    expect(convexServerCall).toHaveBeenNthCalledWith(
+      2,
+      "/ops-alerts/mark-delivered",
+      { id: "a1", delivered: true, error: undefined }
+    );
+  });
+
+  it("does not deliver a deduped alert", async () => {
+    convexServerCall.mockResolvedValueOnce({
+      recorded: false,
+      deduped: true,
+    });
+    const fetchMock = mockFetch();
+
+    const result = await sendOpsAlert({
+      severity: "warning",
+      event: "ratelimit.fail_open",
+      message: "redis down",
+    });
+
+    expect(result).toEqual({ sent: false, deduped: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still delivers when the dedupe store is unreachable", async () => {
+    convexServerCall.mockRejectedValueOnce(new Error("convex down"));
+    const fetchMock = mockFetch();
+
+    const result = await sendOpsAlert({
+      severity: "critical",
+      event: "webhook.signature_invalid",
+      message: "bad signature",
+    });
+
+    expect(result).toEqual({ sent: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never stores the webhook URL in a delivery error", async () => {
+    convexServerCall
+      .mockResolvedValueOnce({ recorded: true, deduped: false, alertId: "a1" })
+      .mockResolvedValueOnce({ updated: true });
+    global.fetch = vi
+      .fn()
+      .mockRejectedValue(
+        new TypeError(
+          "Failed to parse URL from https://discord.com/api/webhooks/secret-token"
+        )
+      ) as unknown as typeof fetch;
+
+    const result = await sendOpsAlert({
+      severity: "critical",
+      event: "fulfilment.failed",
+      message: "no pack",
+    });
+
+    expect(result).toEqual({ sent: false, reason: "network_error" });
+    expect(JSON.stringify(convexServerCall.mock.calls[1])).not.toContain(
+      "secret-token"
+    );
+    expect(JSON.stringify(convexServerCall.mock.calls[1])).not.toContain(
+      "discord.com"
+    );
+  });
+
+  it("reports a missing webhook instead of throwing", async () => {
+    delete process.env.ALERT_WEBHOOK_URL;
+    convexServerCall.mockResolvedValueOnce({
+      recorded: true,
+      deduped: false,
+      alertId: "a1",
+    });
+    convexServerCall.mockResolvedValueOnce({ updated: true });
+
+    const result = await sendOpsAlert({
+      severity: "warning",
+      event: "email.failed",
+      message: "resend error",
+    });
+
+    expect(result).toEqual({ sent: false, reason: "not_configured" });
+    expect(convexServerCall).toHaveBeenNthCalledWith(
+      2,
+      "/ops-alerts/mark-delivered",
+      {
+        id: "a1",
+        delivered: false,
+        error: "ALERT_WEBHOOK_URL not configured",
+      }
+    );
+  });
+});
+
+describe("alert payload", () => {
+  it("redacts sensitive context keys and never pings", () => {
+    const context = sanitizeAlertContext({
+      authorization: "Bearer nope",
+      apiKey: "sk_live_nope",
+      nested: { token: "secret", code: "OK" },
+      orderId: "orders_1",
+    });
+
+    expect(context).not.toContain("nope");
+    expect(context).not.toContain("sk_live");
+    expect(context).toContain("orders_1");
+
+    const payload = buildDiscordPayload({
+      severity: "critical",
+      event: "capture.failed",
+      message: "PayPal capture failed",
+      entityId: "PAYPAL-1",
+      context: { code: "INSTRUMENT_DECLINED" },
+    });
+
+    expect(payload.content).toContain("CRITICAL");
+    expect(payload.content).toContain("capture.failed");
+    expect(payload.content).toContain("PAYPAL-1");
+    expect(payload.content).toContain("INSTRUMENT_DECLINED");
+    expect(payload.allowed_mentions.parse).toEqual([]);
+  });
+
+  it("truncates an oversized body below Discord's limit", () => {
+    const payload = buildDiscordPayload({
+      severity: "info",
+      event: "test",
+      message: "x".repeat(5000),
+    });
+    expect(payload.content.length).toBeLessThanOrEqual(1900);
+  });
+});

@@ -3,6 +3,7 @@ import { buildRefundEmail } from "@/lib/emails/refund-email";
 import { sendEmail } from "@/lib/email";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 
 type RefundNotificationInput = {
   /** Observability source, e.g. `inngest:process-paypal-refund`. */
@@ -144,6 +145,15 @@ export async function sendRefundNotification({
         level: "warn",
         context: { paymentId: payment._id, orderId: payment.orderId },
       });
+      await sendOpsAlert({
+        severity: "warning",
+        event: "email.refund.failed",
+        message: "Refund receipt email was not delivered",
+        source,
+        entityId: payment._id,
+        dedupeKey: `email.refund.failed:${payment._id}`,
+        context: { paymentId: payment._id, orderId: payment.orderId, provider },
+      });
     }
 
     return { sent: result.ok };
@@ -154,6 +164,15 @@ export async function sendRefundNotification({
       message: "Refund email threw; refund itself is recorded",
       level: "warn",
       context: { paymentId: payment._id },
+    });
+    await sendOpsAlert({
+      severity: "warning",
+      event: "email.refund.failed",
+      message: "Refund receipt email threw; the refund itself is recorded",
+      source,
+      entityId: payment._id,
+      dedupeKey: `email.refund.failed:${payment._id}`,
+      context: { paymentId: payment._id, orderId: payment.orderId, provider },
     });
     return { sent: false };
   }

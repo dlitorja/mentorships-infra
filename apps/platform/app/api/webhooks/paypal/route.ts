@@ -10,6 +10,7 @@ import {
 import { reportError, reportInfo } from "@/lib/observability";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { hasValidTestWebhookBypassKey } from "@/lib/env";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 
 const paypalLinkSchema = z.object({
   rel: z.string().optional(),
@@ -175,6 +176,15 @@ export async function POST(req: NextRequest) {
         error: new Error("PayPal webhook signature verification failed"),
         message: "PayPal webhook signature verification failed",
         level: "error",
+      });
+      await sendOpsAlert({
+        severity: "warning",
+        event: "paypal.webhook.signature_invalid",
+        message:
+          "PayPal rejected a webhook signature; check PAYPAL_WEBHOOK_ID and the mode",
+        source: "webhooks/paypal",
+        // One alert per misconfiguration, not per forged request.
+        dedupeKey: "paypal.webhook.signature_invalid",
       });
       return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
     }

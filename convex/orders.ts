@@ -8,6 +8,7 @@ import {
 } from "./lib/inventory";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
+import { collectUnfinishedPaidOrders } from "./opsAlerts";
 
 /**
  * Internal lookup for a single order by ID. Same shape as the public
@@ -1169,41 +1170,56 @@ export const getOrdersNeedingAttention = query({
     if (!identity) throw new Error("Unauthorized");
     if (!(await isAdminUser(ctx, identity.subject))) throw new Error("Forbidden");
 
-    const cutoff = Date.now() - (args.olderThanMs ?? 10 * 60 * 1000);
     // Read only the unfinished states through the compound index. Collecting
     // every paid order and filtering in memory would re-read the whole sales
     // history on each admin page load. Legacy orders have no state and are
     // deliberately excluded (they were fulfilled before the state existed).
-    const unfinished = await Promise.all(
-      (["pending", "fulfilling", "failed"] as const).map((state) =>
-        ctx.db
-          .query("orders")
-          .withIndex("by_status_fulfilmentState", (q) =>
-            q.eq("status", "paid").eq("fulfilmentState", state)
-          )
-          .collect()
-      )
-    );
+    return (await collectUnfinishedPaidOrders(
+      ctx,
+      args.olderThanMs ?? 10 * 60 * 1000,
+      args.limit ?? 50
+    )).map((order) => ({
+      id: order._id,
+      userId: order.userId,
+      provider: order.provider,
+      totalAmount: order.totalAmount,
+      currency: order.currency,
+      productId: order.productId ?? null,
+      providerOrderId: order.providerOrderId ?? null,
+      fulfilmentState: order.fulfilmentState ?? null,
+      fulfilmentError: order.fulfilmentError ?? null,
+      createdAt: order._creationTime,
+    }));
+  },
+});
 
-    const lastChange = (order: { fulfilmentUpdatedAt?: number; _creationTime: number }) =>
-      order.fulfilmentUpdatedAt ?? order._creationTime;
-
-    return unfinished
-      .flat()
-      .filter((order) => lastChange(order) < cutoff)
-      .sort((a, b) => lastChange(a) - lastChange(b))
-      .slice(0, args.limit ?? 50)
-      .map((order) => ({
-        id: order._id,
-        userId: order.userId,
-        provider: order.provider,
-        totalAmount: order.totalAmount,
-        currency: order.currency,
-        productId: order.productId ?? null,
-        providerOrderId: order.providerOrderId ?? null,
-        fulfilmentState: order.fulfilmentState ?? null,
-        fulfilmentError: order.fulfilmentError ?? null,
-        createdAt: order._creationTime,
-      }));
+/**
+ * Stuck-order probe for the alert cron. Same selection as the Admin banner,
+ * without the admin identity check (the caller is the Inngest task, which
+ * authenticates to Convex with the HTTP key).
+ */
+export const getStuckOrdersForAlert = internalQuery({
+  args: {
+    olderThanMs: v.optional(v.number()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    return (await collectUnfinishedPaidOrders(
+      ctx,
+      args.olderThanMs ?? 10 * 60 * 1000,
+      args.limit ?? 50
+    )).map((order) => ({
+      id: order._id,
+      userId: order.userId,
+      provider: order.provider,
+      totalAmount: order.totalAmount,
+      currency: order.currency,
+      productId: order.productId ?? null,
+      providerOrderId: order.providerOrderId ?? null,
+      fulfilmentState: order.fulfilmentState ?? null,
+      fulfilmentError: order.fulfilmentError ?? null,
+      createdAt: order._creationTime,
+      fulfilmentUpdatedAt: order.fulfilmentUpdatedAt ?? null,
+    }));
   },
 });

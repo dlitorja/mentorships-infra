@@ -8,6 +8,7 @@ import {
   describeProviderError,
   type ProviderFailure,
 } from "@/lib/checkout-errors";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 
 const captureSchema = z.object({
   orderId: z.string().min(1, "orderId is required"),
@@ -222,6 +223,21 @@ async function verifyCapture(
         expectedCurrency,
       },
     });
+    await sendOpsAlert({
+      severity: "critical",
+      event: "paypal.capture.amount_mismatch",
+      message: "PayPal captured an amount that does not match the Convex order",
+      source: "checkout/paypal/capture",
+      entityId: dbOrderId,
+      context: {
+        paypalOrderId,
+        captureId,
+        capturedCents,
+        expectedCents,
+        capturedCurrency,
+        expectedCurrency,
+      },
+    });
     return { ok: false, status: 409, error: "Payment does not match this order" };
   }
 
@@ -256,6 +272,20 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (!result.ok) {
       if (result.failure) {
         await recordCaptureFailure(orderId, checkoutOrderId, result.failure);
+        await sendOpsAlert({
+          severity: "critical",
+          event: "paypal.capture.failed",
+          message: "PayPal capture failed; the order stays pending",
+          source: "checkout/paypal/capture",
+          entityId: checkoutOrderId ?? orderId,
+          context: {
+            paypalOrderId: orderId,
+            checkoutOrderId: checkoutOrderId ?? null,
+            code: result.failure.issue ?? result.failure.code ?? null,
+            statusCode: result.failure.statusCode,
+            debugId: result.failure.debugId,
+          },
+        });
       }
       return NextResponse.json(
         {

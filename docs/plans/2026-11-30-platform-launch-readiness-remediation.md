@@ -318,6 +318,10 @@ Deviations from the sketch: the banner is the surface (no separate tab), and "Ma
 
 **Acceptance:** break Redis auth in staging → alert within 5 minutes + `/api/health/redis` 503; force a capture failure → alert received without opening Axiom.
 
+**Implemented (this PR).** `sendOpsAlert()` (`lib/ops-alerts.ts`) records a row in the new `opsAlerts` table first, then delivers to the Discord webhook in `ALERT_WEBHOOK_URL` (D-3). Dedupe is durable (30 min by default, per-event overrides) and delivery status + a safe failure code are stored, so a broken channel is visible on the Admin dashboard instead of silently dropping alerts. The transport is independent of Resend and of Axiom: if Convex is unreachable the alert is still delivered (without dedupe), and a fetch error never stores the webhook URL. Call sites: PayPal capture failure + amount mismatch, Stripe/PayPal webhook signature failures, both checkout workers' `failed` state, both refund workers' `onFailure`, purchase-confirmation and refund-receipt email failures, and rate-limit disabled/fail-open (throttled in-process before the durable key). The `ops-stuck-fulfilment-check` Inngest cron runs every 10 minutes over the W4 attention set and alerts once per order per day. `/api/health/redis` probes Upstash (503 only when configured-but-unreachable) and `/api/health` now reports `observability`/`ratelimit`/`alerts` as presence booleans. The Admin dashboard gets an Operations card with the 24h event counts, the last fail-open, undelivered alerts, and the configuration badges. `apps/platform`'s build runs `scripts/check-build-env.mjs`, which fails a Vercel production build when `NEXT_PUBLIC_URL` is missing or not an absolute http(s) URL, and `reportError` warns once when Axiom is unconfigured in production.
+
+Deviations: the plan suggested email; D-3 chose Discord, so the transport is a webhook (same call sites). The Admin health surface is a dashboard card rather than a new page. The build guard deliberately enforces only when `VERCEL_ENV=production` — CI and local builds legitimately have no public URL.
+
 ---
 
 ### W7 — Staging gate and environment hygiene

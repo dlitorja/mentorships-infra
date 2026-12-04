@@ -4,6 +4,7 @@ import { convexServerCall } from "@/lib/convex-server-call";
 import { stripe } from "@/lib/stripe";
 import { sendEmail } from "@/lib/email";
 import { reportError, reportInfo } from "@/lib/observability";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 import { createSignInUrlForUser } from "@/lib/clerk-magic-links";
 import { onboardingFlow } from "../onboarding";
 import {
@@ -549,6 +550,22 @@ export const processStripeCheckout = inngest.createFunction(
           recipientIsOrderOwner: true,
         },
       });
+
+      if (!res.ok) {
+        await sendOpsAlert({
+          severity: "warning",
+          event: "email.purchase_confirmation.failed",
+          message: "Purchase confirmation email was not delivered",
+          source: "inngest:process-stripe-checkout",
+          entityId: orderId,
+          dedupeKey: `email.purchase_confirmation.failed:${orderId}`,
+          context: {
+            orderId,
+            provider: "stripe",
+            error: "error" in res ? res.error : res.reason ?? null,
+          },
+        });
+      }
     });
 
     await step.run("trigger-onboarding", async () => {
@@ -587,6 +604,20 @@ export const processStripeCheckout = inngest.createFunction(
           error: error instanceof Error ? error.message : String(error),
         }).catch(() => undefined);
       }).catch(() => undefined);
+
+      await sendOpsAlert({
+        severity: "critical",
+        event: "fulfilment.failed",
+        message: "Checkout fulfilment failed; the order needs recovery",
+        source: "inngest:process-stripe-checkout",
+        entityId: orderId,
+        // Inngest retries the run; one alert per order window is enough.
+        context: {
+          orderId,
+          provider: "stripe",
+          error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
+        },
+      });
       throw error;
     }
   }

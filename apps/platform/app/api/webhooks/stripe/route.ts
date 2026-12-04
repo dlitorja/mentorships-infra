@@ -5,6 +5,7 @@ import { stripe } from "@/lib/stripe";
 import { reportError, reportInfo } from "@/lib/observability";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { isNonProductionDeployment } from "@/lib/env";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 
 type WebhookEventLog = {
   id: string;
@@ -181,6 +182,14 @@ export async function POST(req: NextRequest) {
       message: "Webhook signature verification failed",
       level: "error",
       context: { signature: signature?.slice(0, 20) + "..." },
+    });
+    await sendOpsAlert({
+      severity: "warning",
+      event: "stripe.webhook.signature_invalid",
+      message: "Stripe rejected a webhook signature; check the webhook secret/mode",
+      source: "webhooks/stripe",
+      // One alert per secret problem, not per forged request.
+      dedupeKey: "stripe.webhook.signature_invalid",
     });
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
