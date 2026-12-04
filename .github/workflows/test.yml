@@ -2,9 +2,9 @@ name: Tests
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, staging]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, staging]
 
 concurrency:
   group: tests-${{ github.ref }}
@@ -41,6 +41,12 @@ jobs:
           else
             base_sha="${{ github.event.before }}"
             head_sha="${{ github.sha }}"
+            # A newly created branch reports an all-zero `before`, which would
+            # make the diff empty and skip every job. Compare against the
+            # first parent (or the root commit) instead.
+            if [ "$base_sha" = "0000000000000000000000000000000000000000" ]; then
+              base_sha=$(git rev-parse "${head_sha}^" 2>/dev/null || git rev-list --max-parents=0 "$head_sha" | tail -1)
+            fi
           fi
           # `git diff` may return non-zero if there are no changes; ignore that.
           changed_files=$(git diff --name-only "$base_sha" "$head_sha" 2>/dev/null || true)

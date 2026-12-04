@@ -354,6 +354,10 @@ Steps:
 
 **Acceptance:** a commit pushed to `staging` deploys only to `dev.` with test keys; the same commit fast-forwarded to `main` deploys only to the buyer-facing domain with live keys; `TEST_WEBHOOK_BYPASS` is absent from Production; no production key appears in the staging environment; a staging purchase with test keys cannot touch live money; `main` rejects a non-fast-forward merge.
 
+**Implemented — code half (this PR).** `deploy-on-staging.yml` runs after CI on `staging`: it deploys Convex with `CONVEX_DEPLOY_KEY_STAGING`, reuses the Vercel custom-environment build when one exists, falls back to `VERCEL_STAGING_PLATFORM_DEPLOY_HOOK_URL`, and waits for `VERCEL_STAGING_URL/api/health` when that variable is set. Missing staging configuration is a warning, not a failure, until W7b enables it. `fast-forward-guard.yml` requires PRs into `main` to come from `staging` and to contain `origin/main`; it is not yet a required check (adding it before the workflow is on `main` would block every PR). `ci.yml` now runs on pushes to `staging` but keeps production codegen strictly main-only; `test.yml` runs PRs/pushes against `staging`. The email envelope now defaults to the `staging` sender when `VERCEL_ENV=staging`, closing the zero-caller gap; `convex/adminRefunds.ts` prefers `PAYPAL_MODE` over the legacy `PAYPAL_ENV`; `.env.example` documents the PayPal mode/webhook ids, test-bypass flags and `ADMIN_EMAILS`. The routine promotion/hotfix/rollback procedure is in [`docs/runbooks/deploy-promotion.md`](../runbooks/deploy-promotion.md). The host stays `staging.mentorships.huckleberry.art` (not `dev.`, which remains a permanent 301) per `environment-cutover.md`.
+
+The operator half (second Convex project, Vercel custom environment + variable set, branch protection, staging smoke) is still W7b.
+
 ---
 
 ### W8 — Post-launch polish

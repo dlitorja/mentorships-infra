@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sendEmail, sendTemplateEmail } from "./send";
-import { resolveFrom } from "./envelope";
+import { defaultEmailKind, resolveFrom } from "./envelope";
 
 const ORIGINAL_RESEND = process.env.RESEND_API_KEY;
 const ORIGINAL_FROM = process.env.EMAIL_FROM;
@@ -153,5 +153,19 @@ describe("resolveFrom sender selection", () => {
     expect(resolveFrom("transactional")).toBeNull();
     expect(resolveFrom("marketing")).toBeNull();
     expect(resolveFrom("staging")).toBeNull();
+  });
+});
+
+describe("defaultEmailKind sender selection", () => {
+  it("uses the staging sender on a staging custom environment", () => {
+    expect(defaultEmailKind({ VERCEL_ENV: "staging" })).toBe("staging");
+  });
+
+  it("uses the transactional sender everywhere else", () => {
+    expect(defaultEmailKind({ VERCEL_ENV: "production" })).toBe(
+      "transactional"
+    );
+    expect(defaultEmailKind({ VERCEL_ENV: "preview" })).toBe("transactional");
+    expect(defaultEmailKind({})).toBe("transactional");
   });
 });
