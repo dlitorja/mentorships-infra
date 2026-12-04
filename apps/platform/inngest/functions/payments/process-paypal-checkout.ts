@@ -9,6 +9,7 @@ import { onboardingFlow } from "../onboarding";
 import {
   ensureBuyerRecord,
   findClerkUserIdByEmail,
+  canAcceptExistingSeat,
   getInstructorNameFromClerk,
   parseEmailResult,
 } from "../payments-helpers";
@@ -217,13 +218,23 @@ export const processPayPalCheckout = inngest.createFunction(
           gracePeriodEndsAt: expiresAt + (7 * 24 * 60 * 60 * 1000),
         });
       } catch (error) {
-        if (error instanceof Error && error.message.includes("already exists")) {
-          const existing = await convexServerCall<any>("/seat-reservations/get-by-session-pack", {
-            sessionPackId: sessionPack._id as Id<"sessionPacks">,
-          });
-          if (existing) {
-            return existing;
-          }
+        // Any retry (admin recovery, duplicate webhook, deploy-order race) can
+        // find the seat already there. The HTTP transport does not preserve the
+        // mutation's "already exists" text, so read the seat back instead of
+        // matching the error string; if there is none, rethrow the real error.
+        const [existing, packNow] = await Promise.all([
+          convexServerCall<any>(
+            "/seat-reservations/get-by-session-pack",
+            { sessionPackId: sessionPack._id as Id<"sessionPacks"> }
+          ).catch(() => null),
+          // A refund/rollover can land after the pack step. Re-check the pack
+          // before accepting a seat that may have just been released.
+          convexServerCall<any>("/session-packs/get-by-payment-id", {
+            paymentId: payment._id as Id<"payments">,
+          }).catch(() => null),
+        ]);
+        if (canAcceptExistingSeat(existing, packNow)) {
+          return existing;
         }
         throw error;
       }
