@@ -159,3 +159,32 @@ export function formatPrice(amount: string | null, currency: string): string {
   if (amount === null || amount === undefined) return "N/A";
   return `${currency} ${amount}`;
 }
+
+/**
+ * Whether a forced fulfilment retry may continue with an existing seat.
+ *
+ * The seat read-back fallback must not paper over a refund or a rollover that
+ * happened after the worker read the pack: both close the pack and release the
+ * seat, and continuing would send a confirmation/onboarding for money that was
+ * returned or sessions that moved to a newer pack.
+ */
+export function canAcceptExistingSeat(
+  seat: { status?: string | null } | null,
+  pack: {
+    status?: string | null;
+    refundClosedAt?: number | null;
+    rolledIntoPackId?: string | null;
+  } | null
+): boolean {
+  if (!seat) return false;
+  if (seat.status === "released") return false;
+  if (!pack) return false;
+  if (pack.status === "refunded") return false;
+  if (pack.refundClosedAt !== undefined && pack.refundClosedAt !== null) {
+    return false;
+  }
+  if (pack.rolledIntoPackId !== undefined && pack.rolledIntoPackId !== null) {
+    return false;
+  }
+  return true;
+}

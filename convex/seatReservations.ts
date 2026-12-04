@@ -471,6 +471,30 @@ async function ensureSeatWorkspace(
   },
   seatId: Id<"seatReservations">,
 ): Promise<void> {
+  const seat = await ctx.db.get(seatId);
+  // A released seat belongs to a refunded or rolled-over pack. Recovery must
+  // not revive its workspace, and must not steal a link from a live seat.
+  if (!seat || seat.status === "released") return;
+
+  // If this seat already has a workspace, never create a second one. The
+  // linked row may be archived (the student hid it) or its owner may have
+  // changed; both are deliberate, so leave them alone. Only a soft-deleted
+  // row counts as "missing".
+  const linkedRows = await ctx.db
+    .query("workspaces")
+    .withIndex("by_seatReservationId", (q) =>
+      q.eq("seatReservationId", seatId)
+    )
+    .collect();
+  const linked = linkedRows.find((workspace) => workspace.deletedAt === undefined);
+
+  if (linked) {
+    if (linked.archivedAt === undefined && linked.endedAt !== undefined) {
+      await ctx.db.patch(linked._id, { endedAt: undefined });
+    }
+    return;
+  }
+
   const pairWorkspaces = await ctx.db
     .query("workspaces")
     .withIndex("by_instructorId_ownerId", (q) =>
@@ -488,6 +512,26 @@ async function ensureSeatWorkspace(
     .sort((a, b) => (b._creationTime ?? 0) - (a._creationTime ?? 0))[0];
 
   if (reusableWorkspace) {
+    // Do not take a workspace from a newer live seat. This is the recovery
+    // case: pack A was rolled into pack B, B owns the shared workspace, and a
+    // re-send of A must not point it back at A's released seat (a later
+    // release of B would then find nothing to close).
+    if (
+      reusableWorkspace.seatReservationId &&
+      reusableWorkspace.seatReservationId !== seatId
+    ) {
+      const currentSeat = await ctx.db.get(
+        reusableWorkspace.seatReservationId,
+      );
+      if (
+        currentSeat &&
+        currentSeat.status !== "released" &&
+        currentSeat._creationTime > seat._creationTime
+      ) {
+        return;
+      }
+    }
+
     await ctx.db.patch(reusableWorkspace._id, {
       seatReservationId: seatId,
       endedAt: undefined,
