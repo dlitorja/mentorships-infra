@@ -126,3 +126,108 @@ test("createSeatReservation refuses a pack closed by a refund", async () => {
     }),
   ).rejects.toThrow(/closed by a refund/i);
 });
+
+/**
+ * Admin recovery re-runs the whole fulfilment chain for a paid order whose
+ * state was marked failed. The seat already exists, so the retry must return
+ * it instead of throwing a 500 (which is what made T2 unfixable from Admin).
+ */
+test("createSeatReservation is idempotent for an existing pack", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await seed(t);
+
+  const packId = await t.run(async (ctx) => {
+    return await ctx.db.insert("sessionPacks", {
+      userId: "user_fulfilment_race",
+      instructorId: seedData.instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now(),
+      expiresAt: Date.now() + 60 * 24 * 60 * 60 * 1000,
+      status: "active",
+      paymentId: seedData.paymentId,
+    });
+  });
+
+  const args = {
+    instructorId: seedData.instructorId,
+    userId: "user_fulfilment_race",
+    sessionPackId: packId,
+    seatExpiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  };
+
+  const first = await t.mutation(
+    internal.seatReservations.createSeatReservation,
+    args,
+  );
+  const second = await t.mutation(
+    internal.seatReservations.createSeatReservation,
+    args,
+  );
+
+  expect(second?._id).toBe(first?._id);
+
+  const seats = await t.run(async (ctx) =>
+    ctx.db
+      .query("seatReservations")
+      .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", packId))
+      .collect(),
+  );
+  expect(seats).toHaveLength(1);
+
+  const workspaces = await t.run(async (ctx) =>
+    ctx.db.query("workspaces").collect(),
+  );
+  expect(workspaces).toHaveLength(1);
+  expect(workspaces[0].seatReservationId).toBe(first?._id);
+});
+
+test("a retry repairs a seat whose workspace is missing", async () => {
+  const t = convexTest(schema, modules);
+  const seedData = await seed(t);
+
+  const packId = await t.run(async (ctx) => {
+    return await ctx.db.insert("sessionPacks", {
+      userId: "user_fulfilment_race",
+      instructorId: seedData.instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now(),
+      expiresAt: Date.now() + 60 * 24 * 60 * 60 * 1000,
+      status: "active",
+      paymentId: seedData.paymentId,
+    });
+  });
+
+  const args = {
+    instructorId: seedData.instructorId,
+    userId: "user_fulfilment_race",
+    sessionPackId: packId,
+    seatExpiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+  };
+
+  const seat = await t.mutation(
+    internal.seatReservations.createSeatReservation,
+    args,
+  );
+
+  // Simulate a partially-created entitlement from an older deploy.
+  await t.run(async (ctx) => {
+    const workspaces = await ctx.db.query("workspaces").collect();
+    for (const workspace of workspaces) {
+      await ctx.db.delete(workspace._id);
+    }
+  });
+
+  const retried = await t.mutation(
+    internal.seatReservations.createSeatReservation,
+    args,
+  );
+
+  expect(retried?._id).toBe(seat?._id);
+  const workspaces = await t.run(async (ctx) =>
+    ctx.db.query("workspaces").collect(),
+  );
+  expect(workspaces).toHaveLength(1);
+  expect(workspaces[0].seatReservationId).toBe(seat?._id);
+});

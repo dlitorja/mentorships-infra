@@ -458,6 +458,60 @@ export const getUserInstructorSeat = query({
   },
 });
 
+/**
+ * Links a seat to the pair's existing workspace (preferring continuity across
+ * renewals) or creates one. Split out of `createSeatReservation` so the
+ * idempotent re-entry path can repair a seat whose workspace is missing.
+ */
+async function ensureSeatWorkspace(
+  ctx: MutationCtx,
+  args: {
+    instructorId: Id<"instructors">;
+    userId: string;
+  },
+  seatId: Id<"seatReservations">,
+): Promise<void> {
+  const pairWorkspaces = await ctx.db
+    .query("workspaces")
+    .withIndex("by_instructorId_ownerId", (q) =>
+      q.eq("instructorId", args.instructorId).eq("ownerId", args.userId)
+    )
+    .collect();
+
+  const reusableWorkspace = pairWorkspaces
+    .filter(
+      (workspace) =>
+        workspace.deletedAt === undefined &&
+        workspace.archivedAt === undefined &&
+        (workspace.type === undefined || workspace.type === "mentorship")
+    )
+    .sort((a, b) => (b._creationTime ?? 0) - (a._creationTime ?? 0))[0];
+
+  if (reusableWorkspace) {
+    await ctx.db.patch(reusableWorkspace._id, {
+      seatReservationId: seatId,
+      endedAt: undefined,
+    });
+    return;
+  }
+
+  const instructor = await ctx.db.get(args.instructorId);
+  if (!instructor) {
+    throw new Error("Instructor not found");
+  }
+
+  await ctx.db.insert("workspaces", {
+    name: `Mentorship Workspace`,
+    description: `Workspace for mentorship with ${instructor.userId}`,
+    ownerId: args.userId,
+    instructorId: args.instructorId,
+    isPublic: false,
+    seatReservationId: seatId,
+    studentImageCount: 0,
+    instructorImageCount: 0,
+  });
+}
+
 /** Creates a new seat reservation and associated workspace, returning both IDs. */
 export const createSeatReservation = internalMutation({
   args: {
@@ -480,18 +534,29 @@ export const createSeatReservation = internalMutation({
       );
     }
 
+    const instructor = await ctx.db.get(args.instructorId);
+    if (!instructor) {
+      throw new Error("Instructor not found");
+    }
+
     const existing = await ctx.db
       .query("seatReservations")
       .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", args.sessionPackId))
       .first();
 
     if (existing) {
-      throw new Error("Seat reservation already exists for this session pack");
-    }
-
-    const instructor = await ctx.db.get(args.instructorId);
-    if (!instructor) {
-      throw new Error("Instructor not found");
+      // Fulfilment is retried (admin recovery, duplicate webhook, a worker
+      // retry after a later step failed). A second seat for the same pack is
+      // never correct, and throwing here made recovery a deterministic 500:
+      // the worker's fallback only recognises the legacy error string, which
+      // the HTTP transport does not preserve. Return the seat and repair its
+      // workspace link instead.
+      await ensureSeatWorkspace(
+        ctx,
+        { instructorId: args.instructorId, userId: args.userId },
+        existing._id,
+      );
+      return existing;
     }
 
     const seatId = await ctx.db.insert("seatReservations", {
@@ -512,40 +577,11 @@ export const createSeatReservation = internalMutation({
     //
     // Skip archived workspaces: the student deliberately hid that one, so
     // resurfacing it on a re-purchase would override their choice.
-    const pairWorkspaces = await ctx.db
-      .query("workspaces")
-      .withIndex("by_instructorId_ownerId", (q) =>
-        q.eq("instructorId", args.instructorId).eq("ownerId", args.userId)
-      )
-      .collect();
-
-    const reusableWorkspace = pairWorkspaces
-      .filter(
-        (workspace) =>
-          workspace.deletedAt === undefined &&
-          workspace.archivedAt === undefined &&
-          (workspace.type === undefined || workspace.type === "mentorship")
-      )
-      .sort((a, b) => (b._creationTime ?? 0) - (a._creationTime ?? 0))[0];
-
-    if (reusableWorkspace) {
-      await ctx.db.patch(reusableWorkspace._id, {
-        seatReservationId: seatId,
-        endedAt: undefined,
-      });
-      return seatReservation;
-    }
-
-    await ctx.db.insert("workspaces", {
-      name: `Mentorship Workspace`,
-      description: `Workspace for mentorship with ${instructor.userId}`,
-      ownerId: args.userId,
-      instructorId: args.instructorId,
-      isPublic: false,
-      seatReservationId: seatId,
-      studentImageCount: 0,
-      instructorImageCount: 0,
-    });
+    await ensureSeatWorkspace(
+      ctx,
+      { instructorId: args.instructorId, userId: args.userId },
+      seatId,
+    );
 
     return seatReservation;
   },

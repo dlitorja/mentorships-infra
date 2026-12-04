@@ -2267,23 +2267,29 @@ test("http /seat-reservations/create: bearer gate + creates seat and workspace",
   });
   expect(state).toEqual({ seats: 1, workspaces: 1 });
 
-  // A retry must not create a second seat/workspace.
-  await expect(
-    t.fetch("/seat-reservations/create", {
-      method: "POST",
-      headers: bearerHeaders(VALID_KEY),
-      body,
-    })
-  ).rejects.toThrow("Seat reservation already exists");
+  // A retry (admin recovery, duplicate webhook) must return the same seat and
+  // must not create a second seat/workspace.
+  const retried = await t.fetch("/seat-reservations/create", {
+    method: "POST",
+    headers: bearerHeaders(VALID_KEY),
+    body,
+  });
+  expect(retried.status).toBe(200);
+  const retriedSeat = (await retried.json()) as { _id: string };
+  expect(retriedSeat._id).toBe(seat._id);
 
   const after = await t.run(async (ctx) => {
     const seats = await ctx.db
       .query("seatReservations")
       .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", seeded.sessionPackId))
       .collect();
-    return seats.length;
+    const workspaces = await ctx.db
+      .query("workspaces")
+      .withIndex("by_seatReservationId", (q) => q.eq("seatReservationId", seats[0]?._id))
+      .collect();
+    return { seats: seats.length, workspaces: workspaces.length };
   });
-  expect(after).toBe(1);
+  expect(after).toEqual({ seats: 1, workspaces: 1 });
 });
 
 test("http /user-identities/upsert: bearer gate + idempotent link", async () => {
