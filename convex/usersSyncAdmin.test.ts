@@ -1,0 +1,62 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { convexTest } from "convex-test";
+import { api } from "./_generated/api";
+import schema from "./schema";
+
+const modules = import.meta.glob("./**/*.ts");
+
+const originalAdminEmails = process.env.ADMIN_EMAILS;
+
+beforeEach(() => {
+  process.env.ADMIN_EMAILS = "new-admin@example.com, other@example.com";
+});
+
+afterEach(() => {
+  if (originalAdminEmails === undefined) delete process.env.ADMIN_EMAILS;
+  else process.env.ADMIN_EMAILS = originalAdminEmails;
+});
+
+/**
+ * A fresh environment has no admin row and `syncUser` deliberately refuses
+ * client-side admin elevation. The server-side ADMIN_EMAILS allowlist is the
+ * trusted bootstrap (the same allowlist `waitlist.ts` uses); a later sync must
+ * never elevate an existing row.
+ */
+test("syncUser seeds an allowlisted email as admin on insert", async () => {
+  const t = convexTest(schema, modules);
+
+  const user = await t
+    .withIdentity({ subject: "user_new_admin", email: "New-Admin@Example.com" })
+    .mutation(api.users.syncUser, { firstName: "New" });
+
+  expect(user?.role).toBe("admin");
+});
+
+test("syncUser keeps a non-allowlisted email as student", async () => {
+  const t = convexTest(schema, modules);
+
+  const user = await t
+    .withIdentity({ subject: "user_student", email: "student@example.com" })
+    .mutation(api.users.syncUser, { firstName: "Student" });
+
+  expect(user?.role).toBe("student");
+});
+
+test("syncUser never elevates an existing row from the allowlist", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_existing",
+      clerkId: "user_existing",
+      email: "new-admin@example.com",
+      role: "student",
+    });
+  });
+
+  const user = await t
+    .withIdentity({ subject: "user_existing", email: "new-admin@example.com" })
+    .mutation(api.users.syncUser, { firstName: "Existing" });
+
+  expect(user?.role).toBe("student");
+});

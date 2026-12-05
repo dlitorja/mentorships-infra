@@ -33,6 +33,38 @@ operator procedure.
 5. `dev.mentorships.huckleberry.art` is a permanent 301 to production; it must
    never serve staging (customers have it bookmarked).
 
+### Fresh staging bootstrap (one-time, after the project exists)
+
+The first provisioning run needed these fixes; do them before the first
+sign-in/smoke test.
+
+1. **Clerk dev instance → `convex` JWT template.** Convex auth fails with
+   "JWT template not found" until the template exists (Convex preset, same as
+   production). Add it before the first `/api/auth/sync`.
+2. **Clerk dev webhook.** Point the `user.created`/`user.deleted` endpoint at
+   `https://staging.mentorships.huckleberry.art/api/webhooks/clerk` and copy its
+   signing secret (`CLERK_WEBHOOK_SIGNING_SECRET`) into Vercel staging and Convex
+   staging.
+3. **First admin.** Put the operator's email in `ADMIN_EMAILS` (Vercel staging
+   **and** Convex staging) **before** their first sign-in: `syncUser` seeds an
+   allowlisted email as admin on insert. If a student row was already created,
+   promote it once in the Convex dashboard (`users.role = "admin"`) — later
+   syncs never elevate an existing row. `/api/admin/convex/seed-role` is the
+   alternate path when no row exists and the Clerk user has
+   `publicMetadata.role = "admin"`.
+4. **Instructors need a linked Clerk user.** A seeded instructor row is enough
+   for products, but onboarding emails resolve the instructor through their
+   Clerk account. Invite/accept an instructor login before treating onboarding
+   email as testable.
+5. **Staging email is a separate Resend setup.** Use a verified staging
+   subdomain with `EMAIL_FROM_STAGING`; never add the production domain to a
+   different team (Resend transfers it). If that team has no templates, set
+   `EMAIL_USE_TEMPLATES=false` and use inline content. Copy DKIM values with the
+   copy control — the dashboard table elides the middle of the key.
+6. **Feature gaps are expected.** Trigger.dev staging, B2/storage, Daily,
+   Google, Kajabi and FOLDERS may be unset on staging; a smoke test should not
+   treat those as regressions.
+
 ## Feature work
 
 1. Branch from `staging` (not `main`): `git switch staging && git pull`.

@@ -536,7 +536,12 @@ export const deleteUser = internalMutation({
  * - If no record exists, inserts a new user with a safe default role.
  *
  * Role handling hardening:
- * - Never elevates to admin here; only preserves admin if already set on the existing record.
+ * - A client-supplied role never elevates to admin; only preserves admin if
+ *   already set on the existing record.
+ * - On INSERT only, an email in the server-side `ADMIN_EMAILS` allowlist is
+ *   seeded as admin. This is the trusted bootstrap path for a fresh
+ *   environment (staging) and matches the allowlist already used by
+ *   `waitlist.ts`; existing rows are never elevated by a later sync.
  * - Allows role "instructor" only when an instructor document exists for this user.
  * - Allows non-privileged roles (student, video_editor) changes.
  */
@@ -708,10 +713,19 @@ export const syncUser = mutation({
       return await ctx.db.get(existingByEmail._id);
     }
 
-    // New insert: never allow creating with admin directly to avoid elevation vectors.
-    // Default to student; allow instructor if they already have an instructor record.
+    // New insert: a client-supplied role never creates an admin. The
+    // exception is the server-side ADMIN_EMAILS allowlist: a verified Clerk
+    // email in that list is the trusted bootstrap for a fresh environment.
+    // Existing rows are handled above and are never elevated here.
+    const adminAllowlist = (process.env.ADMIN_EMAILS ?? "")
+      .split(",")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+
     let insertRole: Doc<"users">["role"] = "student";
-    if (args.role === "instructor") {
+    if (adminAllowlist.includes(normalizedEmail)) {
+      insertRole = "admin";
+    } else if (args.role === "instructor") {
       const hasInstructor = await ctx.db
         .query("instructors")
         .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
