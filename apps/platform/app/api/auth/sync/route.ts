@@ -51,6 +51,11 @@ export async function GET() {
     // admins are written: this can never elevate a user Convex does not
     // already consider an admin.
     let clerkRoleSynced = false;
+    // Convex is authoritative for roles. Mirror whenever Convex says admin so
+    // an allowlist bootstrap, a trusted promotion, or an ops repair is not
+    // locked out by the Clerk-only gates. A Clerk-side demotion is applied to
+    // Convex by the Clerk webhook; until that lands the user still has Convex
+    // admin access, so aligning Clerk does not widen their effective access.
     if (user.role === "admin" && clerkUser.publicMetadata?.role !== "admin") {
       try {
         await client.users.updateUserMetadata(clerkUserId, {

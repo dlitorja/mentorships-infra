@@ -339,6 +339,7 @@ export async function POST(req: NextRequest) {
             ? customReason || "Refund requested"
             : reason,
         providerReference: providerRefundId,
+        refundId: providerRefundId ?? null,
         // Same key the PayPal webhook echo uses, scoped to this provider
         // refund id — never to the payment's cumulative refunded amount.
         idempotencyKey: providerRefundId

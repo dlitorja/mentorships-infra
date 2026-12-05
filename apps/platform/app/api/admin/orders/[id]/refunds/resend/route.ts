@@ -104,6 +104,12 @@ export async function POST(
       customReason: "Refund",
       providerReference:
         refundIds[refundIds.length - 1] ?? payment.providerPaymentId,
+      // The alert identity is the latest provider refund id; the fresh send
+      // idempotency key below must not change which warning gets resolved.
+      // Webhook-recorded Stripe refunds may not have a provider refund id yet;
+      // the cumulative total is the same fallback the alert used.
+      refundId:
+        refundIds[refundIds.length - 1] ?? refundedTotal.toFixed(2),
       // Deliberate send: do not dedupe against an earlier receipt.
       idempotencyKey: `refund-receipt-resend:${payment._id}:${randomUUID()}`,
     });

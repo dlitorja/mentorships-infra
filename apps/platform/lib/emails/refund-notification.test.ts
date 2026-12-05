@@ -31,6 +31,7 @@ const input = {
   refundAmount: "10.00",
   customReason: "Requested by customer",
   providerReference: "REF-1",
+  refundId: "REF-1",
 };
 
 describe("sendRefundNotification", () => {
@@ -82,12 +83,14 @@ describe("refundEmailAlertKey", () => {
   it("uses the per-refund identity, not just the payment", () => {
     const first = refundEmailAlertKey({
       paymentId: "payments_1",
+      refundId: "re_1",
       idempotencyKey: "refund:re_1",
       providerReference: "re_1",
       refundAmount: "5.00",
     });
     const second = refundEmailAlertKey({
       paymentId: "payments_1",
+      refundId: "re_2",
       idempotencyKey: "refund:re_2",
       providerReference: "re_2",
       refundAmount: "5.00",
@@ -100,12 +103,14 @@ describe("refundEmailAlertKey", () => {
   it("keeps the same key across a manual resend with a fresh idempotency key", () => {
     const original = refundEmailAlertKey({
       paymentId: "payments_1",
+      refundId: "re_1",
       idempotencyKey: "refund-email:payments_1:re_1",
       providerReference: "re_1",
       refundAmount: "5.00",
     });
     const resend = refundEmailAlertKey({
       paymentId: "payments_1",
+      refundId: "re_1",
       idempotencyKey: "refund-receipt-resend:payments_1:random-uuid",
       providerReference: "re_1",
       refundAmount: "10.00",
@@ -113,3 +118,21 @@ describe("refundEmailAlertKey", () => {
     expect(resend).toBe(original);
   });
 });
+
+  it("distinguishes two refunds that share a charge reference", () => {
+    const first = refundEmailAlertKey({
+      paymentId: "payments_1",
+      refundId: "re_1",
+      idempotencyKey: "refund-email:payments_1:re_1",
+      providerReference: "ch_1",
+      refundAmount: "5.00",
+    });
+    const second = refundEmailAlertKey({
+      paymentId: "payments_1",
+      refundId: "re_2",
+      idempotencyKey: "refund-email:payments_1:re_2",
+      providerReference: "ch_1",
+      refundAmount: "5.00",
+    });
+    expect(first).not.toBe(second);
+  });

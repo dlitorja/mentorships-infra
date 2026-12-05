@@ -94,6 +94,23 @@ describe("GET /api/auth/sync", () => {
     expect(updateUserMetadataMock).not.toHaveBeenCalled();
   });
 
+  it("mirrors a Convex admin even when Clerk still says student (promotion)", async () => {
+    getUserMock.mockResolvedValue(clerkUser({ role: "student" }));
+    convexMutationMock.mockResolvedValue({
+      _id: "users_1",
+      email: "admin@example.com",
+      role: "admin",
+    });
+
+    const res = await GET();
+    const body = await res.json();
+
+    expect(body.clerkRoleSynced).toBe(true);
+    expect(updateUserMetadataMock).toHaveBeenCalledWith("user_admin", {
+      publicMetadata: { role: "admin" },
+    });
+  });
+
   it("is idempotent when Clerk already has the admin role", async () => {
     getUserMock.mockResolvedValue(clerkUser({ role: "admin" }));
     convexMutationMock.mockResolvedValue({

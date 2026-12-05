@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 
 type State = "idle" | "sending" | "sent" | "error";
@@ -10,6 +11,7 @@ type State = "idle" | "sending" | "sent" | "error";
  * path as production incidents, so the operator can verify delivery on demand.
  */
 export function SendTestAlertButton(): React.JSX.Element {
+  const router = useRouter();
   const [state, setState] = useState<State>("idle");
   const [message, setMessage] = useState<string | null>(null);
 
@@ -35,6 +37,10 @@ export function SendTestAlertButton(): React.JSX.Element {
     } catch {
       setState("error");
       setMessage("Test alert failed.");
+    } finally {
+      // The Operations card is a server component; refresh its summary so the
+      // new alert/delivery result appears without a manual page reload.
+      router.refresh();
     }
   }
 
