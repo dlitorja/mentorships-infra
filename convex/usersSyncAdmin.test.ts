@@ -60,3 +60,32 @@ test("syncUser never elevates an existing row from the allowlist", async () => {
 
   expect(user?.role).toBe("student");
 });
+
+test("syncUser patches an existing identity row on an email change instead of bootstrapping a second admin", async () => {
+  const t = convexTest(schema, modules);
+  const subject = "user_email_change";
+  const existingId = await t.run(async (ctx) => {
+    return await ctx.db.insert("users", {
+      userId: subject,
+      clerkId: subject,
+      email: "old-address@example.com",
+      role: "student",
+    });
+  });
+
+  const user = await t
+    .withIdentity({ subject, email: "new-admin@example.com" })
+    .mutation(api.users.syncUser, { firstName: "Changed" });
+
+  expect(user?._id).toBe(existingId);
+  expect(user?.role).toBe("student");
+  expect(user?.email).toBe("new-admin@example.com");
+
+  const rows = await t.run(async (ctx) =>
+    ctx.db
+      .query("users")
+      .withIndex("by_userId", (q) => q.eq("userId", subject))
+      .collect()
+  );
+  expect(rows).toHaveLength(1);
+});

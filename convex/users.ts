@@ -713,6 +713,33 @@ export const syncUser = mutation({
       return await ctx.db.get(existingByEmail._id);
     }
 
+    // A Clerk email change arrives before the queued email-update event, so
+    // the by_email lookups above miss the caller's existing row. Without this
+    // check the old row is orphaned and a second row is inserted for the same
+    // subject — which would let an existing account re-bootstrap as admin via
+    // the ADMIN_EMAILS insert path. Patch the identity-owned row instead; its
+    // role is preserved (no elevation).
+    const existingByIdentity =
+      (await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
+        .first()) ??
+      (await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", identity.subject))
+        .first());
+
+    if (existingByIdentity) {
+      await ctx.db.patch(existingByIdentity._id, {
+        email: normalizedEmail,
+        clerkId: identity.subject,
+        firstName: args.firstName ?? existingByIdentity.firstName,
+        lastName: args.lastName ?? existingByIdentity.lastName,
+        timeZone: args.timeZone ?? existingByIdentity.timeZone,
+      });
+      return await ctx.db.get(existingByIdentity._id);
+    }
+
     // New insert: a client-supplied role never creates an admin. The
     // exception is the server-side ADMIN_EMAILS allowlist: a verified Clerk
     // email in that list is the trusted bootstrap for a fresh environment.

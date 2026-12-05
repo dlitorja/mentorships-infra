@@ -90,7 +90,7 @@ jobs:
               `matched=${deps.length} staging=${staging.length} ready=${ready} pending=${pending}`
             );
             console.log(`${ready} ${pending}`);
-          ' "$resp" 2>/dev/null) || parsed="0 0"
+          ' "$resp") || parsed="0 0"
           read -r ready pending <<< "$parsed" || true
           ready="${ready:-0}"; pending="${pending:-0}"
           case "$ready" in ''|*[!0-9]*) ready=0;; esac
