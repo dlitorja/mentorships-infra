@@ -72,12 +72,25 @@ jobs:
             const j = JSON.parse(process.argv[1]);
             const deps = Array.isArray(j.deployments) ? j.deployments : [];
             const state = (d) => d.readyState || d.state || "";
-            const ready = deps.filter((d) => state(d) === "READY").length;
-            const pending = deps.filter((d) =>
+            // The same SHA can be main HEAD and staging HEAD (staging is cut
+            // from main), so a bare sha query also returns Production
+            // deployments. Only count the staging custom environment or a
+            // deployment built from the staging branch; otherwise the check
+            // skips the hook and the alias verify polls a non-existent domain.
+            const isStaging = (d) =>
+              d.target !== "production" &&
+              (d.customEnvironment?.slug === "staging" ||
+                d.meta?.githubCommitRef === "staging");
+            const staging = deps.filter(isStaging);
+            const ready = staging.filter((d) => state(d) === "READY").length;
+            const pending = staging.filter((d) =>
               ["BUILDING", "QUEUED", "INITIALIZING"].includes(state(d))
             ).length;
+            console.error(
+              `matched=${deps.length} staging=${staging.length} ready=${ready} pending=${pending}`
+            );
             console.log(`${ready} ${pending}`);
-          ' "$resp" 2>/dev/null) || parsed="0 0"
+          ' "$resp") || parsed="0 0"
           read -r ready pending <<< "$parsed" || true
           ready="${ready:-0}"; pending="${pending:-0}"
           case "$ready" in ''|*[!0-9]*) ready=0;; esac
