@@ -303,6 +303,10 @@ Deviations from the sketch: the banner is the surface (no separate tab), and "Ma
 
 **Acceptance:** audit P1-3 and P1-11 tests.
 
+**Implemented (W5a + W5b).** W5a shipped in #1121/#1123: `signInLinkStatus`/`signInLinkSentAt` on the order, the success-page resend form, `/api/checkout/resend-signin-link`, and the admin Re-send confirmation. W5b adds `convex/unlinkedBuyers.ts` — a >24 h, grouped-by-address list of packs/seats/workspaces still under `email:<address>` — and a panel at the top of `/admin/students`. "Link to account" resolves the Clerk user by the **same** address (a Convex mutation re-checks any synced `users` row and refuses a mismatch) and patches packs, seats and workspaces in one transaction with an audit row. "Send claim email" reuses the sign-in ticket when the address already has an account and sends a Clerk student invitation when it does not, so sign-up is bound to the address that owns the packs. Detection never links anything on its own.
+
+Deviation: the plan asked for a nightly Inngest job; this ships as a Convex daily cron (`unlinked-buyers-digest`, gated by `UNLINKED_BUYERS_DIGEST_ENABLED`) to keep cutting Inngest executions. It posts a count-only Discord digest (no addresses) and the Admin panel remains the list. Covered by Convex tests (grouping, 24 h/default filters, refunded/deleted exclusion, same-address link + audit, mismatch refusal, digest gate/dedupe) and route/UI tests.
+
 ---
 
 ### W6 — Operational visibility and alerting

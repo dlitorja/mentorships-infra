@@ -14,12 +14,28 @@ const mocks = vi.hoisted(() => ({
   getAdminStudents: vi.fn(),
   getAdminInstructors: vi.fn(),
   addAdminStudentSessions: vi.fn(),
+  getAdminUnlinkedBuyers: vi.fn(),
+  linkAdminUnlinkedBuyer: vi.fn(),
+  sendAdminUnlinkedBuyerClaimEmail: vi.fn(),
 }));
 
 vi.mock("@/lib/queries/api-client", () => ({
   getAdminStudents: mocks.getAdminStudents,
   getAdminInstructors: mocks.getAdminInstructors,
   addAdminStudentSessions: mocks.addAdminStudentSessions,
+  getAdminUnlinkedBuyers: mocks.getAdminUnlinkedBuyers,
+  linkAdminUnlinkedBuyer: mocks.linkAdminUnlinkedBuyer,
+  sendAdminUnlinkedBuyerClaimEmail: mocks.sendAdminUnlinkedBuyerClaimEmail,
+  ApiFetchError: class ApiFetchError extends Error {
+    constructor(
+      message: string,
+      public readonly status: number,
+      public readonly data: unknown = null
+    ) {
+      super(message);
+      this.name = "ApiFetchError";
+    }
+  },
 }));
 
 function student(overrides: Record<string, unknown> = {}) {
@@ -41,7 +57,19 @@ beforeEach(() => {
   mocks.getAdminStudents.mockReset();
   mocks.getAdminInstructors.mockReset();
   mocks.addAdminStudentSessions.mockReset();
+  mocks.getAdminUnlinkedBuyers.mockReset();
+  mocks.linkAdminUnlinkedBuyer.mockReset();
+  mocks.sendAdminUnlinkedBuyerClaimEmail.mockReset();
   mocks.getAdminInstructors.mockResolvedValue({ instructors: [] });
+  mocks.getAdminUnlinkedBuyers.mockResolvedValue({
+    generatedAt: Date.now(),
+    cutoff: Date.now() - 86_400_000,
+    totalEmails: 0,
+    totalPacks: 0,
+    totalSeats: 0,
+    truncated: false,
+    groups: [],
+  });
 });
 
 describe("StudentsPage", () => {
@@ -64,6 +92,196 @@ describe("StudentsPage", () => {
     expect(screen.getByText("ada@example.com")).toBeInTheDocument();
     // 2 items on page 2 of a 22-row result set.
     expect(screen.getByText("Showing 1–2 of 22")).toBeInTheDocument();
+  });
+
+  it("lists an unlinked buyer and links the same address on demand", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    mocks.getAdminUnlinkedBuyers.mockResolvedValue({
+      generatedAt: Date.now(),
+      cutoff: Date.now() - 86_400_000,
+      totalEmails: 1,
+      totalPacks: 1,
+      totalSeats: 1,
+      truncated: false,
+      groups: [
+        {
+          email: "buyer@example.com",
+          packCount: 1,
+          seatCount: 1,
+          workspaceCount: 1,
+          remainingSessions: 3,
+          totalSessions: 4,
+          oldestAt: Date.now() - 3 * 86_400_000,
+          sessionPackIds: ["pack_1"],
+          seatReservationIds: ["seat_1"],
+          workspaceIds: ["workspace_1"],
+        },
+      ],
+    });
+    mocks.linkAdminUnlinkedBuyer.mockResolvedValue({
+      ok: true,
+      email: "buyer@example.com",
+      clerkUserId: "user_buyer",
+      linked: { sessionPacks: 1, seatReservations: 1, workspaces: 1 },
+    });
+
+    renderWithProviders(<StudentsPage />);
+
+    expect(await screen.findByText("buyer@example.com")).toBeInTheDocument();
+    expect(
+      screen.getByText(/1 pack\(s\) · 1 seat\(s\) · 1 workspace\(s\)/)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Link to account/i }));
+
+    await waitFor(() =>
+      expect(mocks.linkAdminUnlinkedBuyer).toHaveBeenCalledWith(
+        "buyer@example.com"
+      )
+    );
+    expect(
+      await screen.findByText(/Linked 1 pack\(s\), 1 seat\(s\), 1 workspace\(s\)/)
+    ).toBeInTheDocument();
+  });
+
+  it("keeps buyers visible while scanning the next batch", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    const buyer = (email: string) => ({
+      email,
+      packCount: 1,
+      seatCount: 0,
+      workspaceCount: 0,
+      remainingSessions: 3,
+      totalSessions: 4,
+      oldestAt: Date.now() - 3 * 86_400_000,
+      sessionPackIds: ["pack_1"],
+      seatReservationIds: [],
+      workspaceIds: [],
+    });
+    mocks.getAdminUnlinkedBuyers.mockImplementation(async (cursors: unknown) => {
+      if (cursors) {
+        return {
+          generatedAt: Date.now(),
+          cutoff: Date.now() - 86_400_000,
+          totalEmails: 1,
+          totalPacks: 1,
+          totalSeats: 0,
+          truncated: false,
+          displayLimited: false,
+          nextCursor: null,
+          groups: [buyer("second@example.com")],
+        };
+      }
+      return {
+        generatedAt: Date.now(),
+        cutoff: Date.now() - 86_400_000,
+        totalEmails: 1,
+        totalPacks: 1,
+        totalSeats: 0,
+        truncated: true,
+        nextCursor: "first@example.com",
+        groups: [buyer("first@example.com")],
+      };
+    });
+
+    renderWithProviders(<StudentsPage />);
+
+    expect(await screen.findByText("first@example.com")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Scan next batch/i })
+    );
+
+    expect(await screen.findByText("second@example.com")).toBeInTheDocument();
+    // The first-window buyer stays on screen instead of being replaced.
+    expect(screen.getByText("first@example.com")).toBeInTheDocument();
+    expect(mocks.getAdminUnlinkedBuyers).toHaveBeenCalledWith(
+      "first@example.com"
+    );
+  });
+
+  it("does not offer Scan next batch when the display limit cut the page", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    mocks.getAdminUnlinkedBuyers.mockResolvedValue({
+      generatedAt: Date.now(),
+      cutoff: Date.now() - 86_400_000,
+      totalEmails: 2,
+      totalPacks: 2,
+      totalSeats: 0,
+      truncated: true,
+      displayLimited: true,
+      nextCursor: "a@example.com",
+      groups: [
+        {
+          email: "a@example.com",
+          packCount: 1,
+          seatCount: 0,
+          workspaceCount: 0,
+          remainingSessions: 3,
+          totalSessions: 4,
+          oldestAt: Date.now() - 3 * 86_400_000,
+          sessionPackIds: ["pack_1"],
+          seatReservationIds: [],
+          workspaceIds: [],
+        },
+      ],
+    });
+
+    renderWithProviders(<StudentsPage />);
+
+    expect(await screen.findByText("a@example.com")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Scan next batch/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Link these,\s*then refresh for the rest/i)
+    ).toBeInTheDocument();
+  });
+
+  it("shows the server explanation when a link is refused", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    mocks.getAdminUnlinkedBuyers.mockResolvedValue({
+      generatedAt: Date.now(),
+      cutoff: Date.now() - 86_400_000,
+      totalEmails: 1,
+      totalPacks: 1,
+      totalSeats: 0,
+      truncated: false,
+      groups: [
+        {
+          email: "buyer@example.com",
+          packCount: 1,
+          seatCount: 0,
+          workspaceCount: 0,
+          remainingSessions: 3,
+          totalSessions: 4,
+          oldestAt: Date.now() - 3 * 86_400_000,
+          sessionPackIds: ["pack_1"],
+          seatReservationIds: [],
+          workspaceIds: [],
+        },
+      ],
+    });
+    mocks.linkAdminUnlinkedBuyer.mockRejectedValue(
+      Object.assign(new Error("Request failed"), {
+        data: {
+          error:
+            "That account has not signed in yet, so ownership cannot be confirmed.",
+          code: "account_not_synced",
+        },
+      })
+    );
+
+    renderWithProviders(<StudentsPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Link to account/i })
+    );
+
+    expect(
+      await screen.findByText(/has not signed in yet/)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No account uses this address yet/)
+    ).not.toBeInTheDocument();
   });
 
   it("shows a refunded pack as refunded, not as remaining sessions", async () => {
