@@ -92,6 +92,7 @@ describe("POST /api/admin/unlinked-buyers/claim", () => {
     expect(invitationMock).toHaveBeenCalledWith({
       emailAddress: "buyer@example.com",
       redirectUrl: "https://example.com/sign-up-redirect",
+      ignoreExisting: true,
     });
     expect(sendEmailMock).not.toHaveBeenCalled();
   });

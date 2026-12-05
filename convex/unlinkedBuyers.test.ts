@@ -144,6 +144,36 @@ test("defaults to >24h and excludes refunded/deleted packs", async () => {
   expect(result.groups.map((group) => group.email)).toEqual(["old@example.com"]);
 });
 
+test("finds a placeholder workspace whose pack/seat were already linked", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("workspaces", {
+      name: "Orphan workspace",
+      ownerId: "email:orphan@example.com",
+      instructorId,
+      isPublic: false,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+    });
+  });
+
+  const result = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    olderThanMs: 0,
+  });
+
+  expect(result.totalEmails).toBe(1);
+  expect(result.groups[0]).toMatchObject({
+    email: "orphan@example.com",
+    packCount: 0,
+    seatCount: 0,
+    workspaceCount: 1,
+  });
+  expect(result.groups[0].workspaceIds).toHaveLength(1);
+});
+
 test("rejects a non-admin caller", async () => {
   const t = convexTest(schema, modules);
   await expect(
@@ -221,6 +251,18 @@ test("links only the same address and audits the change", async () => {
   expect(again).toEqual({ sessionPacks: 0, seatReservations: 0, workspaces: 0 });
 });
 
+test("refuses to link to an account that has not synced", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+
+  await expect(
+    admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+      email: "buyer@example.com",
+      clerkUserId: "user_never_signed_in",
+    })
+  ).rejects.toThrow(/ACCOUNT_NOT_SYNCED/);
+});
+
 test("refuses to link to an account with a different email", async () => {
   const t = convexTest(schema, modules);
   const admin = await seedAdmin(t);
@@ -239,7 +281,7 @@ test("refuses to link to an account with a different email", async () => {
       email: "buyer@example.com",
       clerkUserId: "user_other",
     })
-  ).rejects.toThrow(/different email/);
+  ).rejects.toThrow(/EMAIL_MISMATCH/);
 });
 
 test("digest is inert until enabled, one message per day, none when clean", async () => {

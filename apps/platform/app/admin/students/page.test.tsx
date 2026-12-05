@@ -114,6 +114,7 @@ describe("StudentsPage", () => {
           oldestAt: Date.now() - 3 * 86_400_000,
           sessionPackIds: ["pack_1"],
           seatReservationIds: ["seat_1"],
+          workspaceIds: ["workspace_1"],
         },
       ],
     });

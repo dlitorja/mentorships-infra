@@ -1342,6 +1342,7 @@ export type AdminUnlinkedBuyer = {
   oldestAt: number;
   sessionPackIds: string[];
   seatReservationIds: string[];
+  workspaceIds: string[];
 };
 
 export type AdminUnlinkedBuyersResponse = {

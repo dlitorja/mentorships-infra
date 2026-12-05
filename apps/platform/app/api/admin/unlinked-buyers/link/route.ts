@@ -38,10 +38,40 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const convex = await getAuthenticatedConvexClient();
-    const linked = await convex.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
-      email,
-      clerkUserId,
-    });
+    let linked: {
+      sessionPacks: number;
+      seatReservations: number;
+      workspaces: number;
+    };
+    try {
+      linked = await convex.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+        email,
+        clerkUserId,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.includes("ACCOUNT_NOT_SYNCED")) {
+        return NextResponse.json(
+          {
+            error:
+              "That account has not signed in yet, so ownership cannot be confirmed. Send a claim email; link again after they sign in.",
+            code: "account_not_synced",
+          },
+          { status: 409 }
+        );
+      }
+      if (message.includes("EMAIL_MISMATCH")) {
+        return NextResponse.json(
+          {
+            error:
+              "Refusing to link: that account uses a different email address.",
+            code: "email_mismatch",
+          },
+          { status: 409 }
+        );
+      }
+      throw error;
+    }
 
     return NextResponse.json({ ok: true, email, clerkUserId, linked });
   } catch (error) {

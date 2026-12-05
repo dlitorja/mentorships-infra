@@ -70,6 +70,19 @@ describe("POST /api/admin/unlinked-buyers/link", () => {
     expect(convexMock.mutation).not.toHaveBeenCalled();
   });
 
+  it("maps a not-yet-synced account to a 409", async () => {
+    findClerkUserMock.mockResolvedValue("user_invited");
+    convexMock.mutation.mockRejectedValue(
+      new Error("ACCOUNT_NOT_SYNCED: that account has not signed in yet")
+    );
+
+    const res = await POST(request({ email: "buyer@example.com" }));
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("account_not_synced");
+  });
+
   it("rejects an invalid email", async () => {
     const res = await POST(request({ email: "not-an-email" }));
     expect(res.status).toBe(400);

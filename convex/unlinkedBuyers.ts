@@ -23,6 +23,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_OLDER_THAN_MS = DAY_MS;
 const MAX_GROUPS = 500;
 
+/**
+ * Bounded range for placeholder identities. `;` is the code point after `:`,
+ * so every string starting with `email:` sorts inside `[email:, email;)`.
+ * Reading that range from `by_userId` / `by_ownerId` returns only the rows we
+ * care about, instead of scanning the sales history.
+ */
+const PLACEHOLDER_PREFIX = "email:";
+const PLACEHOLDER_PREFIX_END = "email;";
+
 export type UnlinkedBuyerGroup = {
   email: string;
   packCount: number;
@@ -33,6 +42,7 @@ export type UnlinkedBuyerGroup = {
   oldestAt: number;
   sessionPackIds: string[];
   seatReservationIds: string[];
+  workspaceIds: string[];
 };
 
 function normalizeEmail(value: string): string {
@@ -40,8 +50,8 @@ function normalizeEmail(value: string): string {
 }
 
 function emailOfPlaceholder(userId: string): string | null {
-  if (!userId.startsWith("email:")) return null;
-  const email = normalizeEmail(userId.slice("email:".length));
+  if (!userId.startsWith(PLACEHOLDER_PREFIX)) return null;
+  const email = normalizeEmail(userId.slice(PLACEHOLDER_PREFIX.length));
   return email.includes("@") ? email : null;
 }
 
@@ -58,15 +68,16 @@ type RawGroup = {
   email: string;
   packs: Array<{ id: string; remainingSessions: number; totalSessions: number; at: number }>;
   seats: Array<{ id: string; at: number }>;
+  workspaces: Array<{ id: string; at: number }>;
 };
 
 /**
  * Shared collector for the Admin query and the digest action.
  *
- * Packs are read through `by_status` three times rather than collecting the
- * whole table; refunded rows are excluded because they are already closed.
- * Seats are read through `by_status` too. Workspaces are counted per email with
- * `by_ownerId`, so the largest table is never scanned.
+ * All three tables are read through the placeholder range of their owner
+ * index, so the work is proportional to the unlinked rows rather than to
+ * total history. Packs/seats workspaces are filtered individually: a group
+ * appears when at least one artifact is old enough.
  */
 async function collectGroups(
   ctx: QueryCtx,
@@ -82,98 +93,109 @@ async function collectGroups(
 }> {
   const cutoff = Date.now() - olderThanMs;
 
-  const packStatuses = ["active", "depleted", "expired"] as const;
-  const packBatches = await Promise.all(
-    packStatuses.map((status) =>
+  const [placeholderPacks, placeholderSeats, placeholderWorkspaces] =
+    await Promise.all([
       ctx.db
         .query("sessionPacks")
-        .withIndex("by_status", (q) => q.eq("status", status))
-        .collect()
-    )
-  );
-
-  const seatBatches = await Promise.all(
-    (["active", "grace"] as const).map((status) =>
+        .withIndex("by_userId", (q) =>
+          q.gte("userId", PLACEHOLDER_PREFIX).lt("userId", PLACEHOLDER_PREFIX_END)
+        )
+        .collect(),
       ctx.db
         .query("seatReservations")
-        .withIndex("by_status", (q) => q.eq("status", status))
-        .collect()
-    )
-  );
+        .withIndex("by_userId", (q) =>
+          q.gte("userId", PLACEHOLDER_PREFIX).lt("userId", PLACEHOLDER_PREFIX_END)
+        )
+        .collect(),
+      ctx.db
+        .query("workspaces")
+        .withIndex("by_ownerId", (q) =>
+          q.gte("ownerId", PLACEHOLDER_PREFIX).lt("ownerId", PLACEHOLDER_PREFIX_END)
+        )
+        .collect(),
+    ]);
 
   const byEmail = new Map<string, RawGroup>();
 
-  for (const pack of packBatches.flat()) {
+  function groupFor(email: string): RawGroup {
+    const existing = byEmail.get(email);
+    if (existing) return existing;
+    const created: RawGroup = { email, packs: [], seats: [], workspaces: [] };
+    byEmail.set(email, created);
+    return created;
+  }
+
+  for (const pack of placeholderPacks) {
     if (pack.deletedAt !== undefined) continue;
+    if (pack.status === "refunded") continue;
     if (pack.purchasedAt > cutoff) continue;
     const email = emailOfPlaceholder(pack.userId);
     if (!email) continue;
 
-    const group = byEmail.get(email) ?? { email, packs: [], seats: [] };
-    group.packs.push({
+    groupFor(email).packs.push({
       id: pack._id,
       remainingSessions: pack.remainingSessions,
       totalSessions: pack.totalSessions,
       at: pack.purchasedAt,
     });
-    byEmail.set(email, group);
   }
 
-  for (const seat of seatBatches.flat()) {
+  for (const seat of placeholderSeats) {
+    if (seat.status !== "active" && seat.status !== "grace") continue;
     if (seat._creationTime > cutoff) continue;
     const email = emailOfPlaceholder(seat.userId);
     if (!email) continue;
 
-    const group = byEmail.get(email) ?? { email, packs: [], seats: [] };
-    group.seats.push({ id: seat._id, at: seat._creationTime });
-    byEmail.set(email, group);
+    groupFor(email).seats.push({ id: seat._id, at: seat._creationTime });
+  }
+
+  for (const workspace of placeholderWorkspaces) {
+    if (workspace.deletedAt !== undefined) continue;
+    if (workspace.endedAt !== undefined) continue;
+    if (workspace._creationTime > cutoff) continue;
+    const email = emailOfPlaceholder(workspace.ownerId);
+    if (!email) continue;
+
+    groupFor(email).workspaces.push({
+      id: workspace._id,
+      at: workspace._creationTime,
+    });
   }
 
   const sorted = [...byEmail.values()].sort((a, b) => {
     const aAt = Math.min(
       ...a.packs.map((pack) => pack.at),
-      ...a.seats.map((seat) => seat.at)
+      ...a.seats.map((seat) => seat.at),
+      ...a.workspaces.map((workspace) => workspace.at)
     );
     const bAt = Math.min(
       ...b.packs.map((pack) => pack.at),
-      ...b.seats.map((seat) => seat.at)
+      ...b.seats.map((seat) => seat.at),
+      ...b.workspaces.map((workspace) => workspace.at)
     );
     return aAt - bAt;
   });
 
   const page = sorted.slice(0, limit);
-  const groups: UnlinkedBuyerGroup[] = [];
-
-  for (const group of page) {
-    const workspaces = await ctx.db
-      .query("workspaces")
-      .withIndex("by_ownerId", (q) => q.eq("ownerId", `email:${group.email}`))
-      .collect();
-
-    groups.push({
-      email: group.email,
-      packCount: group.packs.length,
-      seatCount: group.seats.length,
-      workspaceCount: workspaces.filter(
-        (workspace) =>
-          workspace.deletedAt === undefined && workspace.endedAt === undefined
-      ).length,
-      remainingSessions: group.packs.reduce(
-        (sum, pack) => sum + pack.remainingSessions,
-        0
-      ),
-      totalSessions: group.packs.reduce(
-        (sum, pack) => sum + pack.totalSessions,
-        0
-      ),
-      oldestAt: Math.min(
-        ...group.packs.map((pack) => pack.at),
-        ...group.seats.map((seat) => seat.at)
-      ),
-      sessionPackIds: group.packs.map((pack) => pack.id),
-      seatReservationIds: group.seats.map((seat) => seat.id),
-    });
-  }
+  const groups: UnlinkedBuyerGroup[] = page.map((group) => ({
+    email: group.email,
+    packCount: group.packs.length,
+    seatCount: group.seats.length,
+    workspaceCount: group.workspaces.length,
+    remainingSessions: group.packs.reduce(
+      (sum, pack) => sum + pack.remainingSessions,
+      0
+    ),
+    totalSessions: group.packs.reduce((sum, pack) => sum + pack.totalSessions, 0),
+    oldestAt: Math.min(
+      ...group.packs.map((pack) => pack.at),
+      ...group.seats.map((seat) => seat.at),
+      ...group.workspaces.map((workspace) => workspace.at)
+    ),
+    sessionPackIds: group.packs.map((pack) => pack.id),
+    seatReservationIds: group.seats.map((seat) => seat.id),
+    workspaceIds: group.workspaces.map((workspace) => workspace.id),
+  }));
 
   return {
     groups,
@@ -243,13 +265,29 @@ export const linkUnlinkedBuyer = mutation({
       throw new Error("Invalid Clerk user id");
     }
 
-    const synced = await ctx.db
+    // The only ownership evidence this mutation can see is the synced `users`
+    // row, so require it. Without this, a direct caller could hand in any
+    // `user_…` and move a buyer's packs and private workspaces; the route's
+    // Clerk lookup is not a security boundary for a public mutation.
+    const syncedByUserId = await ctx.db
       .query("users")
       .withIndex("by_userId", (q) => q.eq("userId", clerkUserId))
       .first();
-    if (synced?.email && normalizeEmail(synced.email) !== email) {
+    const synced =
+      syncedByUserId ??
+      (await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", clerkUserId))
+        .first());
+
+    if (!synced?.email) {
       throw new Error(
-        "Refusing to link packs to an account with a different email address"
+        "ACCOUNT_NOT_SYNCED: that account has not signed in yet; send a claim email first"
+      );
+    }
+    if (normalizeEmail(synced.email) !== email) {
+      throw new Error(
+        "EMAIL_MISMATCH: refusing to link packs to an account with a different email address"
       );
     }
 

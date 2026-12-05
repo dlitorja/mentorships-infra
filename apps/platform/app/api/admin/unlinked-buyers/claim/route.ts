@@ -88,6 +88,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const invitation = await createStudentClerkInvitation({
       emailAddress: email,
       redirectUrl: `${baseUrl}/sign-up-redirect`,
+      // A claim email is a deliberate resend. A pending invitation from an
+      // earlier send must not turn this into a 502; Clerk's `ignoreExisting`
+      // issues a fresh invitation and the older link stays valid for the same
+      // address, so there is no wrong-account risk.
+      ignoreExisting: true,
     });
     if (!invitation.success) {
       await reportError({
