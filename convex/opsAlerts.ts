@@ -40,13 +40,17 @@ export const recordOpsAlert = internalMutation({
     );
     const cutoff = Date.now() - windowMs;
 
-    const existing = await ctx.db
+    const recent = await ctx.db
       .query("opsAlerts")
       .withIndex("by_dedupeKey", (q) => q.eq("dedupeKey", args.dedupeKey))
       .order("desc")
-      .first();
+      .take(20);
 
-    if (existing && existing._creationTime > cutoff) {
+    const existing = recent.find(
+      (row) => row.resolvedAt === undefined && row._creationTime > cutoff
+    );
+
+    if (existing) {
       return {
         recorded: false,
         deduped: true,
@@ -91,6 +95,29 @@ export const markOpsAlertDelivered = internalMutation({
 });
 
 /**
+ * Marks every unresolved row for a dedupe key as resolved. Callers use this
+ * when the condition cleared (e.g. a refund receipt succeeded on a later
+ * path); the row stays for audit but stops counting in the Admin window.
+ */
+export const resolveOpsAlertByKey = internalMutation({
+  args: { dedupeKey: v.string() },
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query("opsAlerts")
+      .withIndex("by_dedupeKey", (q) => q.eq("dedupeKey", args.dedupeKey))
+      .collect();
+
+    const unresolved = rows.filter((row) => row.resolvedAt === undefined);
+    await Promise.all(
+      unresolved.map((row) =>
+        ctx.db.patch(row._id, { resolvedAt: Date.now() })
+      )
+    );
+    return { resolved: unresolved.length };
+  },
+});
+
+/**
  * Admin summary: how many alerts fired in the window, split by event, plus
  * the recent rows. The dashboard uses `lastRatelimitFailOpenAt` for the
  * rate-limit visibility requirement.
@@ -112,23 +139,24 @@ export const getOpsAlertSummary = query({
       .order("desc")
       .collect();
 
+    const active = inWindow.filter((row) => row.resolvedAt === undefined);
     const byEvent: Record<string, number> = {};
-    for (const row of inWindow) {
+    for (const row of active) {
       byEvent[row.event] = (byEvent[row.event] ?? 0) + 1;
     }
 
-    const failOpen = inWindow.find(
+    const failOpen = active.find(
       (row) => row.event === "ratelimit.fail_open"
     );
 
     return {
       windowMs,
-      total: inWindow.length,
+      total: active.length,
       // Counted over the whole window, not just the recent list below.
-      undelivered: inWindow.filter((row) => !row.delivered).length,
+      undelivered: active.filter((row) => !row.delivered).length,
       byEvent,
       lastRatelimitFailOpenAt: failOpen?.createdAt ?? null,
-      recent: inWindow.slice(0, args.limit ?? 10).map((row) => ({
+      recent: active.slice(0, args.limit ?? 10).map((row) => ({
         id: row._id,
         severity: row.severity,
         event: row.event,
