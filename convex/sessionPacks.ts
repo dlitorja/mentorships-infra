@@ -1007,6 +1007,32 @@ export const closeOutRefund = internalMutation({
       };
     }
 
+    // An expired pack whose seat was already released (or never had one) has
+    // already returned its inventory unit through the A6 release path — or
+    // predates that fix, in which case the W2 reconciliation report handles it
+    // with a human sign-off. Refunding must not release again or restore a
+    // second unit, and must not retrofit historical expired packs in code.
+    const seatBeforeRelease = await ctx.db
+      .query("seatReservations")
+      .withIndex("by_sessionPackId", (q) =>
+        q.eq("sessionPackId", pack._id)
+      )
+      .first();
+
+    if (
+      pack.status === "expired" &&
+      (!seatBeforeRelease || seatBeforeRelease.status === "released")
+    ) {
+      await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
+      return {
+        alreadyClosed: false,
+        closed: true,
+        seatReleased: false,
+        inventoryRestored: false,
+        reason: "expired_seat_already_released",
+      };
+    }
+
     await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
     const seatResult = await releasePackSeat(ctx, pack._id, "refund");
     const inventoryRestored =
