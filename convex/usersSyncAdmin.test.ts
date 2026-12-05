@@ -89,3 +89,27 @@ test("syncUser patches an existing identity row on an email change instead of bo
   );
   expect(rows).toHaveLength(1);
 });
+
+test("an email change preserves a different linked clerkId (Drive)", async () => {
+  const t = convexTest(schema, modules);
+  const subject = "user_platform_subject";
+  const driveSubject = "user_drive_subject";
+
+  const existingId = await t.run(async (ctx) => {
+    return await ctx.db.insert("users", {
+      userId: subject,
+      clerkId: driveSubject,
+      email: "old-drive@example.com",
+      role: "student",
+    });
+  });
+
+  const user = await t
+    .withIdentity({ subject, email: "new-admin@example.com" })
+    .mutation(api.users.syncUser, { firstName: "Drive" });
+
+  expect(user?._id).toBe(existingId);
+  expect(user?.email).toBe("new-admin@example.com");
+  expect(user?.clerkId).toBe(driveSubject);
+  expect(user?.role).toBe("student");
+});

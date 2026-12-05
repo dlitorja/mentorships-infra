@@ -732,7 +732,12 @@ export const syncUser = mutation({
     if (existingByIdentity) {
       await ctx.db.patch(existingByIdentity._id, {
         email: normalizedEmail,
-        clerkId: identity.subject,
+        // Do not overwrite a linked Clerk identity: `userId` and `clerkId`
+        // can legitimately differ (e.g. a Drive-linked account). Only fill an
+        // empty clerkId; erasing it makes the row unfindable from Drive.
+        ...(existingByIdentity.clerkId
+          ? {}
+          : { clerkId: identity.subject }),
         firstName: args.firstName ?? existingByIdentity.firstName,
         lastName: args.lastName ?? existingByIdentity.lastName,
         timeZone: args.timeZone ?? existingByIdentity.timeZone,
