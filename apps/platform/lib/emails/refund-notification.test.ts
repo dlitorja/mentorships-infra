@@ -96,4 +96,20 @@ describe("refundEmailAlertKey", () => {
     expect(first).toContain("re_1");
     expect(second).toContain("re_2");
   });
+
+  it("keeps the same key across a manual resend with a fresh idempotency key", () => {
+    const original = refundEmailAlertKey({
+      paymentId: "payments_1",
+      idempotencyKey: "refund-email:payments_1:re_1",
+      providerReference: "re_1",
+      refundAmount: "5.00",
+    });
+    const resend = refundEmailAlertKey({
+      paymentId: "payments_1",
+      idempotencyKey: "refund-receipt-resend:payments_1:random-uuid",
+      providerReference: "re_1",
+      refundAmount: "10.00",
+    });
+    expect(resend).toBe(original);
+  });
 });

@@ -53,9 +53,12 @@ type RefundNotificationInput = {
  */
 /**
  * Per-refund alert identity. A payment can have several partial refunds; a
- * successful receipt for one must not resolve a failure for another. The
- * idempotency key is shared by the admin route and the webhook echo for the
- * same provider refund; providerReference is the fallback.
+ * successful receipt for one must not resolve a failure for another.
+ *
+ * The provider refund id is the stable identity: the manual resend route uses
+ * a fresh idempotency key on every attempt, so keying on that would leave the
+ * original failure unresolved (and create one alert per failed resend). The
+ * idempotency key is the fallback when no provider refund id is known.
  */
 export function refundEmailAlertKey(input: {
   paymentId: string;
@@ -64,8 +67,8 @@ export function refundEmailAlertKey(input: {
   refundAmount: string;
 }): string {
   const refundIdentity =
-    input.idempotencyKey ??
     input.providerReference ??
+    input.idempotencyKey ??
     `amount:${input.refundAmount}`;
   return `email.refund.failed:${input.paymentId}:${refundIdentity}`;
 }
