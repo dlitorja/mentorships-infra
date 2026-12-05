@@ -22,6 +22,13 @@ import { writeAuditLog } from "./auditLog";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_OLDER_THAN_MS = DAY_MS;
 const MAX_GROUPS = 500;
+/**
+ * Hard read cap per table per run. Unlinked buyers are, by definition, guest
+ * purchases that never got an account — a small set. The cap keeps a pathological
+ * backlog from exceeding Convex's read budget; when it is hit the response is
+ * marked `truncated` and the Admin panel says so instead of failing.
+ */
+const MAX_SCAN = 2000;
 
 /**
  * Bounded range for placeholder identities. `;` is the code point after `:`,
@@ -76,8 +83,9 @@ type RawGroup = {
  *
  * All three tables are read through the placeholder range of their owner
  * index, so the work is proportional to the unlinked rows rather than to
- * total history. Packs/seats workspaces are filtered individually: a group
- * appears when at least one artifact is old enough.
+ * total history, and each read is capped at `MAX_SCAN`. Packs/seats/workspaces
+ * are filtered individually: a group appears when at least one artifact is old
+ * enough.
  */
 async function collectGroups(
   ctx: QueryCtx,
@@ -100,20 +108,25 @@ async function collectGroups(
         .withIndex("by_userId", (q) =>
           q.gte("userId", PLACEHOLDER_PREFIX).lt("userId", PLACEHOLDER_PREFIX_END)
         )
-        .collect(),
+        .take(MAX_SCAN),
       ctx.db
         .query("seatReservations")
         .withIndex("by_userId", (q) =>
           q.gte("userId", PLACEHOLDER_PREFIX).lt("userId", PLACEHOLDER_PREFIX_END)
         )
-        .collect(),
+        .take(MAX_SCAN),
       ctx.db
         .query("workspaces")
         .withIndex("by_ownerId", (q) =>
           q.gte("ownerId", PLACEHOLDER_PREFIX).lt("ownerId", PLACEHOLDER_PREFIX_END)
         )
-        .collect(),
+        .take(MAX_SCAN),
     ]);
+
+  const scanCapped =
+    placeholderPacks.length === MAX_SCAN ||
+    placeholderSeats.length === MAX_SCAN ||
+    placeholderWorkspaces.length === MAX_SCAN;
 
   const byEmail = new Map<string, RawGroup>();
 
@@ -199,7 +212,7 @@ async function collectGroups(
 
   return {
     groups,
-    truncated: sorted.length > limit,
+    truncated: scanCapped || sorted.length > limit,
     cutoff,
     matchedEmails: sorted.length,
     matchedPacks: sorted.reduce((sum, group) => sum + group.packs.length, 0),
