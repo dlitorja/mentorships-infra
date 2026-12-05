@@ -489,7 +489,13 @@ export const processStripeCheckout = inngest.createFunction(
         fullSession.customer_details?.email ||
         ""
       ).trim().toLowerCase();
-      if (!email) return { skipped: true, reason: "no_owner_email" } as const;
+      if (!email) {
+        await convexServerCall("/orders/set-sign-in-link-status", {
+          id: orderId,
+          status: "skipped",
+        });
+        return { skipped: true, reason: "no_owner_email" } as const;
+      }
 
       const baseUrl =
         process.env.NEXT_PUBLIC_URL ||
@@ -577,6 +583,14 @@ export const processStripeCheckout = inngest.createFunction(
           },
         });
       }
+
+      // Required, not best-effort: the success page depends on this result.
+      // If it is lost, the step retries (the email idempotency key prevents a
+      // second confirmation).
+      await convexServerCall("/orders/set-sign-in-link-status", {
+        id: orderId,
+        status: signIn.ok && res.ok ? "sent" : "failed",
+      });
     });
 
     await step.run("trigger-onboarding", async () => {

@@ -475,6 +475,7 @@ export default function AdminOrdersPage() {
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [detailMessage, setDetailMessage] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
+  const [resendingConfirmation, setResendingConfirmation] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [resendingPaymentId, setResendingPaymentId] = useState<string | null>(
     null
@@ -1139,6 +1140,36 @@ export default function AdminOrdersPage() {
               ) : null}
             </div>
             <DialogFooter>
+              {detailOrder.status === "paid" ? (
+                <Button
+                  variant="outline"
+                  disabled={resendingConfirmation || reconciling}
+                  onClick={async () => {
+                    setResendingConfirmation(true);
+                    setDetailMessage(null);
+                    try {
+                      const response = await fetch(
+                        `/api/admin/orders/${detailOrder.id}/resend-confirmation`,
+                        { method: "POST" }
+                      );
+                      const body = await response.json().catch(() => ({}));
+                      setDetailMessage(
+                        response.ok
+                          ? "Confirmation re-sent with a fresh sign-in link."
+                          : body.error ?? "Could not re-send the confirmation"
+                      );
+                    } catch {
+                      setDetailMessage("Could not re-send the confirmation");
+                    } finally {
+                      setResendingConfirmation(false);
+                    }
+                  }}
+                >
+                  {resendingConfirmation
+                    ? "Sending…"
+                    : "Re-send confirmation"}
+                </Button>
+              ) : null}
               {detailOrder.status === "pending" ||
               detailOrder.status === "paid" ||
               detailOrder.status === "failed" ? (
