@@ -350,3 +350,54 @@ test("refunding a depleted pack releases its grace seat and restores once", asyn
   expect(second.alreadyClosed).toBe(true);
   expect((await t.run((ctx) => ctx.db.get(s.instructorId)))?.groupInventory).toBe(1);
 });
+
+test("an expired carried-credit pack does not retrofit inventory", async () => {
+  const t = convexTest(schema, modules);
+  // 6 total = 4 purchased + 2 carried; 0 remaining closes the pack.
+  const s = await seed(t, { total: 6, remaining: 0, carried: 2 });
+  await t.run(async (ctx) => {
+    await ctx.db.patch(s.packId, { status: "expired" });
+    await ctx.db.patch(s.seatId, { status: "released" });
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+  expect(result.closed).toBe(true);
+  expect(result.inventoryRestored).toBe(false);
+  expect(instructor?.groupInventory).toBe(0);
+});
+
+test("an expired rolled-over pack does not retrofit inventory", async () => {
+  const t = convexTest(schema, modules);
+  let destinationId: Id<"sessionPacks"> | null = null;
+  const s = await seed(t);
+  await t.run(async (ctx) => {
+    destinationId = await ctx.db.insert("sessionPacks", {
+      userId: "user_student",
+      instructorId: s.instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() + 1000,
+      status: "active",
+    });
+    await ctx.db.patch(s.packId, {
+      rolledIntoPackId: destinationId,
+      carriedSessions: 2,
+      remainingSessions: 0,
+      status: "expired",
+    });
+    await ctx.db.patch(s.seatId, { status: "released" });
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+  expect(result.closed).toBe(true);
+  expect(result.inventoryRestored).toBe(false);
+  expect(instructor?.groupInventory).toBe(0);
+});
