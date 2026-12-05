@@ -218,14 +218,14 @@ async function collectGroups(
 
   /**
    * One shared cursor, bounded by the **minimum** horizon of the capped
-   * tables. Reporting only addresses up to that horizon means no table's
-   * unread rows are skipped, and the next window starts after the horizon so
-   * no address is reported twice. A table that read further simply re-reads
-   * its tail next time (bounded by the cap).
+   * tables. The horizon group itself is deferred to the next window, so a
+   * window that stopped halfway through one buyer's rows is re-read whole
+   * instead of being skipped. Reporting only addresses up to the previous
+   * distinct address keeps windows disjoint (no digest double-counting).
    *
-   * When the display limit cuts the eligible groups, the cursor is withheld:
-   * the panel asks the admin to link the shown buyers and refresh, rather than
-   * advancing past buyers that were never returned.
+   * The one case this cannot split is a single address with more rows than the
+   * entire scan cap; such a buyer is reported from the rows read and the
+   * cursor moves past it.
    */
   const horizon = (
     capped: boolean,
@@ -257,8 +257,25 @@ async function collectGroups(
       ? horizons.reduce((min, value) => (value < min ? value : min))
       : null;
 
+  const distinctEmails = [
+    ...new Set(
+      [...packEmails, ...seatEmails, ...workspaceEmails].map(
+        (row) => row.email
+      )
+    ),
+  ].sort();
+  const nextCursor =
+    minHorizon === null
+      ? null
+      : (() => {
+          const smaller = distinctEmails.filter((email) => email < minHorizon);
+          return smaller.length > 0
+            ? smaller[smaller.length - 1]!
+            : minHorizon;
+        })();
+
   const eligible = [...byEmail.values()].filter(
-    (group) => minHorizon === null || group.email <= minHorizon
+    (group) => nextCursor === null || group.email <= nextCursor
   );
   const sorted = eligible.sort((a, b) => {
     const aAt = Math.min(
@@ -300,7 +317,7 @@ async function collectGroups(
     truncated: scanCapped || sorted.length > options.limit,
     displayLimited: sorted.length > options.limit,
     cutoff,
-    nextCursor: minHorizon,
+    nextCursor,
     matchedEmails: sorted.length,
     matchedPacks: sorted.reduce((sum, group) => sum + group.packs.length, 0),
     matchedSeats: sorted.reduce((sum, group) => sum + group.seats.length, 0),
