@@ -185,7 +185,12 @@ function CheckoutSuccessContent(): React.JSX.Element {
           current.packStatus === "expired" ||
           current.orderStatus === "refunded" ||
           current.seatStatus === "released";
-        if (ready || closed) return false;
+        // The workers record the sign-in-link outcome after the email step,
+        // which can land after the pack/seat/workspace are ready. Keep polling
+        // through that window so a failed link reveals the recovery form
+        // instead of leaving the page on a stale null status.
+        const linkStatusRecorded = current.signInLinkStatus != null;
+        if ((ready && linkStatusRecorded) || closed) return false;
         if (current.orderStatus === "failed" || current.orderStatus === "canceled") return false;
       }
       if (Date.now() > deadlineAt) {
@@ -266,11 +271,20 @@ function CheckoutSuccessContent(): React.JSX.Element {
     setResendState("sending");
     setResendMessage(null);
     try {
-      await fetch("/api/checkout/resend-signin-link", {
+      const response = await fetch("/api/checkout/resend-signin-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderId, email: resendEmail.trim() }),
       });
+      if (!response.ok) {
+        setResendState("error");
+        setResendMessage(
+          response.status === 429
+            ? "Too many attempts. Please wait a minute and try again."
+            : "We couldn't send the link. You can still sign in with this email address."
+        );
+        return;
+      }
       setResendState("done");
       // Deliberately generic: the endpoint never reveals whether the order or
       // address matched.

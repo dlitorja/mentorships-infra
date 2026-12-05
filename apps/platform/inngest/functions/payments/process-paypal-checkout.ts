@@ -339,7 +339,7 @@ export const processPayPalCheckout = inngest.createFunction(
         await convexServerCall("/orders/set-sign-in-link-status", {
           id: orderId,
           status: "skipped",
-        }).catch(() => undefined);
+        });
         return { skipped: true, reason: "no_owner_email" } as const;
       }
 
@@ -425,10 +425,13 @@ export const processPayPalCheckout = inngest.createFunction(
         });
       }
 
+      // Required, not best-effort: the success page depends on this result.
+      // If it is lost, the step retries (the email idempotency key prevents a
+      // second confirmation).
       await convexServerCall("/orders/set-sign-in-link-status", {
         id: orderId,
         status: signIn.ok && res.ok ? "sent" : "failed",
-      }).catch(() => undefined);
+      });
     });
 
     await step.run("trigger-onboarding", async () => {

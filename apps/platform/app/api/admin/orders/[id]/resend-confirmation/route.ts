@@ -96,7 +96,24 @@ export async function POST(
     }
 
     const snapshot = order.productSnapshot ?? null;
-    let sessionsCount = Number(snapshot?.sessionsPerPack ?? 0);
+
+    // Use the records the original receipt used: the completed payment for the
+    // provider reference and the pack for the session count (carried sessions
+    // are included in `totalSessions`, while the product snapshot is only this
+    // purchase).
+    const payment = await convexServerCall<any>(
+      "/payments/get-completed-by-order",
+      { orderId: id, provider: order.provider }
+    ).catch(() => null);
+    const pack = payment
+      ? await convexServerCall<any>("/session-packs/get-by-payment-id", {
+          paymentId: payment._id,
+        }).catch(() => null)
+      : null;
+
+    let sessionsCount = Number(
+      pack?.totalSessions ?? snapshot?.sessionsPerPack ?? 0
+    );
     if (!sessionsCount && order.productId) {
       const product = await convexServerCall<any>(
         "/products/get-public-by-id",
@@ -119,7 +136,8 @@ export async function POST(
       baseUrl,
       signInUrl: signIn.url,
       orderId: id,
-      paymentReference: order.providerOrderId ?? null,
+      paymentReference:
+        payment?.providerPaymentId ?? order.providerOrderId ?? null,
       paymentProvider: order.provider === "paypal" ? "paypal" : "stripe",
     });
 
