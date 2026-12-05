@@ -94,6 +94,21 @@ describe("GET /api/auth/sync", () => {
     expect(updateUserMetadataMock).not.toHaveBeenCalled();
   });
 
+  it("does not overwrite an explicit Clerk student role (demotion)", async () => {
+    getUserMock.mockResolvedValue(clerkUser({ role: "student" }));
+    convexMutationMock.mockResolvedValue({
+      _id: "users_1",
+      email: "admin@example.com",
+      role: "admin",
+    });
+
+    const res = await GET();
+    const body = await res.json();
+
+    expect(body.clerkRoleSynced).toBe(false);
+    expect(updateUserMetadataMock).not.toHaveBeenCalled();
+  });
+
   it("is idempotent when Clerk already has the admin role", async () => {
     getUserMock.mockResolvedValue(clerkUser({ role: "admin" }));
     convexMutationMock.mockResolvedValue({

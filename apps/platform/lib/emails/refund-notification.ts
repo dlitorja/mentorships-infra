@@ -31,6 +31,8 @@ type RefundNotificationInput = {
   customReason: string;
   /** Provider refund / charge id for the student's records. */
   providerReference: string | null;
+  /** The specific provider refund id, when known. Used for alert identity. */
+  refundId?: string | null;
   /**
    * Stable key for this specific provider refund. The admin route and the
    * webhook echo must share it, and it must not depend on the payment's
@@ -55,20 +57,22 @@ type RefundNotificationInput = {
  * Per-refund alert identity. A payment can have several partial refunds; a
  * successful receipt for one must not resolve a failure for another.
  *
- * The provider refund id is the stable identity: the manual resend route uses
- * a fresh idempotency key on every attempt, so keying on that would leave the
- * original failure unresolved (and create one alert per failed resend). The
- * idempotency key is the fallback when no provider refund id is known.
+ * The explicit provider refund id is the stable identity across every path
+ * (admin route, webhook echo, manual resend — which deliberately uses a fresh
+ * send idempotency key). `providerReference` is not reliable for this: the
+ * Stripe worker passes a charge id on one path and a refund id on another.
  */
 export function refundEmailAlertKey(input: {
   paymentId: string;
+  refundId?: string | null;
   idempotencyKey?: string;
   providerReference: string | null;
   refundAmount: string;
 }): string {
   const refundIdentity =
-    input.providerReference ??
+    input.refundId ??
     input.idempotencyKey ??
+    input.providerReference ??
     `amount:${input.refundAmount}`;
   return `email.refund.failed:${input.paymentId}:${refundIdentity}`;
 }
@@ -87,10 +91,12 @@ export async function sendRefundNotification({
   workspaceEnded,
   customReason,
   providerReference,
+  refundId,
   idempotencyKey,
 }: RefundNotificationInput): Promise<{ sent: boolean; skipped?: string }> {
   const alertKey = refundEmailAlertKey({
     paymentId: payment._id,
+    refundId,
     idempotencyKey,
     providerReference,
     refundAmount,

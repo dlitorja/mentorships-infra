@@ -51,7 +51,13 @@ export async function GET() {
     // admins are written: this can never elevate a user Convex does not
     // already consider an admin.
     let clerkRoleSynced = false;
-    if (user.role === "admin" && clerkUser.publicMetadata?.role !== "admin") {
+    // Only fill a missing role key. If Clerk explicitly says `student` (or
+    // another role), that is a deliberate removal/demotion; writing admin back
+    // would undo it before the Clerk -> Convex sync can copy the removal.
+    if (
+      user.role === "admin" &&
+      clerkUser.publicMetadata?.role === undefined
+    ) {
       try {
         await client.users.updateUserMetadata(clerkUserId, {
           publicMetadata: {

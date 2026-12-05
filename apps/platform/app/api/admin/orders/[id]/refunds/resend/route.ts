@@ -104,6 +104,9 @@ export async function POST(
       customReason: "Refund",
       providerReference:
         refundIds[refundIds.length - 1] ?? payment.providerPaymentId,
+      // The alert identity is the latest provider refund id; the fresh send
+      // idempotency key below must not change which warning gets resolved.
+      refundId: refundIds[refundIds.length - 1] ?? null,
       // Deliberate send: do not dedupe against an earlier receipt.
       idempotencyKey: `refund-receipt-resend:${payment._id}:${randomUUID()}`,
     });

@@ -141,6 +141,7 @@ export const processStripeRefund = inngest.createFunction(
             ).toFixed(2),
             customReason: "Refunded by Stripe",
             providerReference: refundId ?? chargeId ?? null,
+            refundId: refundId ?? null,
             idempotencyKey: receiptKey,
           });
         });
@@ -195,6 +196,8 @@ export const processStripeRefund = inngest.createFunction(
         Number(payment.amount) - Number(updatedPayment.refundedAmount ?? 0)
       ).toFixed(2),
       providerReference: chargeId ?? null,
+      // The provider refund id (not the charge id) is the alert identity.
+      refundId: refundId ?? null,
     };
 
     if (!fullyRefunded) {
