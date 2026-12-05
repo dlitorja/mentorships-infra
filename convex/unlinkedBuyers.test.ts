@@ -174,6 +174,122 @@ test("finds a placeholder workspace whose pack/seat were already linked", async 
   expect(result.groups[0].workspaceIds).toHaveLength(1);
 });
 
+test("a capped scan returns a cursor and continues without skipping", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    for (const email of ["a-first@example.com", "b-second@example.com"]) {
+      await ctx.db.insert("sessionPacks", {
+        userId: `email:${email}`,
+        instructorId,
+        totalSessions: 4,
+        remainingSessions: 4,
+        purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        status: "active",
+      });
+    }
+  });
+
+  const first = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 1,
+  });
+  expect(first.truncated).toBe(true);
+  expect(first.nextCursor).toBe("a-first@example.com");
+  expect(first.groups.map((group) => group.email)).toEqual([
+    "a-first@example.com",
+  ]);
+
+  const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 1,
+    afterEmail: first.nextCursor!,
+  });
+  expect(second.nextCursor).toBeNull();
+  expect(second.groups.map((group) => group.email)).toEqual([
+    "b-second@example.com",
+  ]);
+});
+
+test("a capped window full of excluded rows still continues to the buyer", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    // Alphabetically first, but refunded: consumes the scan budget without
+    // producing a buyer.
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:a-refunded@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 0,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "refunded",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:z-buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+  });
+
+  const first = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 1,
+  });
+  expect(first.groups).toEqual([]);
+  expect(first.truncated).toBe(true);
+  expect(first.nextCursor).toBe("a-refunded@example.com");
+
+  const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 1,
+    afterEmail: first.nextCursor!,
+  });
+  expect(second.groups.map((group) => group.email)).toEqual([
+    "z-buyer@example.com",
+  ]);
+});
+
+test("the digest follows the cursor past excluded-only windows", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:a-refunded@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 0,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "refunded",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:z-buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+  });
+
+  process.env.UNLINKED_BUYERS_DIGEST_ENABLED = "true";
+  process.env.ALERT_WEBHOOK_URL = "https://discord.example/webhook";
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  const result = await t.action(
+    internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest,
+    {}
+  );
+
+  expect(result).toMatchObject({ skipped: false, totalEmails: 1, delivered: true });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 test("rejects a non-admin caller", async () => {
   const t = convexTest(schema, modules);
   await expect(

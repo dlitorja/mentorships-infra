@@ -1352,11 +1352,18 @@ export type AdminUnlinkedBuyersResponse = {
   totalPacks: number;
   totalSeats: number;
   truncated: boolean;
+  /** Set when the scan window was capped; pass it back as `afterEmail`. */
+  nextCursor: string | null;
   groups: AdminUnlinkedBuyer[];
 };
 
-export async function getAdminUnlinkedBuyers() {
-  return apiFetch<AdminUnlinkedBuyersResponse>(ApiRoutes.adminUnlinkedBuyers);
+export async function getAdminUnlinkedBuyers(afterEmail?: string) {
+  const query = afterEmail
+    ? `?afterEmail=${encodeURIComponent(afterEmail)}`
+    : "";
+  return apiFetch<AdminUnlinkedBuyersResponse>(
+    `${ApiRoutes.adminUnlinkedBuyers}${query}`
+  );
 }
 
 export async function linkAdminUnlinkedBuyer(email: string) {

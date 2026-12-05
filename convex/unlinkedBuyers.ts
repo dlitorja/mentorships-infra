@@ -24,9 +24,10 @@ const DEFAULT_OLDER_THAN_MS = DAY_MS;
 const MAX_GROUPS = 500;
 /**
  * Hard read cap per table per run. Unlinked buyers are, by definition, guest
- * purchases that never got an account — a small set. The cap keeps a pathological
- * backlog from exceeding Convex's read budget; when it is hit the response is
- * marked `truncated` and the Admin panel says so instead of failing.
+ * purchases that never got an account — a small set. The cap keeps a
+ * pathological backlog from exceeding Convex's read budget. A capped scan
+ * returns `nextCursor`, so the Admin panel (and the digest) can continue past
+ * excluded rows instead of re-reading the same window forever.
  */
 const MAX_SCAN = 2000;
 
@@ -78,55 +79,115 @@ type RawGroup = {
   workspaces: Array<{ id: string; at: number }>;
 };
 
+type CollectOptions = {
+  olderThanMs: number;
+  limit: number;
+  scanLimit?: number;
+  /** Continue after this address (exclusive); returned as `nextCursor`. */
+  afterEmail?: string;
+};
+
+type CollectResult = {
+  groups: UnlinkedBuyerGroup[];
+  truncated: boolean;
+  cutoff: number;
+  nextCursor: string | null;
+  matchedEmails: number;
+  matchedPacks: number;
+  matchedSeats: number;
+};
+
 /**
  * Shared collector for the Admin query and the digest action.
  *
  * All three tables are read through the placeholder range of their owner
- * index, so the work is proportional to the unlinked rows rather than to
- * total history, and each read is capped at `MAX_SCAN`. Packs/seats/workspaces
- * are filtered individually: a group appears when at least one artifact is old
- * enough.
+ * index (optionally starting after `afterEmail`), so the work is proportional
+ * to the unlinked rows rather than to total history, and each read is capped
+ * at `scanLimit`. Packs/seats/workspaces are filtered individually: a group
+ * appears when at least one artifact is old enough.
+ *
+ * A capped scan can be filled entirely by excluded rows (refunded packs,
+ * released seats, ended workspaces). In that case the page may be empty while
+ * `nextCursor` is set; callers must continue rather than conclude there are no
+ * buyers. The cursor is the last address in the window and the next request
+ * starts strictly after it, so progress is guaranteed and no buyer is skipped.
  */
 async function collectGroups(
   ctx: QueryCtx,
-  olderThanMs: number,
-  limit: number
-): Promise<{
-  groups: UnlinkedBuyerGroup[];
-  truncated: boolean;
-  cutoff: number;
-  matchedEmails: number;
-  matchedPacks: number;
-  matchedSeats: number;
-}> {
-  const cutoff = Date.now() - olderThanMs;
+  options: CollectOptions
+): Promise<CollectResult> {
+  const cutoff = Date.now() - options.olderThanMs;
+  const scanLimit = Math.min(Math.max(options.scanLimit ?? MAX_SCAN, 1), MAX_SCAN);
+  const after = options.afterEmail
+    ? `${PLACEHOLDER_PREFIX}${normalizeEmail(options.afterEmail)}`
+    : null;
 
-  const [placeholderPacks, placeholderSeats, placeholderWorkspaces] =
-    await Promise.all([
+  // Read one extra row per table: it is the only way to tell "exactly at the
+  // cap" from "there is more". The extra rows are dropped after the check.
+  const takeLimit = scanLimit + 1;
+  const [rawPacks, rawSeats, rawWorkspaces] = await Promise.all([
       ctx.db
         .query("sessionPacks")
         .withIndex("by_userId", (q) =>
-          q.gte("userId", PLACEHOLDER_PREFIX).lt("userId", PLACEHOLDER_PREFIX_END)
+          (after
+            ? q.gt("userId", after)
+            : q.gte("userId", PLACEHOLDER_PREFIX)
+          ).lt("userId", PLACEHOLDER_PREFIX_END)
         )
-        .take(MAX_SCAN),
+        .take(takeLimit),
       ctx.db
         .query("seatReservations")
         .withIndex("by_userId", (q) =>
-          q.gte("userId", PLACEHOLDER_PREFIX).lt("userId", PLACEHOLDER_PREFIX_END)
+          (after
+            ? q.gt("userId", after)
+            : q.gte("userId", PLACEHOLDER_PREFIX)
+          ).lt("userId", PLACEHOLDER_PREFIX_END)
         )
-        .take(MAX_SCAN),
+        .take(takeLimit),
       ctx.db
         .query("workspaces")
         .withIndex("by_ownerId", (q) =>
-          q.gte("ownerId", PLACEHOLDER_PREFIX).lt("ownerId", PLACEHOLDER_PREFIX_END)
+          (after
+            ? q.gt("ownerId", after)
+            : q.gte("ownerId", PLACEHOLDER_PREFIX)
+          ).lt("ownerId", PLACEHOLDER_PREFIX_END)
         )
-        .take(MAX_SCAN),
+        .take(takeLimit),
     ]);
 
   const scanCapped =
-    placeholderPacks.length === MAX_SCAN ||
-    placeholderSeats.length === MAX_SCAN ||
-    placeholderWorkspaces.length === MAX_SCAN;
+    rawPacks.length > scanLimit ||
+    rawSeats.length > scanLimit ||
+    rawWorkspaces.length > scanLimit;
+
+  const placeholderPacks = rawPacks.slice(0, scanLimit);
+  const placeholderSeats = rawSeats.slice(0, scanLimit);
+  const placeholderWorkspaces = rawWorkspaces.slice(0, scanLimit);
+
+  // Every address seen in this window, before eligibility filtering. The
+  // cursor must be driven by scanned rows, not by surviving groups.
+  const scannedEmails = new Set<string>();
+  for (const pack of placeholderPacks) {
+    const email = emailOfPlaceholder(pack.userId);
+    if (email) scannedEmails.add(email);
+  }
+  for (const seat of placeholderSeats) {
+    const email = emailOfPlaceholder(seat.userId);
+    if (email) scannedEmails.add(email);
+  }
+  for (const workspace of placeholderWorkspaces) {
+    const email = emailOfPlaceholder(workspace.ownerId);
+    if (email) scannedEmails.add(email);
+  }
+
+  // The next window starts strictly after the last address seen here. The
+  // boundary group is reported (its counts may be partial if one address owns
+  // more rows than the cap), but it is never skipped: the link mutation reads
+  // every row for that address, and the next window continues past it.
+  const nextCursor =
+    scanCapped && scannedEmails.size > 0
+      ? [...scannedEmails].sort().at(-1)!
+      : null;
 
   const byEmail = new Map<string, RawGroup>();
 
@@ -189,7 +250,7 @@ async function collectGroups(
     return aAt - bAt;
   });
 
-  const page = sorted.slice(0, limit);
+  const page = sorted.slice(0, options.limit);
   const groups: UnlinkedBuyerGroup[] = page.map((group) => ({
     email: group.email,
     packCount: group.packs.length,
@@ -212,8 +273,9 @@ async function collectGroups(
 
   return {
     groups,
-    truncated: scanCapped || sorted.length > limit,
+    truncated: scanCapped || sorted.length > options.limit,
     cutoff,
+    nextCursor,
     matchedEmails: sorted.length,
     matchedPacks: sorted.reduce((sum, group) => sum + group.packs.length, 0),
     matchedSeats: sorted.reduce((sum, group) => sum + group.seats.length, 0),
@@ -221,13 +283,16 @@ async function collectGroups(
 }
 
 /**
- * Admin list: buyers > 24 h old whose packs/seats still carry the placeholder
- * identity, grouped by address.
+ * Admin list: buyers > 24 h old whose packs/seats/workspaces still carry the
+ * placeholder identity, grouped by address. When `nextCursor` is set, call
+ * again with `afterEmail` to continue past a capped window.
  */
 export const listUnlinkedBuyers = query({
   args: {
     olderThanMs: v.optional(v.number()),
     limit: v.optional(v.number()),
+    scanLimit: v.optional(v.number()),
+    afterEmail: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
@@ -240,10 +305,16 @@ export const listUnlinkedBuyers = query({
       groups,
       truncated,
       cutoff,
+      nextCursor,
       matchedEmails,
       matchedPacks,
       matchedSeats,
-    } = await collectGroups(ctx, olderThanMs, limit);
+    } = await collectGroups(ctx, {
+      olderThanMs,
+      limit,
+      scanLimit: args.scanLimit,
+      afterEmail: args.afterEmail,
+    });
 
     return {
       generatedAt: Date.now(),
@@ -252,6 +323,7 @@ export const listUnlinkedBuyers = query({
       totalPacks: matchedPacks,
       totalSeats: matchedSeats,
       truncated,
+      nextCursor,
       groups,
     };
   },
@@ -358,9 +430,14 @@ function placeholderTargetId(email: string): string {
   return `email:${email}`;
 }
 
-/** Bearer/internal collector for the nightly digest (no admin identity). */
+/** Internal collector for the nightly digest (no admin identity). */
 export const collectUnlinkedBuyersForDigest = internalQuery({
-  args: { olderThanMs: v.optional(v.number()), limit: v.optional(v.number()) },
+  args: {
+    olderThanMs: v.optional(v.number()),
+    limit: v.optional(v.number()),
+    scanLimit: v.optional(v.number()),
+    afterEmail: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     // No lower clamp: the Admin panel uses the default, and tests (or a
     // deliberate "show everything" review) pass 0.
@@ -370,13 +447,20 @@ export const collectUnlinkedBuyersForDigest = internalQuery({
       groups,
       truncated,
       cutoff,
+      nextCursor,
       matchedEmails,
       matchedPacks,
       matchedSeats,
-    } = await collectGroups(ctx, olderThanMs, limit);
+    } = await collectGroups(ctx, {
+      olderThanMs,
+      limit,
+      scanLimit: args.scanLimit,
+      afterEmail: args.afterEmail,
+    });
     return {
       cutoff,
       truncated,
+      nextCursor,
       totalEmails: matchedEmails,
       totalPacks: matchedPacks,
       totalSeats: matchedSeats,

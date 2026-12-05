@@ -147,15 +147,25 @@ export default function StudentsPage(): React.JSX.Element {
     queryFn: fetchInstructors,
   });
 
+  const [unlinkedCursor, setUnlinkedCursor] = useState<string | null>(null);
   const {
     data: unlinked,
     isLoading: isLoadingUnlinked,
     error: unlinkedError,
     refetch: refetchUnlinked,
   } = useQuery({
-    queryKey: ["admin-unlinked-buyers"],
-    queryFn: getAdminUnlinkedBuyers,
+    queryKey: ["admin-unlinked-buyers", unlinkedCursor],
+    queryFn: () => getAdminUnlinkedBuyers(unlinkedCursor ?? undefined),
   });
+
+  /**
+   * A capped scan returns a cursor. Refresh/back-to-start resets to the first
+   * window; "Scan next batch" continues after the last address read.
+   */
+  const resetUnlinkedScan = () => {
+    if (unlinkedCursor) setUnlinkedCursor(null);
+    else void refetchUnlinked();
+  };
 
   const [unlinkedNotice, setUnlinkedNotice] = useState<{
     email: string;
@@ -166,6 +176,7 @@ export default function StudentsPage(): React.JSX.Element {
   const linkBuyerMutation = useMutation({
     mutationFn: (email: string) => linkAdminUnlinkedBuyer(email),
     onSuccess: (result, email) => {
+      setUnlinkedCursor(null);
       queryClient.invalidateQueries({ queryKey: ["admin-unlinked-buyers"] });
       queryClient.invalidateQueries({ queryKey: ["admin-students"] });
       const { sessionPacks, seatReservations, workspaces } = result.linked;
@@ -316,7 +327,7 @@ export default function StudentsPage(): React.JSX.Element {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => refetchUnlinked()}
+            onClick={resetUnlinkedScan}
             disabled={isLoadingUnlinked}
           >
             {isLoadingUnlinked ? (
@@ -357,21 +368,63 @@ export default function StudentsPage(): React.JSX.Element {
                     : "The request failed."}
                 </p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => refetchUnlinked()}>
+              <Button size="sm" variant="outline" onClick={resetUnlinkedScan}>
                 Retry
               </Button>
             </div>
           ) : (unlinked?.totalEmails ?? 0) === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No unlinked buyers. Every paid pack belongs to an account.
-            </p>
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>
+                {unlinkedCursor
+                  ? "No unlinked buyers in this part of the range."
+                  : "No unlinked buyers. Every paid pack belongs to an account."}
+              </p>
+              {unlinkedCursor && (
+                <Button size="sm" variant="outline" onClick={resetUnlinkedScan}>
+                  Back to start
+                </Button>
+              )}
+            </div>
           ) : (
             <>
-              {unlinked?.truncated && (
-                <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
-                  Showing the {unlinked.groups.length} oldest of{" "}
-                  {unlinked.totalEmails}. Link these, then refresh.
+              {unlinkedCursor && (
+                <p className="mb-3 text-xs text-muted-foreground">
+                  Scanning after{" "}
+                  <span className="font-mono break-all">{unlinkedCursor}</span>.
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto px-1 py-0 text-xs"
+                    onClick={resetUnlinkedScan}
+                  >
+                    Back to start
+                  </Button>
                 </p>
+              )}
+              {unlinked?.nextCursor ? (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300">
+                  <span>
+                    This scan window is full; more records may follow after{" "}
+                    <span className="font-mono break-all">
+                      {unlinked.nextCursor}
+                    </span>
+                    .
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setUnlinkedCursor(unlinked.nextCursor)}
+                  >
+                    Scan next batch
+                  </Button>
+                </div>
+              ) : (
+                unlinked?.truncated && (
+                  <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
+                    Showing the first {unlinked.groups.length} of{" "}
+                    {unlinked.totalEmails}. Link these, then refresh.
+                  </p>
+                )
               )}
               <ul className="divide-y rounded-md border">
                 {(unlinked?.groups ?? []).map((buyer) => {
