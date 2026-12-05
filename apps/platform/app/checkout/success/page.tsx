@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Card,
   CardContent,
@@ -80,12 +81,8 @@ function captureFailureMessage(result: { error?: string; code?: string }): strin
 function CheckoutSuccessContent(): React.JSX.Element {
   const searchParams = useSearchParams();
 
-  const {
-    orderId,
-    paypalOrderId,
-    isPayPalReturn,
-    magicLinkFailed,
-  } = resolveCheckoutParams(searchParams);
+  const { orderId, paypalOrderId, isPayPalReturn } =
+    resolveCheckoutParams(searchParams);
 
   const { isSignedIn } = useUser();
   const [phase, setPhase] = useState<Phase>("processing");
@@ -93,6 +90,11 @@ function CheckoutSuccessContent(): React.JSX.Element {
   const [attemptsExhausted, setAttemptsExhausted] = useState(false);
   const captureStarted = useRef(false);
   const [deadlineAt, setDeadlineAt] = useState(() => Date.now() + GIVE_UP_MS);
+  const [resendEmail, setResendEmail] = useState("");
+  const [resendState, setResendState] = useState<
+    "idle" | "sending" | "done" | "error"
+  >("idle");
+  const [resendMessage, setResendMessage] = useState<string | null>(null);
 
   function storage(): Storage | null {
     try {
@@ -252,6 +254,36 @@ function CheckoutSuccessContent(): React.JSX.Element {
   }, [deadlineAt]);
 
   const missingOrder = !orderId;
+  const signInLinkFailed =
+    status?.signInLinkStatus === "failed" ||
+    status?.signInLinkStatus === "skipped";
+
+  async function resendSignInLink(
+    event: React.FormEvent<HTMLFormElement>
+  ): Promise<void> {
+    event.preventDefault();
+    if (!orderId || !resendEmail.trim()) return;
+    setResendState("sending");
+    setResendMessage(null);
+    try {
+      await fetch("/api/checkout/resend-signin-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orderId, email: resendEmail.trim() }),
+      });
+      setResendState("done");
+      // Deliberately generic: the endpoint never reveals whether the order or
+      // address matched.
+      setResendMessage(
+        "If that email matches this order, we've sent a fresh sign-in link."
+      );
+    } catch {
+      setResendState("error");
+      setResendMessage(
+        "We couldn't send the link. You can still sign in with this email address."
+      );
+    }
+  }
   // The order carries the last provider failure, which may belong to an older
   // PayPal attempt (a retry reuses the Convex order). Only apply it here when
   // it was recorded for the PayPal order this page is about.
@@ -398,13 +430,36 @@ function CheckoutSuccessContent(): React.JSX.Element {
                   <Link href="/dashboard">Go to Dashboard</Link>
                 </Button>
               </div>
-            ) : magicLinkFailed ? (
-              <div className="flex flex-col gap-2">
+            ) : signInLinkFailed ? (
+              <div className="flex flex-col gap-3">
                 <p className="text-sm text-muted-foreground">
-                  We couldn&apos;t send the sign-in link automatically. Sign in
-                  with the email you paid with and we&apos;ll send you a code.
+                  We couldn&apos;t send the sign-in link automatically. Enter the
+                  email you paid with and we&apos;ll send a fresh one, or sign in
+                  with that email to receive a code.
                 </p>
-                <Button asChild className="w-full">
+                <form onSubmit={resendSignInLink} className="flex flex-col gap-2">
+                  <Input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="Email you paid with"
+                    value={resendEmail}
+                    onChange={(event) => setResendEmail(event.target.value)}
+                  />
+                  <Button
+                    type="submit"
+                    className="w-full"
+                    disabled={resendState === "sending"}
+                  >
+                    {resendState === "sending"
+                      ? "Sending…"
+                      : "Email me a fresh sign-in link"}
+                  </Button>
+                </form>
+                {resendMessage ? (
+                  <p className="text-xs text-muted-foreground">{resendMessage}</p>
+                ) : null}
+                <Button asChild variant="outline" className="w-full">
                   <Link href="/sign-in">Sign in with your email</Link>
                 </Button>
               </div>

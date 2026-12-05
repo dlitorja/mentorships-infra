@@ -349,6 +349,8 @@ export const getOrdersForAdmin = query({
           fulfilmentState: order.fulfilmentState ?? null,
           fulfilmentError: order.fulfilmentError ?? null,
           checkoutAttempt: order.checkoutAttempt ?? null,
+          signInLinkStatus: order.signInLinkStatus ?? null,
+          signInLinkSentAt: order.signInLinkSentAt ?? null,
           failureCode: order.failureCode ?? null,
           failureMessage: order.failureMessage ?? null,
           failureDebugId: order.failureDebugId ?? null,
@@ -457,6 +459,8 @@ export const getOrdersForAdminInternal = internalQuery({
           fulfilmentState: order.fulfilmentState ?? null,
           fulfilmentError: order.fulfilmentError ?? null,
           checkoutAttempt: order.checkoutAttempt ?? null,
+          signInLinkStatus: order.signInLinkStatus ?? null,
+          signInLinkSentAt: order.signInLinkSentAt ?? null,
           failureCode: order.failureCode ?? null,
           failureMessage: order.failureMessage ?? null,
           failureDebugId: order.failureDebugId ?? null,
@@ -1087,6 +1091,8 @@ export const getCheckoutStatus = internalQuery({
       failureMessage: order.failureMessage ?? null,
       failureDebugId: order.failureDebugId ?? null,
       failureProviderOrderId: order.failureProviderOrderId ?? null,
+      signInLinkStatus: order.signInLinkStatus ?? null,
+      signInLinkSentAt: order.signInLinkSentAt ?? null,
       /** Present once PR 3 wires checkout onboarding; null until then. */
       onboardingId: null,
     };
@@ -1224,5 +1230,34 @@ export const getStuckOrdersForAlert = internalQuery({
       createdAt: order._creationTime,
       fulfilmentUpdatedAt: order.fulfilmentUpdatedAt ?? null,
     }));
+  },
+});
+
+/**
+ * Records whether the purchase confirmation carried a working sign-in link.
+ * Written by both checkout workers after the email attempt and by the resend
+ * endpoints, so the success page can offer a retry instead of relying on the
+ * old dead `magic_link_failed` URL parameter.
+ */
+export const setSignInLinkStatus = internalMutation({
+  args: {
+    id: v.id("orders"),
+    status: v.union(
+      v.literal("sent"),
+      v.literal("failed"),
+      v.literal("skipped")
+    ),
+    sentAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const order = await ctx.db.get(args.id);
+    if (!order) return { updated: false };
+
+    await ctx.db.patch(args.id, {
+      signInLinkStatus: args.status,
+      signInLinkSentAt:
+        args.status === "sent" ? (args.sentAt ?? Date.now()) : undefined,
+    });
+    return { updated: true };
   },
 });

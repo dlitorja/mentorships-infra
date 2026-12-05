@@ -336,6 +336,10 @@ export const processPayPalCheckout = inngest.createFunction(
           level: "warn",
           context: { orderId, ownerId: order.userId },
         });
+        await convexServerCall("/orders/set-sign-in-link-status", {
+          id: orderId,
+          status: "skipped",
+        }).catch(() => undefined);
         return { skipped: true, reason: "no_owner_email" } as const;
       }
 
@@ -420,6 +424,11 @@ export const processPayPalCheckout = inngest.createFunction(
           },
         });
       }
+
+      await convexServerCall("/orders/set-sign-in-link-status", {
+        id: orderId,
+        status: signIn.ok && res.ok ? "sent" : "failed",
+      }).catch(() => undefined);
     });
 
     await step.run("trigger-onboarding", async () => {
