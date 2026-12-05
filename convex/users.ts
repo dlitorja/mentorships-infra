@@ -730,6 +730,24 @@ export const syncUser = mutation({
         .first());
 
     if (existingByIdentity) {
+      // Mirror `syncClerkProfile`'s previous-email fan-out: split onboarding
+      // rows can carry the old address under a placeholder identity, and the
+      // queued Clerk profile sync finds them by the old email on the
+      // identity-linked rows. Moving only this row would strand those rows on
+      // the old address and drop them out of lookups by the new one.
+      const previousEmail = existingByIdentity.email.trim().toLowerCase();
+      if (previousEmail && previousEmail !== normalizedEmail) {
+        const splitRows = await ctx.db
+          .query("users")
+          .withIndex("by_email", (q) => q.eq("email", previousEmail))
+          .collect();
+        await Promise.all(
+          splitRows.map((row) =>
+            ctx.db.patch(row._id, { email: normalizedEmail })
+          )
+        );
+      }
+
       await ctx.db.patch(existingByIdentity._id, {
         email: normalizedEmail,
         // Do not overwrite a linked Clerk identity: `userId` and `clerkId`
