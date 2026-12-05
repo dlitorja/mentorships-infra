@@ -128,6 +128,7 @@ export const processPayPalRefund = inngest.createFunction(
             workspaceEnded: sessionPackForReceipt?.status === "refunded",
             customReason: "Refunded by PayPal",
             providerReference: refundId ?? captureId,
+            refundId: refundId ?? null,
             idempotencyKey: refundId
               ? `refund-email:${payment._id}:${refundId}`
               : undefined,
@@ -233,6 +234,7 @@ export const processPayPalRefund = inngest.createFunction(
         Number(payment.amount) - Number(updatedPayment.refundedAmount ?? 0)
       ).toFixed(2),
       providerReference: refundId ?? captureId,
+      refundId: refundId ?? null,
       idempotencyKey: refundId
         ? `refund-email:${payment._id}:${refundId}`
         : undefined,

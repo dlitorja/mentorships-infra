@@ -47,11 +47,16 @@ sign-in/smoke test.
    staging.
 3. **First admin.** Put the operator's email in `ADMIN_EMAILS` (Vercel staging
    **and** Convex staging) **before** their first sign-in: `syncUser` seeds an
-   allowlisted email as admin on insert. If a student row was already created,
-   promote it once in the Convex dashboard (`users.role = "admin"`) — later
-   syncs never elevate an existing row. `/api/admin/convex/seed-role` is the
-   alternate path when no row exists and the Clerk user has
-   `publicMetadata.role = "admin"`.
+   allowlisted email as admin on insert. `/api/auth/sync` then mirrors that
+   Convex admin role into Clerk `publicMetadata.role`, because the middleware
+   and admin layout gates read Clerk; sign out/in once if the session claims
+   were minted before the mirror. Convex is authoritative: a Clerk-side
+   demotion is applied to Convex by the Clerk webhook, and the next sync then
+   mirrors `student` rather than re-granting admin. If a student row was already created, promote
+   it once in the Convex dashboard (`users.role = "admin"`) — later syncs never
+   elevate an existing row, but the next `/api/auth/sync` will mirror it to
+   Clerk. `/api/admin/convex/seed-role` is the alternate path when no row exists
+   and the Clerk user has `publicMetadata.role = "admin"`.
 4. **Instructors need a linked Clerk user.** A seeded instructor row is enough
    for products, but onboarding emails resolve the instructor through their
    Clerk account. Invite/accept an instructor login before treating onboarding
