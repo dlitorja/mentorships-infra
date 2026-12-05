@@ -1352,6 +1352,8 @@ export type AdminUnlinkedBuyersResponse = {
   totalPacks: number;
   totalSeats: number;
   truncated: boolean;
+  /** The display limit cut the eligible groups in this window. */
+  displayLimited: boolean;
   /** Set when a table's scan window was capped; pass it back to continue. */
   nextCursor: string | null;
   groups: AdminUnlinkedBuyer[];

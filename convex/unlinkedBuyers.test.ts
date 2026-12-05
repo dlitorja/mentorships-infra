@@ -211,6 +211,44 @@ test("a capped scan returns a cursor and continues without skipping", async () =
   ]);
 });
 
+test("display limit is separate from the scan cursor and never truncates counts", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    for (const email of ["a@example.com", "b@example.com", "c@example.com"]) {
+      await ctx.db.insert("sessionPacks", {
+        userId: `email:${email}`,
+        instructorId,
+        totalSessions: 4,
+        remainingSessions: 4,
+        purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        status: "active",
+      });
+    }
+  });
+
+  // A capped window with more eligible buyers than the page shows.
+  const capped = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    limit: 1,
+    scanLimit: 2,
+  });
+  expect(capped.groups).toHaveLength(1);
+  expect(capped.displayLimited).toBe(true);
+  expect(capped.totalEmails).toBe(2);
+  // The digest still gets a cursor, so it counts the third buyer next page.
+  expect(capped.nextCursor).not.toBeNull();
+
+  const next = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    limit: 1,
+    scanLimit: 2,
+    afterEmail: capped.nextCursor!,
+  });
+  expect(next.groups.map((group) => group.email)).toEqual(["c@example.com"]);
+  expect(next.totalEmails).toBe(1);
+});
+
 test("a capped window full of excluded rows still continues to the buyer", async () => {
   const t = convexTest(schema, modules);
   const admin = await seedAdmin(t);

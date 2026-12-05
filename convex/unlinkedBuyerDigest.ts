@@ -55,7 +55,7 @@ export const runUnlinkedBuyerDigest = internalAction({
     do {
       const page: DigestSummary = await ctx.runQuery(
         internal.unlinkedBuyers.collectUnlinkedBuyersForDigest,
-        { limit: 500, afterEmail: cursor ?? undefined }
+        { limit: 2000, afterEmail: cursor ?? undefined }
       );
       summary.totalEmails += page.totalEmails;
       summary.totalPacks += page.totalPacks;

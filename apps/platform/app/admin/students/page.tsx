@@ -434,7 +434,7 @@ export default function StudentsPage(): React.JSX.Element {
                   </Button>
                 </p>
               )}
-              {unlinked?.nextCursor ? (
+              {unlinked?.nextCursor && !unlinked.displayLimited ? (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300">
                   <span>
                     This scan window is full; more records may follow. Buyers
@@ -449,7 +449,7 @@ export default function StudentsPage(): React.JSX.Element {
                   </Button>
                 </div>
               ) : (
-                unlinked?.truncated && (
+                unlinked?.displayLimited && (
                   <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
                     Showing the first {scannedBuyers.length} buyers. Link these,
                     then refresh for the rest.

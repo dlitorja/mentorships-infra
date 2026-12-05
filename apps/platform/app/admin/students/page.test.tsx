@@ -167,6 +167,7 @@ describe("StudentsPage", () => {
           totalPacks: 1,
           totalSeats: 0,
           truncated: false,
+          displayLimited: false,
           nextCursor: null,
           groups: [buyer("second@example.com")],
         };
@@ -196,6 +197,44 @@ describe("StudentsPage", () => {
     expect(mocks.getAdminUnlinkedBuyers).toHaveBeenCalledWith(
       "first@example.com"
     );
+  });
+
+  it("does not offer Scan next batch when the display limit cut the page", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    mocks.getAdminUnlinkedBuyers.mockResolvedValue({
+      generatedAt: Date.now(),
+      cutoff: Date.now() - 86_400_000,
+      totalEmails: 2,
+      totalPacks: 2,
+      totalSeats: 0,
+      truncated: true,
+      displayLimited: true,
+      nextCursor: "a@example.com",
+      groups: [
+        {
+          email: "a@example.com",
+          packCount: 1,
+          seatCount: 0,
+          workspaceCount: 0,
+          remainingSessions: 3,
+          totalSessions: 4,
+          oldestAt: Date.now() - 3 * 86_400_000,
+          sessionPackIds: ["pack_1"],
+          seatReservationIds: [],
+          workspaceIds: [],
+        },
+      ],
+    });
+
+    renderWithProviders(<StudentsPage />);
+
+    expect(await screen.findByText("a@example.com")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Scan next batch/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Link these,\s*then refresh for the rest/i)
+    ).toBeInTheDocument();
   });
 
   it("shows the server explanation when a link is refused", async () => {

@@ -21,7 +21,7 @@ import { writeAuditLog } from "./auditLog";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_OLDER_THAN_MS = DAY_MS;
-const MAX_GROUPS = 500;
+const MAX_GROUPS = 2000;
 /**
  * Hard read cap per table per run. Unlinked buyers are, by definition, guest
  * purchases that never got an account — a small set. The cap keeps a
@@ -90,11 +90,14 @@ type CollectOptions = {
 type CollectResult = {
   groups: UnlinkedBuyerGroup[];
   truncated: boolean;
+  /** The display limit cut the eligible groups in this window. */
+  displayLimited: boolean;
   cutoff: number;
   nextCursor: string | null;
   matchedEmails: number;
   matchedPacks: number;
   matchedSeats: number;
+  oldestAt: number;
 };
 
 /**
@@ -295,11 +298,24 @@ async function collectGroups(
   return {
     groups,
     truncated: scanCapped || sorted.length > options.limit,
+    displayLimited: sorted.length > options.limit,
     cutoff,
-    nextCursor: sorted.length > options.limit ? null : minHorizon,
+    nextCursor: minHorizon,
     matchedEmails: sorted.length,
     matchedPacks: sorted.reduce((sum, group) => sum + group.packs.length, 0),
     matchedSeats: sorted.reduce((sum, group) => sum + group.seats.length, 0),
+    oldestAt:
+      sorted.length > 0
+        ? Math.min(
+            ...sorted.map((group) =>
+              Math.min(
+                ...group.packs.map((pack) => pack.at),
+                ...group.seats.map((seat) => seat.at),
+                ...group.workspaces.map((workspace) => workspace.at)
+              )
+            )
+          )
+        : Number.POSITIVE_INFINITY,
   };
 }
 
@@ -325,6 +341,7 @@ export const listUnlinkedBuyers = query({
     const {
       groups,
       truncated,
+      displayLimited,
       cutoff,
       nextCursor,
       matchedEmails,
@@ -344,6 +361,7 @@ export const listUnlinkedBuyers = query({
       totalPacks: matchedPacks,
       totalSeats: matchedSeats,
       truncated,
+      displayLimited,
       nextCursor,
       groups,
     };
@@ -467,11 +485,13 @@ export const collectUnlinkedBuyersForDigest = internalQuery({
     const {
       groups,
       truncated,
+      displayLimited,
       cutoff,
       nextCursor,
       matchedEmails,
       matchedPacks,
       matchedSeats,
+      oldestAt,
     } = await collectGroups(ctx, {
       olderThanMs,
       limit,
@@ -481,16 +501,14 @@ export const collectUnlinkedBuyersForDigest = internalQuery({
     return {
       cutoff,
       truncated,
+      displayLimited,
       nextCursor,
       totalEmails: matchedEmails,
       totalPacks: matchedPacks,
       totalSeats: matchedSeats,
       // The digest deliberately carries no addresses: Discord is not a place
       // for buyer PII. The Admin panel has the list.
-      oldestAt: groups.reduce(
-        (oldest, group) => Math.min(oldest, group.oldestAt),
-        Number.POSITIVE_INFINITY
-      ),
+      oldestAt,
     };
   },
 });
