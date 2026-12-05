@@ -442,6 +442,9 @@ export const processPayPalCheckout = inngest.createFunction(
       await convexServerCall("/orders/set-sign-in-link-status", {
         id: orderId,
         status: emailOutcome.linkStatus,
+        // A resumed run may repeat the email step after a previous send; do
+        // not turn a delivered link into a failure on that extra attempt.
+        preserveSent: true,
       });
     });
 
