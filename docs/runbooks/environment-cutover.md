@@ -49,7 +49,7 @@ Nothing here touches `dev.` or the marketing domain.
 3. **Create the Vercel custom environment `staging`** bound to branch `staging`; add `staging.mentorships.huckleberry.art` (CNAME to `cname.vercel-dns.com`).
 4. **Set the staging variable set** (§3). Critically `NEXT_PUBLIC_URL=https://staging.mentorships.huckleberry.art` — otherwise every email from staging links to production.
 5. **Add `deploy-on-staging.yml`:** deploy `convex/` to the staging deployment, then build/deploy the app to the `staging` environment. Production's `deploy-on-main.yml` is unchanged.
-6. **Seed staging:** one admin user (Clerk dev instance → `/api/admin/convex/seed-role`), one instructor, one product with a Stripe **test** price. Verify a $5 test purchase end to end.
+6. **Seed staging:** one admin user (Clerk dev instance → `/api/admin/convex/seed-role`, with the email in `ADMIN_EMAILS` for the automatic insert-time bootstrap), one instructor, one product with a Stripe **test** price. Verify a $5 test purchase end to end. The Clerk dev instance also needs the `convex` JWT template and the staging webhook endpoint before the first sign-in; seeded instructors need a linked Clerk user before onboarding emails resolve. See [`deploy-promotion.md`](./deploy-promotion.md#fresh-staging-bootstrap-one-time-after-the-project-exists) for the full bootstrap checklist.
 7. **Branch protection:** `main` requires a PR, CI green, and a fast-forward from `staging`; direct pushes blocked. `staging` requires CI green.
 
 **Exit:** `staging.` serves the app with test credentials; a test purchase fulfils with a separate database; `dev.` and `mentorships.` are untouched.

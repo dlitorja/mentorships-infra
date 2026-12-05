@@ -536,7 +536,12 @@ export const deleteUser = internalMutation({
  * - If no record exists, inserts a new user with a safe default role.
  *
  * Role handling hardening:
- * - Never elevates to admin here; only preserves admin if already set on the existing record.
+ * - A client-supplied role never elevates to admin; only preserves admin if
+ *   already set on the existing record.
+ * - On INSERT only, an email in the server-side `ADMIN_EMAILS` allowlist is
+ *   seeded as admin. This is the trusted bootstrap path for a fresh
+ *   environment (staging) and matches the allowlist already used by
+ *   `waitlist.ts`; existing rows are never elevated by a later sync.
  * - Allows role "instructor" only when an instructor document exists for this user.
  * - Allows non-privileged roles (student, video_editor) changes.
  */
@@ -708,10 +713,51 @@ export const syncUser = mutation({
       return await ctx.db.get(existingByEmail._id);
     }
 
-    // New insert: never allow creating with admin directly to avoid elevation vectors.
-    // Default to student; allow instructor if they already have an instructor record.
+    // A Clerk email change arrives before the queued email-update event, so
+    // the by_email lookups above miss the caller's existing row. Without this
+    // check the old row is orphaned and a second row is inserted for the same
+    // subject — which would let an existing account re-bootstrap as admin via
+    // the ADMIN_EMAILS insert path. Patch the identity-owned row instead; its
+    // role is preserved (no elevation).
+    const existingByIdentity =
+      (await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
+        .first()) ??
+      (await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", identity.subject))
+        .first());
+
+    if (existingByIdentity) {
+      await ctx.db.patch(existingByIdentity._id, {
+        email: normalizedEmail,
+        // Do not overwrite a linked Clerk identity: `userId` and `clerkId`
+        // can legitimately differ (e.g. a Drive-linked account). Only fill an
+        // empty clerkId; erasing it makes the row unfindable from Drive.
+        ...(existingByIdentity.clerkId
+          ? {}
+          : { clerkId: identity.subject }),
+        firstName: args.firstName ?? existingByIdentity.firstName,
+        lastName: args.lastName ?? existingByIdentity.lastName,
+        timeZone: args.timeZone ?? existingByIdentity.timeZone,
+      });
+      return await ctx.db.get(existingByIdentity._id);
+    }
+
+    // New insert: a client-supplied role never creates an admin. The
+    // exception is the server-side ADMIN_EMAILS allowlist: a verified Clerk
+    // email in that list is the trusted bootstrap for a fresh environment.
+    // Existing rows are handled above and are never elevated here.
+    const adminAllowlist = (process.env.ADMIN_EMAILS ?? "")
+      .split(",")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+
     let insertRole: Doc<"users">["role"] = "student";
-    if (args.role === "instructor") {
+    if (adminAllowlist.includes(normalizedEmail)) {
+      insertRole = "admin";
+    } else if (args.role === "instructor") {
       const hasInstructor = await ctx.db
         .query("instructors")
         .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
