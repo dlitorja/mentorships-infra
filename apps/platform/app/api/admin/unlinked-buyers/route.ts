@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { api } from "@/convex/_generated/api";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { requireRoleForApi } from "@/lib/auth-helpers";
@@ -10,11 +10,14 @@ import { isForbiddenError, isUnauthorizedError } from "@/lib/errors";
  * Buyers who paid as guests and whose packs/seats/workspaces are still under
  * `email:<address>` after 24 h, grouped by address. `W5b`.
  */
-export async function GET(): Promise<NextResponse> {
+export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     await requireRoleForApi("admin");
     const convex = await getAuthenticatedConvexClient();
-    const result = await convex.query(api.unlinkedBuyers.listUnlinkedBuyers, {});
+    const afterEmail = req.nextUrl.searchParams.get("afterEmail") ?? undefined;
+    const result = await convex.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+      afterEmail,
+    });
     return NextResponse.json(result);
   } catch (error) {
     if (isUnauthorizedError(error)) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
@@ -17,6 +17,7 @@ import {
   linkAdminUnlinkedBuyer,
   sendAdminUnlinkedBuyerClaimEmail,
   ApiFetchError,
+  type AdminUnlinkedBuyer,
 } from "@/lib/queries/api-client";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import {
@@ -147,15 +148,41 @@ export default function StudentsPage(): React.JSX.Element {
     queryFn: fetchInstructors,
   });
 
+  const [unlinkedCursor, setUnlinkedCursor] = useState<string | null>(null);
   const {
     data: unlinked,
     isLoading: isLoadingUnlinked,
     error: unlinkedError,
     refetch: refetchUnlinked,
   } = useQuery({
-    queryKey: ["admin-unlinked-buyers"],
-    queryFn: getAdminUnlinkedBuyers,
+    queryKey: ["admin-unlinked-buyers", unlinkedCursor],
+    queryFn: () => getAdminUnlinkedBuyers(unlinkedCursor ?? undefined),
   });
+
+  /**
+   * Pages are accumulated, not replaced: "Scan next batch" moves the cursor
+   * forward, but a buyer already shown stays visible until linked. That avoids
+   * the window boundary hiding someone the admin has not acted on.
+   */
+  const [scannedBuyers, setScannedBuyers] = useState<AdminUnlinkedBuyer[]>([]);
+  useEffect(() => {
+    if (!unlinked) return;
+    setScannedBuyers((previous) => {
+      const merged = new Map(previous.map((buyer) => [buyer.email, buyer]));
+      for (const buyer of unlinked.groups) merged.set(buyer.email, buyer);
+      return [...merged.values()];
+    });
+  }, [unlinked]);
+
+  /**
+   * A capped scan returns per-table cursors. Refresh/back-to-start clears the
+   * scan and the accumulated list; "Scan next batch" continues from them.
+   */
+  const resetUnlinkedScan = () => {
+    setScannedBuyers([]);
+    if (unlinkedCursor) setUnlinkedCursor(null);
+    else void refetchUnlinked();
+  };
 
   const [unlinkedNotice, setUnlinkedNotice] = useState<{
     email: string;
@@ -166,6 +193,10 @@ export default function StudentsPage(): React.JSX.Element {
   const linkBuyerMutation = useMutation({
     mutationFn: (email: string) => linkAdminUnlinkedBuyer(email),
     onSuccess: (result, email) => {
+      setScannedBuyers((previous) =>
+        previous.filter((buyer) => buyer.email !== email)
+      );
+      setUnlinkedCursor(null);
       queryClient.invalidateQueries({ queryKey: ["admin-unlinked-buyers"] });
       queryClient.invalidateQueries({ queryKey: ["admin-students"] });
       const { sessionPacks, seatReservations, workspaces } = result.linked;
@@ -316,7 +347,7 @@ export default function StudentsPage(): React.JSX.Element {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => refetchUnlinked()}
+            onClick={resetUnlinkedScan}
             disabled={isLoadingUnlinked}
           >
             {isLoadingUnlinked ? (
@@ -357,24 +388,76 @@ export default function StudentsPage(): React.JSX.Element {
                     : "The request failed."}
                 </p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => refetchUnlinked()}>
+              <Button size="sm" variant="outline" onClick={resetUnlinkedScan}>
                 Retry
               </Button>
             </div>
-          ) : (unlinked?.totalEmails ?? 0) === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No unlinked buyers. Every paid pack belongs to an account.
-            </p>
+          ) : scannedBuyers.length === 0 && !unlinked?.nextCursor ? (
+            <div className="space-y-2 text-sm text-muted-foreground">
+              <p>
+                {unlinkedCursor
+                  ? "No unlinked buyers in this part of the range."
+                  : "No unlinked buyers. Every paid pack belongs to an account."}
+              </p>
+              {unlinkedCursor && (
+                <Button size="sm" variant="outline" onClick={resetUnlinkedScan}>
+                  Back to start
+                </Button>
+              )}
+            </div>
           ) : (
             <>
-              {unlinked?.truncated && (
-                <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
-                  Showing the {unlinked.groups.length} oldest of{" "}
-                  {unlinked.totalEmails}. Link these, then refresh.
+              {unlinkedCursor && (
+                <p className="mb-3 text-xs text-muted-foreground">
+                  Showing {scannedBuyers.length} buyer(s) found so far.
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto px-1 py-0 text-xs"
+                    onClick={resetUnlinkedScan}
+                  >
+                    Back to start
+                  </Button>
                 </p>
               )}
+              {scannedBuyers.length === 0 && unlinked?.nextCursor && (
+                <p className="mb-3 text-xs text-muted-foreground">
+                  No eligible buyers in this window (it was filled by closed or
+                  young records). Continue scanning, or start over.
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto px-1 py-0 text-xs"
+                    onClick={resetUnlinkedScan}
+                  >
+                    Back to start
+                  </Button>
+                </p>
+              )}
+              {unlinked?.nextCursor && !unlinked.displayLimited ? (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300">
+                  <span>
+                    This scan window is full; more records may follow. Buyers
+                    already listed stay visible when you continue.
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setUnlinkedCursor(unlinked.nextCursor)}
+                  >
+                    Scan next batch
+                  </Button>
+                </div>
+              ) : (
+                unlinked?.displayLimited && (
+                  <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
+                    Showing the first {scannedBuyers.length} buyers. Link these,
+                    then refresh for the rest.
+                  </p>
+                )
+              )}
               <ul className="divide-y rounded-md border">
-                {(unlinked?.groups ?? []).map((buyer) => {
+                {scannedBuyers.map((buyer) => {
                   const isLinking =
                     linkBuyerMutation.isPending &&
                     linkBuyerMutation.variables === buyer.email;

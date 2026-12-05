@@ -12,11 +12,15 @@ type DigestResult = {
 type DigestSummary = {
   cutoff: number;
   truncated: boolean;
+  nextCursor: string | null;
   totalEmails: number;
   totalPacks: number;
   totalSeats: number;
   oldestAt: number;
 };
+
+/** Page bound for the digest loop: 20 scans x 2,000 rows per table. */
+const MAX_DIGEST_PAGES = 20;
 
 /**
  * Nightly digest (Convex cron, gated by `UNLINKED_BUYERS_DIGEST_ENABLED`).
@@ -33,10 +37,36 @@ export const runUnlinkedBuyerDigest = internalAction({
       return { skipped: true, totalEmails: 0, delivered: false };
     }
 
-    const summary: DigestSummary = await ctx.runQuery(
-      internal.unlinkedBuyers.collectUnlinkedBuyersForDigest,
-      {}
-    );
+    // Follow the scan cursor until the range is exhausted (or a page bound is
+    // hit). A capped window can contain only excluded rows and produce zero
+    // groups; stopping at the first page would report "no unlinked buyers"
+    // while eligible ones sit further along the range.
+    const summary: DigestSummary = {
+      cutoff: Date.now(),
+      truncated: false,
+      nextCursor: null,
+      totalEmails: 0,
+      totalPacks: 0,
+      totalSeats: 0,
+      oldestAt: Number.POSITIVE_INFINITY,
+    };
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const page: DigestSummary = await ctx.runQuery(
+        internal.unlinkedBuyers.collectUnlinkedBuyersForDigest,
+        { limit: 2000, afterEmail: cursor ?? undefined }
+      );
+      summary.totalEmails += page.totalEmails;
+      summary.totalPacks += page.totalPacks;
+      summary.totalSeats += page.totalSeats;
+      summary.truncated = summary.truncated || page.truncated;
+      summary.oldestAt = Math.min(summary.oldestAt, page.oldestAt);
+      cursor = page.nextCursor;
+      pages += 1;
+    } while (cursor && pages < MAX_DIGEST_PAGES);
+    if (cursor) summary.truncated = true;
+
     if (summary.totalEmails === 0) {
       return { skipped: false, totalEmails: 0, delivered: false };
     }
