@@ -366,6 +366,18 @@ export default defineSchema({
     // PayPal rejects an invoice id that was already used. A retry for the same
     // Convex order gets a fresh invoice/request id per attempt.
     checkoutAttempt: v.optional(v.number()),
+    // Whether the purchase confirmation actually carried a working sign-in
+    // link. The success page uses this instead of the old dead
+    // `magic_link_failed` URL parameter, and the resend endpoint flips it back
+    // to `sent` when a new link is delivered.
+    signInLinkStatus: v.optional(
+      v.union(
+        v.literal("sent"),
+        v.literal("failed"),
+        v.literal("skipped")
+      )
+    ),
+    signInLinkSentAt: v.optional(v.number()),
   }).index("by_userId", ["userId"])
     .index("by_status", ["status"])
     .index("by_userId_status", ["userId", "status"])

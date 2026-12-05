@@ -9,7 +9,6 @@ export type ResolvedCheckoutParams = {
   isPayPalReturn: boolean;
   isNew: boolean;
   isGuest: boolean;
-  magicLinkFailed: boolean;
 };
 
 /**
@@ -34,6 +33,5 @@ export function resolveCheckoutParams(
     isPayPalReturn: Boolean(paypalOrderId) && !stripeSessionId,
     isNew: params?.get("new") === "1",
     isGuest: params?.get("guest") === "1",
-    magicLinkFailed: params?.get("magic_link_failed") === "1",
   };
 }

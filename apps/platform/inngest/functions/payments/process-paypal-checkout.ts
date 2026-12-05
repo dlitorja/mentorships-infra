@@ -324,7 +324,13 @@ export const processPayPalCheckout = inngest.createFunction(
     const pricePaid = order.totalAmount || null;
     const currency = (order.currency ?? "USD").toUpperCase();
 
-    await step.run("send-purchase-confirmation-email", async () => {
+    // New step id: a run that completed the old step before this deploy has a
+    // memoized result without `linkStatus`, and reusing it would make the
+    // status step fail or write an invalid value forever. The email itself is
+    // still deduped by the `checkout-confirmation:<orderId>` idempotency key.
+    const emailOutcome = await step.run(
+      "send-purchase-confirmation-email-v2",
+      async () => {
       // The order owner is authoritative. PayPal's payer address is not used at
       // all here: for a sandbox purchase it is the business account, and even
       // in production it can differ from the account the pack belongs to.
@@ -336,7 +342,11 @@ export const processPayPalCheckout = inngest.createFunction(
           level: "warn",
           context: { orderId, ownerId: order.userId },
         });
-        return { skipped: true, reason: "no_owner_email" } as const;
+        return {
+          linkStatus: "skipped" as const,
+          skipped: true,
+          reason: "no_owner_email",
+        };
       }
 
       const baseUrl =
@@ -420,6 +430,22 @@ export const processPayPalCheckout = inngest.createFunction(
           },
         });
       }
+
+      return {
+        linkStatus: signIn.ok && res.ok ? ("sent" as const) : ("failed" as const),
+      };
+    }
+    );
+
+    // Separate step: a retry here must not recreate the one-time Clerk ticket.
+    await step.run("save-sign-in-link-status", async () => {
+      await convexServerCall("/orders/set-sign-in-link-status", {
+        id: orderId,
+        status: emailOutcome.linkStatus,
+        // A resumed run may repeat the email step after a previous send; do
+        // not turn a delivered link into a failure on that extra attempt.
+        preserveSent: true,
+      });
     });
 
     await step.run("trigger-onboarding", async () => {

@@ -1338,6 +1338,24 @@ http.route({
   handler: httpBumpCheckoutAttempt,
 });
 
+const httpSetSignInLinkStatus = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.orders.setSignInLinkStatus,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/orders/set-sign-in-link-status",
+  method: "POST",
+  handler: httpSetSignInLinkStatus,
+});
+
 http.route({
   path: "/orders/cancel",
   method: "POST",

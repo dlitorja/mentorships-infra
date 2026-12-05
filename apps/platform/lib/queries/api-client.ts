@@ -260,6 +260,9 @@ export type CheckoutStatus = {
   failureDebugId?: string | null;
   /** PayPal order the recorded failure belongs to, when known. */
   failureProviderOrderId?: string | null;
+  /** Whether the confirmation carried a working sign-in link. */
+  signInLinkStatus?: "sent" | "failed" | "skipped" | null;
+  signInLinkSentAt?: number | null;
   onboardingId: string | null;
 };
 
