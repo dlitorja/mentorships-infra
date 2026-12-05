@@ -144,6 +144,53 @@ describe("StudentsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows the server explanation when a link is refused", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    mocks.getAdminUnlinkedBuyers.mockResolvedValue({
+      generatedAt: Date.now(),
+      cutoff: Date.now() - 86_400_000,
+      totalEmails: 1,
+      totalPacks: 1,
+      totalSeats: 0,
+      truncated: false,
+      groups: [
+        {
+          email: "buyer@example.com",
+          packCount: 1,
+          seatCount: 0,
+          workspaceCount: 0,
+          remainingSessions: 3,
+          totalSessions: 4,
+          oldestAt: Date.now() - 3 * 86_400_000,
+          sessionPackIds: ["pack_1"],
+          seatReservationIds: [],
+          workspaceIds: [],
+        },
+      ],
+    });
+    mocks.linkAdminUnlinkedBuyer.mockRejectedValue(
+      Object.assign(new Error("Request failed"), {
+        data: {
+          error:
+            "That account has not signed in yet, so ownership cannot be confirmed.",
+          code: "account_not_synced",
+        },
+      })
+    );
+
+    renderWithProviders(<StudentsPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Link to account/i })
+    );
+
+    expect(
+      await screen.findByText(/has not signed in yet/)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No account uses this address yet/)
+    ).not.toBeInTheDocument();
+  });
+
   it("shows a refunded pack as refunded, not as remaining sessions", async () => {
     mocks.getAdminStudents.mockResolvedValue(
       response(

@@ -179,12 +179,17 @@ export default function StudentsPage(): React.JSX.Element {
       });
     },
     onError: (err, email) => {
+      // The route distinguishes no_account / account_not_synced /
+      // email_mismatch; show its explanation instead of collapsing every 409
+      // into "no account", which was wrong for the other two.
+      const payload = (err as { data?: { error?: string; code?: string } }).data;
       const message =
-        err instanceof ApiFetchError && err.status === 409
+        payload?.error ??
+        (err instanceof ApiFetchError && err.status === 409
           ? "No account uses this address yet — send a claim email instead."
           : err instanceof Error
             ? err.message
-            : "Could not link this buyer.";
+            : "Could not link this buyer.");
       setUnlinkedNotice({ email, tone: "error", message });
     },
   });
