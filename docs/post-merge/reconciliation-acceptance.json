@@ -115,5 +115,17 @@
     "field": "isActive",
     "reason": "Instructor is canonical: the legacy profile row still says active, but kim-myatt was deactivated on the canonical `instructors` row.",
     "profileValue": true
+  },
+  {
+    "slug": "daniel-new",
+    "field": "profileImageUrl",
+    "reason": "Daniel's profile image was updated on the canonical `instructors` row after the acceptance file was written. The legacy profile row still points at the previous storage object; dropping it loses no current data.",
+    "profileValue": "https://fine-bulldog-260.convex.cloud/api/storage/e86941ac-731f-4e8c-bee3-7efa95ca1e76"
+  },
+  {
+    "slug": "daniel-new",
+    "field": "profileImageStorageId",
+    "reason": "Paired with `profileImageUrl`: the legacy profile row references the previous storage object; the canonical `instructors` row has the current image.",
+    "profileValue": "kg231dbytkw3b7c3926b6cwp7n8cqk72"
   }
 ]
