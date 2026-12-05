@@ -10,8 +10,9 @@ The goal is to keep only what the platform needs.
 | --- | --- | --- | --- |
 | `kajabi-inbox-sync` (Inngest) | every 5 min | every 30 min | The inbox path ends in an admin approve click, so 30-min latency is invisible. Saves ~7.2K executions/month. |
 | `ops-stuck-fulfilment` (Inngest) | every 10 min | **moved to Convex**, gated `OPS_STUCK_CRON_ENABLED` | Removes ~4.3K Inngest executions/month. Convex runs the same W4 attention query + 24h `opsAlerts` dedupe. Keep the Inngest cron for a 24h shadow, then remove it. |
+| `unlinked-buyers-digest` (new, W5b) | daily (Convex) | gated `UNLINKED_BUYERS_DIGEST_ENABLED` | Count-only Discord nudge for buyers whose packs are still under `email:<address>`. The Admin panel is the list; no addresses go to Discord. |
 
-Check `convex/crons.ts` and `apps/platform/inngest/functions/ops-stuck-fulfilment.ts`; the Convex scanner is `convex/opsAlerts.ts:runStuckFulfilmentAlert`. It needs `ALERT_WEBHOOK_URL` in the **Convex** environment.
+Check `convex/crons.ts` and `apps/platform/inngest/functions/ops-stuck-fulfilment.ts`; the Convex scanner is `convex/opsAlerts.ts:runStuckFulfilmentAlert`. It needs `ALERT_WEBHOOK_URL` in the **Convex** environment. The W5b digest (`convex/unlinkedBuyerDigest.ts`) uses the same webhook and is inert until both `UNLINKED_BUYERS_DIGEST_ENABLED=true` and `ALERT_WEBHOOK_URL` are set in Convex.
 
 ## Inngest (`apps/platform`)
 

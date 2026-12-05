@@ -1,0 +1,287 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { convexTest } from "convex-test";
+import { api, internal } from "./_generated/api";
+import schema from "./schema";
+
+const modules = import.meta.glob("./**/*.ts");
+const originalFetch = global.fetch;
+const originalFlags = {
+  enabled: process.env.UNLINKED_BUYERS_DIGEST_ENABLED,
+  webhook: process.env.ALERT_WEBHOOK_URL,
+};
+
+beforeEach(() => {
+  delete process.env.UNLINKED_BUYERS_DIGEST_ENABLED;
+  delete process.env.ALERT_WEBHOOK_URL;
+});
+
+afterEach(() => {
+  global.fetch = originalFetch;
+  if (originalFlags.enabled === undefined) {
+    delete process.env.UNLINKED_BUYERS_DIGEST_ENABLED;
+  } else {
+    process.env.UNLINKED_BUYERS_DIGEST_ENABLED = originalFlags.enabled;
+  }
+  if (originalFlags.webhook === undefined) {
+    delete process.env.ALERT_WEBHOOK_URL;
+  } else {
+    process.env.ALERT_WEBHOOK_URL = originalFlags.webhook;
+  }
+});
+
+async function seedAdmin(t: ReturnType<typeof convexTest>) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_admin",
+      clerkId: "user_admin",
+      email: "admin@example.com",
+      role: "admin",
+    });
+  });
+  return t.withIdentity({ subject: "user_admin" });
+}
+
+async function seedInstructor(t: ReturnType<typeof convexTest>) {
+  return await t.run(async (ctx) =>
+    ctx.db.insert("instructors", { name: "Ada Instructor" })
+  );
+}
+
+test("groups placeholder packs, seats, and workspaces by email", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  const packId = await t.run(async (ctx) =>
+    ctx.db.insert("sessionPacks", {
+      userId: "email:buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 3,
+      purchasedAt: Date.now() - 25 * 60 * 60 * 1000,
+      status: "active",
+    })
+  );
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: "email:buyer@example.com",
+      sessionPackId: packId,
+      seatExpiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    await ctx.db.insert("workspaces", {
+      name: "Buyer x Ada",
+      ownerId: "email:buyer@example.com",
+      instructorId,
+      isPublic: false,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+    });
+  });
+
+  const result = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    olderThanMs: 0,
+  });
+
+  expect(result.totalEmails).toBe(1);
+  expect(result.totalPacks).toBe(1);
+  expect(result.groups[0]).toMatchObject({
+    email: "buyer@example.com",
+    packCount: 1,
+    seatCount: 1,
+    workspaceCount: 1,
+    remainingSessions: 3,
+    totalSessions: 4,
+  });
+});
+
+test("defaults to >24h and excludes refunded/deleted packs", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+  const day = 24 * 60 * 60 * 1000;
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:old@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * day,
+      status: "active",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:fresh@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now(),
+      status: "active",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:refunded@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * day,
+      status: "refunded",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:deleted@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * day,
+      status: "active",
+      deletedAt: Date.now() - day,
+    });
+  });
+
+  const result = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {});
+  expect(result.groups.map((group) => group.email)).toEqual(["old@example.com"]);
+});
+
+test("rejects a non-admin caller", async () => {
+  const t = convexTest(schema, modules);
+  await expect(
+    t.query(api.unlinkedBuyers.listUnlinkedBuyers, {})
+  ).rejects.toThrow(/Unauthorized/);
+});
+
+test("links only the same address and audits the change", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_buyer",
+      clerkId: "user_buyer",
+      email: "Buyer@Example.com",
+      role: "student",
+    });
+    const packId = await ctx.db.insert("sessionPacks", {
+      userId: "email:buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: "email:buyer@example.com",
+      sessionPackId: packId,
+      seatExpiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    await ctx.db.insert("workspaces", {
+      name: "Buyer x Ada",
+      ownerId: "email:buyer@example.com",
+      instructorId,
+      isPublic: false,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+    });
+  });
+
+  const linked = await admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+    email: "buyer@example.com",
+    clerkUserId: "user_buyer",
+  });
+
+  expect(linked).toEqual({
+    sessionPacks: 1,
+    seatReservations: 1,
+    workspaces: 1,
+  });
+
+  const state = await t.run(async (ctx) => ({
+    packs: await ctx.db.query("sessionPacks").collect(),
+    seats: await ctx.db.query("seatReservations").collect(),
+    workspaces: await ctx.db.query("workspaces").collect(),
+    audits: await ctx.db.query("auditLogs").collect(),
+  }));
+
+  expect(state.packs[0].userId).toBe("user_buyer");
+  expect(state.seats[0].userId).toBe("user_buyer");
+  expect(state.workspaces[0].ownerId).toBe("user_buyer");
+  expect(state.audits.some((row) => row.action === "unlinked_buyer_linked")).toBe(
+    true
+  );
+
+  // The placeholder is gone, so a second call is a no-op.
+  const again = await admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+    email: "buyer@example.com",
+    clerkUserId: "user_buyer",
+  });
+  expect(again).toEqual({ sessionPacks: 0, seatReservations: 0, workspaces: 0 });
+});
+
+test("refuses to link to an account with a different email", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_other",
+      clerkId: "user_other",
+      email: "other@example.com",
+      role: "student",
+    });
+  });
+
+  await expect(
+    admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+      email: "buyer@example.com",
+      clerkUserId: "user_other",
+    })
+  ).rejects.toThrow(/different email/);
+});
+
+test("digest is inert until enabled, one message per day, none when clean", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+  });
+
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  expect(await t.action(internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest, {})).toEqual(
+    { skipped: true, totalEmails: 0, delivered: false }
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  process.env.UNLINKED_BUYERS_DIGEST_ENABLED = "true";
+  process.env.ALERT_WEBHOOK_URL = "https://discord.example/webhook";
+
+  const first = await t.action(internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest, {});
+  expect(first).toMatchObject({ skipped: false, totalEmails: 1, delivered: true });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  const second = await t.action(internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest, {});
+  expect(second).toMatchObject({ skipped: false, totalEmails: 1, delivered: false });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  // Nothing unlinked → no message even when the flag is on.
+  await t.run(async (ctx) => {
+    for (const pack of await ctx.db.query("sessionPacks").collect()) {
+      await ctx.db.patch(pack._id, { userId: "user_buyer" });
+    }
+  });
+  const clean = await t.action(internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest, {});
+  expect(clean).toMatchObject({ skipped: false, totalEmails: 0, delivered: false });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
