@@ -3,6 +3,7 @@ import { api } from "@/convex/_generated/api";
 import { getConvexClient } from "@/lib/convex";
 import { auth } from "@clerk/nextjs/server";
 import { clerkClient } from "@clerk/nextjs/server";
+import { reportError } from "@/lib/observability";
 
 /**
  * GET /api/auth/sync
@@ -43,8 +44,39 @@ export async function GET() {
       return NextResponse.json({ error: "Failed to sync user" }, { status: 500 });
     }
 
+    // Convex is authoritative for roles (admin.ts), but the middleware gate,
+    // the admin layout and requireRoleForApi all read Clerk publicMetadata.
+    // Mirror a Convex admin back to Clerk so an ADMIN_EMAILS-bootstrapped or
+    // trusted-promoted admin is not denied by the Clerk-only gates. Only
+    // admins are written: this can never elevate a user Convex does not
+    // already consider an admin.
+    let clerkRoleSynced = false;
+    if (user.role === "admin" && clerkUser.publicMetadata?.role !== "admin") {
+      try {
+        await client.users.updateUserMetadata(clerkUserId, {
+          publicMetadata: {
+            ...clerkUser.publicMetadata,
+            role: "admin",
+          },
+        });
+        clerkRoleSynced = true;
+      } catch (error) {
+        // The Convex role is already set; a failed metadata write means the
+        // user may still be denied by the Clerk gates until the next attempt.
+        // Do not fail the sync, but make the drift observable.
+        await reportError({
+          source: "auth/sync",
+          error,
+          message:
+            "Failed to mirror the Convex admin role into Clerk publicMetadata",
+          level: "warn",
+        });
+      }
+    }
+
     return NextResponse.json({
       success: true,
+      clerkRoleSynced,
       user: {
         id: user._id,
         email: user.email,

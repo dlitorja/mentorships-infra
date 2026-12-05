@@ -156,6 +156,15 @@ export async function sendRefundNotification({
       });
     }
 
+    if (result.ok) {
+      // A later path may have delivered after an earlier attempt failed (the
+      // admin route and the webhook echo both send). Resolve the failure alert
+      // so a recovered email does not keep looking active in Admin.
+      await convexServerCall("/ops-alerts/resolve", {
+        dedupeKey: `email.refund.failed:${payment._id}`,
+      }).catch(() => undefined);
+    }
+
     return { sent: result.ok };
   } catch (error) {
     await reportError({

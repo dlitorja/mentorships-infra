@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Activity, ShieldAlert } from "lucide-react";
+import { SendTestAlertButton } from "./send-test-alert-button";
 
 /**
  * Operations health for the Admin dashboard (W6).
@@ -38,12 +39,8 @@ export async function OpsAlertsCard(): Promise<React.JSX.Element | null> {
   );
   const alertWebhookConfigured = Boolean(process.env.ALERT_WEBHOOK_URL);
 
-  const hasAlerts = summary.total > 0;
   const misconfigured =
     !axiomConfigured || !ratelimitConfigured || !alertWebhookConfigured;
-
-  // Stay quiet on a healthy, fully configured deployment.
-  if (!hasAlerts && !misconfigured) return null;
 
   const lastFailOpen = summary.lastRatelimitFailOpenAt
     ? new Date(summary.lastRatelimitFailOpenAt).toLocaleString("en-US", {
@@ -163,6 +160,8 @@ export async function OpsAlertsCard(): Promise<React.JSX.Element | null> {
             ))}
           </ul>
         ) : null}
+
+        <SendTestAlertButton />
       </CardContent>
     </Card>
   );

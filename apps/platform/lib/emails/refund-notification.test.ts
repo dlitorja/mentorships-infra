@@ -72,5 +72,8 @@ describe("sendRefundNotification", () => {
 
     expect(result).toEqual({ sent: true });
     expect(sendOpsAlert).not.toHaveBeenCalled();
+    expect(convexServerCall).toHaveBeenCalledWith("/ops-alerts/resolve", {
+      dedupeKey: "email.refund.failed:payments_1",
+    });
   });
 });

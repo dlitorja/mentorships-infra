@@ -174,3 +174,50 @@ test("the stuck-order probe selects unfinished paid orders past the window", asy
   expect(rows.map((row) => row.id)).toEqual([stuck]);
   expect(rows[0].fulfilmentError).toBe("Product missing");
 });
+
+test("resolving an alert key removes it from the active window", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_admin",
+      clerkId: "user_admin",
+      email: "admin@example.com",
+      role: "admin",
+    });
+  });
+
+  await t.mutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "email.refund.failed",
+    dedupeKey: "email.refund.failed:payments_1",
+    message: "receipt failed",
+  });
+
+  const resolved = await t.mutation(internal.opsAlerts.resolveOpsAlertByKey, {
+    dedupeKey: "email.refund.failed:payments_1",
+  });
+  expect(resolved.resolved).toBe(1);
+
+  const summary = await t
+    .withIdentity({ subject: "user_admin" })
+    .query(api.opsAlerts.getOpsAlertSummary, {});
+  expect(summary.total).toBe(0);
+  expect(summary.recent).toHaveLength(0);
+
+  // A new failure after resolution must alert again, not stay deduped.
+  const again = await t.mutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "email.refund.failed",
+    dedupeKey: "email.refund.failed:payments_1",
+    message: "receipt failed again",
+  });
+  expect(again.recorded).toBe(true);
+});
+
+test("resolving an unknown key is a no-op", async () => {
+  const t = convexTest(schema, modules);
+  const result = await t.mutation(internal.opsAlerts.resolveOpsAlertByKey, {
+    dedupeKey: "email.refund.failed:missing",
+  });
+  expect(result.resolved).toBe(0);
+});

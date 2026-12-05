@@ -5279,6 +5279,24 @@ http.route({
   handler: httpMarkOpsAlertDelivered,
 });
 
+const httpResolveOpsAlert = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.opsAlerts.resolveOpsAlertByKey,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/ops-alerts/resolve",
+  method: "POST",
+  handler: httpResolveOpsAlert,
+});
+
 const httpStuckOrdersForAlert = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   const args = await request.json().catch(() => ({}));
