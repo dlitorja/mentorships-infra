@@ -16,7 +16,7 @@ vi.mock("@/lib/convex-server-call", () => ({
 vi.mock("@/lib/observability", () => ({ reportError }));
 vi.mock("@/lib/ops-alerts", () => ({ sendOpsAlert }));
 
-import { sendRefundNotification } from "./refund-notification";
+import { refundEmailAlertKey, sendRefundNotification } from "./refund-notification";
 
 const input = {
   source: "inngest:process-paypal-refund",
@@ -60,7 +60,7 @@ describe("sendRefundNotification", () => {
       expect.objectContaining({
         event: "email.refund.failed",
         entityId: "payments_1",
-        dedupeKey: "email.refund.failed:payments_1",
+        dedupeKey: "email.refund.failed:payments_1:REF-1",
       })
     );
   });
@@ -73,7 +73,27 @@ describe("sendRefundNotification", () => {
     expect(result).toEqual({ sent: true });
     expect(sendOpsAlert).not.toHaveBeenCalled();
     expect(convexServerCall).toHaveBeenCalledWith("/ops-alerts/resolve", {
-      dedupeKey: "email.refund.failed:payments_1",
+      dedupeKey: "email.refund.failed:payments_1:REF-1",
     });
+  });
+});
+
+describe("refundEmailAlertKey", () => {
+  it("uses the per-refund identity, not just the payment", () => {
+    const first = refundEmailAlertKey({
+      paymentId: "payments_1",
+      idempotencyKey: "refund:re_1",
+      providerReference: "re_1",
+      refundAmount: "5.00",
+    });
+    const second = refundEmailAlertKey({
+      paymentId: "payments_1",
+      idempotencyKey: "refund:re_2",
+      providerReference: "re_2",
+      refundAmount: "5.00",
+    });
+    expect(first).not.toBe(second);
+    expect(first).toContain("re_1");
+    expect(second).toContain("re_2");
   });
 });

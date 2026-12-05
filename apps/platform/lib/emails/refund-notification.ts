@@ -51,6 +51,25 @@ type RefundNotificationInput = {
  * Never throws: the refund is already recorded and must not be reported as
  * failed because an email failed.
  */
+/**
+ * Per-refund alert identity. A payment can have several partial refunds; a
+ * successful receipt for one must not resolve a failure for another. The
+ * idempotency key is shared by the admin route and the webhook echo for the
+ * same provider refund; providerReference is the fallback.
+ */
+export function refundEmailAlertKey(input: {
+  paymentId: string;
+  idempotencyKey?: string;
+  providerReference: string | null;
+  refundAmount: string;
+}): string {
+  const refundIdentity =
+    input.idempotencyKey ??
+    input.providerReference ??
+    `amount:${input.refundAmount}`;
+  return `email.refund.failed:${input.paymentId}:${refundIdentity}`;
+}
+
 export async function sendRefundNotification({
   source,
   provider,
@@ -67,6 +86,13 @@ export async function sendRefundNotification({
   providerReference,
   idempotencyKey,
 }: RefundNotificationInput): Promise<{ sent: boolean; skipped?: string }> {
+  const alertKey = refundEmailAlertKey({
+    paymentId: payment._id,
+    idempotencyKey,
+    providerReference,
+    refundAmount,
+  });
+
   try {
     const order = await convexServerCall<{ userId?: string } | null>(
       "/orders/get-by-id-internal",
@@ -151,7 +177,7 @@ export async function sendRefundNotification({
         message: "Refund receipt email was not delivered",
         source,
         entityId: payment._id,
-        dedupeKey: `email.refund.failed:${payment._id}`,
+        dedupeKey: alertKey,
         context: { paymentId: payment._id, orderId: payment.orderId, provider },
       });
     }
@@ -161,7 +187,7 @@ export async function sendRefundNotification({
       // admin route and the webhook echo both send). Resolve the failure alert
       // so a recovered email does not keep looking active in Admin.
       await convexServerCall("/ops-alerts/resolve", {
-        dedupeKey: `email.refund.failed:${payment._id}`,
+        dedupeKey: alertKey,
       }).catch(() => undefined);
     }
 
@@ -180,7 +206,7 @@ export async function sendRefundNotification({
       message: "Refund receipt email threw; the refund itself is recorded",
       source,
       entityId: payment._id,
-      dedupeKey: `email.refund.failed:${payment._id}`,
+      dedupeKey: alertKey,
       context: { paymentId: payment._id, orderId: payment.orderId, provider },
     });
     return { sent: false };
