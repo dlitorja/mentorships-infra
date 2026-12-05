@@ -366,6 +366,136 @@ test("a table cursor never skips packs when another table read further", async (
   expect(secondEmails).not.toContain("a@example.com");
 });
 
+test("a buyer split across the scan cap is re-read whole", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+  const old = Date.now() - 2 * 24 * 60 * 60 * 1000;
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:a@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: old,
+      status: "active",
+    });
+    // B's refunded pack sorts before its active one, so the cap can split B.
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:b@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 0,
+      purchasedAt: old,
+      status: "refunded",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:b@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: old,
+      status: "active",
+    });
+  });
+
+  // The cap stops after A + B's refunded pack, so B's active pack is not read.
+  const first = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 2,
+  });
+  expect(first.groups.map((group) => group.email)).toEqual(["a@example.com"]);
+  expect(first.nextCursor).toBe("a@example.com");
+
+  // B is deferred whole and re-read: the active pack is included, once.
+  const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 2,
+    afterEmail: first.nextCursor!,
+  });
+  expect(second.groups).toHaveLength(1);
+  expect(second.groups[0]).toMatchObject({
+    email: "b@example.com",
+    packCount: 1,
+    remainingSessions: 4,
+  });
+});
+
+test("the digest completes multiple pages without a truncation warning", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t);
+  const old = Date.now() - 2 * 24 * 60 * 60 * 1000;
+
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 4; i += 1) {
+      await ctx.db.insert("sessionPacks", {
+        userId: `email:e0${i}@example.com`,
+        instructorId,
+        totalSessions: 4,
+        remainingSessions: 4,
+        purchasedAt: old,
+        status: "active",
+      });
+    }
+  });
+
+  process.env.UNLINKED_BUYERS_DIGEST_ENABLED = "true";
+  process.env.ALERT_WEBHOOK_URL = "https://discord.example/webhook";
+  global.fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, status: 204 }) as unknown as typeof fetch;
+
+  const result = await t.action(
+    internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest,
+    { scanLimit: 2 }
+  );
+
+  expect(result).toMatchObject({
+    skipped: false,
+    totalEmails: 4,
+    delivered: true,
+    truncated: false,
+  });
+});
+
+test("the digest warns when it stops at the page bound", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t);
+  const old = Date.now() - 2 * 24 * 60 * 60 * 1000;
+
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 25; i += 1) {
+      await ctx.db.insert("sessionPacks", {
+        userId: `email:e${String(i).padStart(2, "0")}@example.com`,
+        instructorId,
+        totalSessions: 4,
+        remainingSessions: 4,
+        purchasedAt: old,
+        status: "active",
+      });
+    }
+  });
+
+  process.env.UNLINKED_BUYERS_DIGEST_ENABLED = "true";
+  process.env.ALERT_WEBHOOK_URL = "https://discord.example/webhook";
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValue({ ok: true, status: 204 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  const result = await t.action(
+    internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest,
+    { scanLimit: 1 }
+  );
+
+  // One address per page, 20-page bound.
+  expect(result).toMatchObject({
+    skipped: false,
+    totalEmails: 20,
+    delivered: true,
+    truncated: true,
+  });
+});
+
 test("the digest follows the cursor past excluded-only windows", async () => {
   const t = convexTest(schema, modules);
   const instructorId = await seedInstructor(t);
@@ -530,9 +660,9 @@ test("digest is inert until enabled, one message per day, none when clean", asyn
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
   global.fetch = fetchMock as unknown as typeof fetch;
 
-  expect(await t.action(internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest, {})).toEqual(
-    { skipped: true, totalEmails: 0, delivered: false }
-  );
+  expect(
+    await t.action(internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest, {})
+  ).toMatchObject({ skipped: true, totalEmails: 0, delivered: false });
   expect(fetchMock).not.toHaveBeenCalled();
 
   process.env.UNLINKED_BUYERS_DIGEST_ENABLED = "true";

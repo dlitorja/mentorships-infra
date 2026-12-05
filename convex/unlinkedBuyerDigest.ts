@@ -1,5 +1,6 @@
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { v } from "convex/values";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -7,6 +8,8 @@ type DigestResult = {
   skipped: boolean;
   totalEmails: number;
   delivered: boolean;
+  /** True when the page bound stopped the scan before the range ended. */
+  truncated: boolean;
 };
 
 type DigestSummary = {
@@ -31,10 +34,11 @@ const MAX_DIGEST_PAGES = 20;
  * unclaimed packs, open Admin".
  */
 export const runUnlinkedBuyerDigest = internalAction({
-  args: {},
-  handler: async (ctx): Promise<DigestResult> => {
+  // `scanLimit` is a test seam; the cron passes no args.
+  args: { scanLimit: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<DigestResult> => {
     if (process.env.UNLINKED_BUYERS_DIGEST_ENABLED !== "true") {
-      return { skipped: true, totalEmails: 0, delivered: false };
+      return { skipped: true, totalEmails: 0, delivered: false, truncated: false };
     }
 
     // Follow the scan cursor until the range is exhausted (or a page bound is
@@ -55,7 +59,11 @@ export const runUnlinkedBuyerDigest = internalAction({
     do {
       const page: DigestSummary = await ctx.runQuery(
         internal.unlinkedBuyers.collectUnlinkedBuyersForDigest,
-        { limit: 2000, afterEmail: cursor ?? undefined }
+        {
+          limit: 2000,
+          afterEmail: cursor ?? undefined,
+          scanLimit: args.scanLimit,
+        }
       );
       summary.totalEmails += page.totalEmails;
       summary.totalPacks += page.totalPacks;
@@ -70,7 +78,12 @@ export const runUnlinkedBuyerDigest = internalAction({
     summary.truncated = cursor !== null;
 
     if (summary.totalEmails === 0) {
-      return { skipped: false, totalEmails: 0, delivered: false };
+      return {
+        skipped: false,
+        totalEmails: 0,
+        delivered: false,
+        truncated: summary.truncated,
+      };
     }
 
     const webhook = process.env.ALERT_WEBHOOK_URL;
@@ -92,7 +105,12 @@ export const runUnlinkedBuyerDigest = internalAction({
     });
 
     if (!recorded.recorded || !recorded.alertId) {
-      return { skipped: false, totalEmails: summary.totalEmails, delivered: false };
+      return {
+        skipped: false,
+        totalEmails: summary.totalEmails,
+        delivered: false,
+        truncated: summary.truncated,
+      };
     }
 
     if (!webhook) {
@@ -101,7 +119,12 @@ export const runUnlinkedBuyerDigest = internalAction({
         delivered: false,
         error: "ALERT_WEBHOOK_URL not configured",
       });
-      return { skipped: false, totalEmails: summary.totalEmails, delivered: false };
+      return {
+        skipped: false,
+        totalEmails: summary.totalEmails,
+        delivered: false,
+        truncated: summary.truncated,
+      };
     }
 
     const content = [
@@ -126,7 +149,12 @@ export const runUnlinkedBuyerDigest = internalAction({
         delivered,
         error: delivered ? undefined : `http_${response.status}`,
       });
-      return { skipped: false, totalEmails: summary.totalEmails, delivered };
+      return {
+        skipped: false,
+        totalEmails: summary.totalEmails,
+        delivered,
+        truncated: summary.truncated,
+      };
     } catch (error) {
       await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
         id: recorded.alertId,
@@ -136,7 +164,12 @@ export const runUnlinkedBuyerDigest = internalAction({
             ? "timeout"
             : "network_error",
       });
-      return { skipped: false, totalEmails: summary.totalEmails, delivered: false };
+      return {
+        skipped: false,
+        totalEmails: summary.totalEmails,
+        delivered: false,
+        truncated: summary.truncated,
+      };
     }
   },
 });
