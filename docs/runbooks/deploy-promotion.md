@@ -149,3 +149,13 @@ that is not verified is an unverified deploy.
 - **Production alias serves an old SHA:** `deploy-on-main.yml` fails at
   "Verify production aliases serve this commit"; inspect the Vercel deployment
   state and re-run the workflow before declaring the release live.
+- **Inngest Production app URL points at a Preview deployment:** checkout
+  fails with a provider 404 even though `/api/health/stripe` says live. The
+  Vercel integration chooses the Inngest environment by signing key; a shared
+  Production+Preview `INNGEST_SIGNING_KEY` lets a Preview deploy sync its URL
+  into Production, so workers run with Preview (test) keys. Check
+  `/api/health/inngest` (503 on host mismatch), set
+  `INNGEST_SERVE_ORIGIN=https://dev.mentorships.huckleberry.art` in
+  **Production only**, give Preview its own Inngest environment/signing key (or
+  remove the Preview integration), remove duplicate installations, then resync
+  the app. Re-check the URL after the next Preview deploy.

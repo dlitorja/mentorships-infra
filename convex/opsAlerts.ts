@@ -1,7 +1,8 @@
-import { internalMutation, query } from "./_generated/server";
+import { internalAction, internalMutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { isAdminUser } from "./admin";
+import { internal } from "./_generated/api";
 
 /**
  * Operational alerts.
@@ -205,3 +206,117 @@ export async function collectUnfinishedPaidOrders(
     .sort((a, b) => lastChange(a) - lastChange(b))
     .slice(offset, offset + limit);
 }
+
+/**
+ * Stuck-fulfilment alert cron (W6/W4), moved off Inngest to Convex.
+ *
+ * Gated by `OPS_STUCK_CRON_ENABLED=true` so it can shadow the Inngest cron for
+ * 24h without double-alerting; the `fulfilment.stuck:<order>` dedupe key means
+ * a concurrent run cannot produce a second Discord message anyway. Requires
+ * `ALERT_WEBHOOK_URL` in the Convex environment.
+ */
+export const runStuckFulfilmentAlert = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    if (process.env.OPS_STUCK_CRON_ENABLED !== "true") {
+      return { skipped: true, checked: 0, alerted: 0 };
+    }
+
+    const webhook = process.env.ALERT_WEBHOOK_URL;
+    const pageSize = 50;
+    let checked = 0;
+    let alerted = 0;
+
+    for (let offset = 0; offset < 500; offset += pageSize) {
+      const page = await ctx.runQuery(
+        internal.orders.getStuckOrdersForAlert,
+        { olderThanMs: 10 * 60 * 1000, limit: pageSize, offset }
+      );
+      checked += page.length;
+
+      for (const order of page) {
+        const recorded = await ctx.runMutation(
+          internal.opsAlerts.recordOpsAlert,
+          {
+            severity: "critical",
+            event: "fulfilment.stuck",
+            dedupeKey: `fulfilment.stuck:${order.id}`,
+            message:
+              "Paid order has not finished fulfilment; recover it from Admin",
+            source: "convex:stuck-fulfilment-cron",
+            entityId: order.id,
+            dedupeWindowMs: 24 * 60 * 60 * 1000,
+            context: JSON.stringify({
+              orderId: order.id,
+              provider: order.provider,
+              fulfilmentState: order.fulfilmentState,
+              fulfilmentError: order.fulfilmentError,
+              paidAt: order.createdAt,
+              fulfilmentUpdatedAt: order.fulfilmentUpdatedAt,
+            }),
+          }
+        );
+
+        if (!recorded.recorded || !recorded.alertId) continue;
+
+        if (!webhook) {
+          await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+            id: recorded.alertId,
+            delivered: false,
+            error: "ALERT_WEBHOOK_URL not configured",
+          });
+          continue;
+        }
+
+        const content = [
+          `🚨 CRITICAL · fulfilment.stuck`,
+          `Paid order ${order.id} has not finished fulfilment.`,
+          `provider: ${order.provider}`,
+          `state: ${order.fulfilmentState ?? "unknown"}`,
+        ].join("\n");
+
+        try {
+          const response = await fetch(webhook, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              content: content.slice(0, 1900),
+              allowed_mentions: { parse: [] },
+            }),
+            // A stalled webhook must not block later orders; the row is
+            // already recorded, so the next daily window can retry it.
+            signal: AbortSignal.timeout(5000),
+          });
+          if (!response.ok) {
+            await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+              id: recorded.alertId,
+              delivered: false,
+              error: `http_${response.status}`,
+            });
+            continue;
+          }
+          await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+            id: recorded.alertId,
+            delivered: true,
+          });
+          alerted += 1;
+        } catch (error) {
+          // Never store the webhook URL in the error; it is a credential.
+          const reason =
+            error instanceof Error && error.name === "TimeoutError"
+              ? "timeout"
+              : "network_error";
+          await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+            id: recorded.alertId,
+            delivered: false,
+            error: reason,
+          });
+        }
+      }
+
+      if (page.length < pageSize) break;
+    }
+
+    return { skipped: false, checked, alerted };
+  },
+});
