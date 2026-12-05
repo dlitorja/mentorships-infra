@@ -141,7 +141,7 @@ export const processStripeRefund = inngest.createFunction(
             ).toFixed(2),
             customReason: "Refunded by Stripe",
             providerReference: refundId ?? chargeId ?? null,
-            refundId: refundId ?? null,
+            refundId: receiptRefundId,
             idempotencyKey: receiptKey,
           });
         });
@@ -197,7 +197,10 @@ export const processStripeRefund = inngest.createFunction(
       ).toFixed(2),
       providerReference: chargeId ?? null,
       // The provider refund id (not the charge id) is the alert identity.
-      refundId: refundId ?? null,
+      // Older events carry no refund id; `receiptRefundId` is the same
+      // cumulative-total fallback used by the receipt idempotency key, so a
+      // resend can reconstruct the same identity.
+      refundId: receiptRefundId,
     };
 
     if (!fullyRefunded) {
