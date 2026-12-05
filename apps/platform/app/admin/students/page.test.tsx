@@ -178,11 +178,7 @@ describe("StudentsPage", () => {
         totalPacks: 1,
         totalSeats: 0,
         truncated: true,
-        nextCursor: {
-          packs: "first@example.com",
-          seats: null,
-          workspaces: null,
-        },
+        nextCursor: "first@example.com",
         groups: [buyer("first@example.com")],
       };
     });
@@ -197,11 +193,9 @@ describe("StudentsPage", () => {
     expect(await screen.findByText("second@example.com")).toBeInTheDocument();
     // The first-window buyer stays on screen instead of being replaced.
     expect(screen.getByText("first@example.com")).toBeInTheDocument();
-    expect(mocks.getAdminUnlinkedBuyers).toHaveBeenCalledWith({
-      packs: "first@example.com",
-      seats: null,
-      workspaces: null,
-    });
+    expect(mocks.getAdminUnlinkedBuyers).toHaveBeenCalledWith(
+      "first@example.com"
+    );
   });
 
   it("shows the server explanation when a link is refused", async () => {

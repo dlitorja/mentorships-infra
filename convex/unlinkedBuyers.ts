@@ -83,25 +83,15 @@ type CollectOptions = {
   olderThanMs: number;
   limit: number;
   scanLimit?: number;
-  /** Per-table continuation cursors (exclusive); returned as `nextCursor`. */
-  afterCursors?: {
-    packs?: string;
-    seats?: string;
-    workspaces?: string;
-  };
-};
-
-export type UnlinkedBuyerCursors = {
-  packs: string | null;
-  seats: string | null;
-  workspaces: string | null;
+  /** Continue strictly after this address; returned as `nextCursor`. */
+  afterEmail?: string;
 };
 
 type CollectResult = {
   groups: UnlinkedBuyerGroup[];
   truncated: boolean;
   cutoff: number;
-  nextCursor: UnlinkedBuyerCursors | null;
+  nextCursor: string | null;
   matchedEmails: number;
   matchedPacks: number;
   matchedSeats: number;
@@ -128,11 +118,9 @@ async function collectGroups(
 ): Promise<CollectResult> {
   const cutoff = Date.now() - options.olderThanMs;
   const scanLimit = Math.min(Math.max(options.scanLimit ?? MAX_SCAN, 1), MAX_SCAN);
-  const cursorFor = (value: string | undefined) =>
-    value ? `${PLACEHOLDER_PREFIX}${normalizeEmail(value)}` : null;
-  const afterPacks = cursorFor(options.afterCursors?.packs);
-  const afterSeats = cursorFor(options.afterCursors?.seats);
-  const afterWorkspaces = cursorFor(options.afterCursors?.workspaces);
+  const after = options.afterEmail
+    ? `${PLACEHOLDER_PREFIX}${normalizeEmail(options.afterEmail)}`
+    : null;
 
   // Read one extra row per table: it is the only way to tell "exactly at the
   // cap" from "there is more". The extra rows are dropped after the check.
@@ -141,8 +129,8 @@ async function collectGroups(
       ctx.db
         .query("sessionPacks")
         .withIndex("by_userId", (q) =>
-          (afterPacks
-            ? q.gt("userId", afterPacks)
+          (after
+            ? q.gt("userId", after)
             : q.gte("userId", PLACEHOLDER_PREFIX)
           ).lt("userId", PLACEHOLDER_PREFIX_END)
         )
@@ -150,8 +138,8 @@ async function collectGroups(
       ctx.db
         .query("seatReservations")
         .withIndex("by_userId", (q) =>
-          (afterSeats
-            ? q.gt("userId", afterSeats)
+          (after
+            ? q.gt("userId", after)
             : q.gte("userId", PLACEHOLDER_PREFIX)
           ).lt("userId", PLACEHOLDER_PREFIX_END)
         )
@@ -159,8 +147,8 @@ async function collectGroups(
       ctx.db
         .query("workspaces")
         .withIndex("by_ownerId", (q) =>
-          (afterWorkspaces
-            ? q.gt("ownerId", afterWorkspaces)
+          (after
+            ? q.gt("ownerId", after)
             : q.gte("ownerId", PLACEHOLDER_PREFIX)
           ).lt("ownerId", PLACEHOLDER_PREFIX_END)
         )
@@ -225,7 +213,51 @@ async function collectGroups(
     });
   }
 
-  const sorted = [...byEmail.values()].sort((a, b) => {
+  /**
+   * One shared cursor, bounded by the **minimum** horizon of the capped
+   * tables. Reporting only addresses up to that horizon means no table's
+   * unread rows are skipped, and the next window starts after the horizon so
+   * no address is reported twice. A table that read further simply re-reads
+   * its tail next time (bounded by the cap).
+   *
+   * When the display limit cuts the eligible groups, the cursor is withheld:
+   * the panel asks the admin to link the shown buyers and refresh, rather than
+   * advancing past buyers that were never returned.
+   */
+  const horizon = (
+    capped: boolean,
+    rows: Array<{ email: string }>
+  ): string | null => {
+    if (!capped || rows.length === 0) return null;
+    return rows.reduce((max, row) => (row.email > max ? row.email : max), "");
+  };
+  const packEmails = placeholderPacks
+    .map((pack) => emailOfPlaceholder(pack.userId))
+    .filter((email): email is string => Boolean(email))
+    .map((email) => ({ email }));
+  const seatEmails = placeholderSeats
+    .map((seat) => emailOfPlaceholder(seat.userId))
+    .filter((email): email is string => Boolean(email))
+    .map((email) => ({ email }));
+  const workspaceEmails = placeholderWorkspaces
+    .map((workspace) => emailOfPlaceholder(workspace.ownerId))
+    .filter((email): email is string => Boolean(email))
+    .map((email) => ({ email }));
+
+  const horizons = [
+    horizon(rawPacks.length > scanLimit, packEmails),
+    horizon(rawSeats.length > scanLimit, seatEmails),
+    horizon(rawWorkspaces.length > scanLimit, workspaceEmails),
+  ].filter((value): value is string => Boolean(value));
+  const minHorizon =
+    horizons.length > 0
+      ? horizons.reduce((min, value) => (value < min ? value : min))
+      : null;
+
+  const eligible = [...byEmail.values()].filter(
+    (group) => minHorizon === null || group.email <= minHorizon
+  );
+  const sorted = eligible.sort((a, b) => {
     const aAt = Math.min(
       ...a.packs.map((pack) => pack.at),
       ...a.seats.map((seat) => seat.at),
@@ -260,63 +292,11 @@ async function collectGroups(
     workspaceIds: group.workspaces.map((workspace) => workspace.id),
   }));
 
-  /**
-   * Each capped table resumes strictly after the smaller of its own read
-   * horizon and the largest returned address. Using a single global cursor
-   * would let a table that read further skip another table's unread rows;
-   * using the table horizon alone could skip eligible groups that were read
-   * but sliced out by `limit`. The smaller value re-reads a bounded window
-   * instead of skipping it.
-   */
-  const maxReturnedEmail =
-    groups.length > 0
-      ? groups.reduce((max, group) => (group.email > max ? group.email : max), "")
-      : null;
-  const cappedCursor = (
-    capped: boolean,
-    rows: Array<{ email: string }>
-  ): string | null => {
-    if (!capped || rows.length === 0) return null;
-    const tableLast = rows.reduce(
-      (max, row) => (row.email > max ? row.email : max),
-      ""
-    );
-    return maxReturnedEmail && maxReturnedEmail < tableLast
-      ? maxReturnedEmail
-      : tableLast;
-  };
-  const packEmails = placeholderPacks
-    .map((pack) => emailOfPlaceholder(pack.userId))
-    .filter((email): email is string => Boolean(email))
-    .map((email) => ({ email }));
-  const seatEmails = placeholderSeats
-    .map((seat) => emailOfPlaceholder(seat.userId))
-    .filter((email): email is string => Boolean(email))
-    .map((email) => ({ email }));
-  const workspaceEmails = placeholderWorkspaces
-    .map((workspace) => emailOfPlaceholder(workspace.ownerId))
-    .filter((email): email is string => Boolean(email))
-    .map((email) => ({ email }));
-
-  const nextCursor: UnlinkedBuyerCursors | null =
-    rawPacks.length > scanLimit ||
-    rawSeats.length > scanLimit ||
-    rawWorkspaces.length > scanLimit
-      ? {
-          packs: cappedCursor(rawPacks.length > scanLimit, packEmails),
-          seats: cappedCursor(rawSeats.length > scanLimit, seatEmails),
-          workspaces: cappedCursor(
-            rawWorkspaces.length > scanLimit,
-            workspaceEmails
-          ),
-        }
-      : null;
-
   return {
     groups,
     truncated: scanCapped || sorted.length > options.limit,
     cutoff,
-    nextCursor,
+    nextCursor: sorted.length > options.limit ? null : minHorizon,
     matchedEmails: sorted.length,
     matchedPacks: sorted.reduce((sum, group) => sum + group.packs.length, 0),
     matchedSeats: sorted.reduce((sum, group) => sum + group.seats.length, 0),
@@ -326,16 +306,14 @@ async function collectGroups(
 /**
  * Admin list: buyers > 24 h old whose packs/seats/workspaces still carry the
  * placeholder identity, grouped by address. When `nextCursor` is set, call
- * again with the per-table cursors to continue past a capped window.
+ * again with `afterEmail` to continue past a capped window.
  */
 export const listUnlinkedBuyers = query({
   args: {
     olderThanMs: v.optional(v.number()),
     limit: v.optional(v.number()),
     scanLimit: v.optional(v.number()),
-    afterPacks: v.optional(v.string()),
-    afterSeats: v.optional(v.string()),
-    afterWorkspaces: v.optional(v.string()),
+    afterEmail: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
@@ -356,11 +334,7 @@ export const listUnlinkedBuyers = query({
       olderThanMs,
       limit,
       scanLimit: args.scanLimit,
-      afterCursors: {
-        packs: args.afterPacks,
-        seats: args.afterSeats,
-        workspaces: args.afterWorkspaces,
-      },
+      afterEmail: args.afterEmail,
     });
 
     return {
@@ -483,9 +457,7 @@ export const collectUnlinkedBuyersForDigest = internalQuery({
     olderThanMs: v.optional(v.number()),
     limit: v.optional(v.number()),
     scanLimit: v.optional(v.number()),
-    afterPacks: v.optional(v.string()),
-    afterSeats: v.optional(v.string()),
-    afterWorkspaces: v.optional(v.string()),
+    afterEmail: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     // No clamp: negative values mean "include everything" (tests and a
@@ -504,11 +476,7 @@ export const collectUnlinkedBuyersForDigest = internalQuery({
       olderThanMs,
       limit,
       scanLimit: args.scanLimit,
-      afterCursors: {
-        packs: args.afterPacks,
-        seats: args.afterSeats,
-        workspaces: args.afterWorkspaces,
-      },
+      afterEmail: args.afterEmail,
     });
     return {
       cutoff,

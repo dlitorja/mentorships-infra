@@ -174,7 +174,7 @@ test("finds a placeholder workspace whose pack/seat were already linked", async 
   expect(result.groups[0].workspaceIds).toHaveLength(1);
 });
 
-test("a capped scan returns per-table cursors and continues without skipping", async () => {
+test("a capped scan returns a cursor and continues without skipping", async () => {
   const t = convexTest(schema, modules);
   const admin = await seedAdmin(t);
   const instructorId = await seedInstructor(t);
@@ -196,18 +196,14 @@ test("a capped scan returns per-table cursors and continues without skipping", a
     scanLimit: 1,
   });
   expect(first.truncated).toBe(true);
-  expect(first.nextCursor).toEqual({
-    packs: "a-first@example.com",
-    seats: null,
-    workspaces: null,
-  });
+  expect(first.nextCursor).toBe("a-first@example.com");
   expect(first.groups.map((group) => group.email)).toEqual([
     "a-first@example.com",
   ]);
 
   const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
     scanLimit: 1,
-    afterPacks: first.nextCursor!.packs!,
+    afterEmail: first.nextCursor!,
   });
   expect(second.nextCursor).toBeNull();
   expect(second.groups.map((group) => group.email)).toEqual([
@@ -246,11 +242,11 @@ test("a capped window full of excluded rows still continues to the buyer", async
   });
   expect(first.groups).toEqual([]);
   expect(first.truncated).toBe(true);
-  expect(first.nextCursor?.packs).toBe("a-refunded@example.com");
+  expect(first.nextCursor).toBe("a-refunded@example.com");
 
   const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
     scanLimit: 1,
-    afterPacks: first.nextCursor!.packs!,
+    afterEmail: first.nextCursor!,
   });
   expect(second.groups.map((group) => group.email)).toEqual([
     "z-buyer@example.com",
@@ -290,25 +286,19 @@ test("a table cursor never skips packs when another table read further", async (
     scanLimit: 1,
     olderThanMs: -60_000,
   });
-  expect(first.nextCursor).toEqual({
-    packs: "a@example.com",
-    seats: null,
-    workspaces: null,
-  });
-  expect(first.groups.map((group) => group.email).sort()).toEqual([
-    "a@example.com",
-    "z@example.com",
-  ]);
+  // The pack table stops at A, so the shared cursor stops there too; the
+  // workspace read ahead but its Z group is withheld until the next window.
+  expect(first.nextCursor).toBe("a@example.com");
+  expect(first.groups.map((group) => group.email)).toEqual(["a@example.com"]);
 
   const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
     scanLimit: 1,
     olderThanMs: -60_000,
-    afterPacks: first.nextCursor!.packs!,
+    afterEmail: first.nextCursor!,
   });
-  // Z repeats because the (uncapped) workspace table is read again; the
-  // client dedupes by email. The point of the test is that B is not skipped.
   const secondEmails = second.groups.map((group) => group.email);
   expect(secondEmails).toContain("b@example.com");
+  expect(secondEmails).toContain("z@example.com");
   expect(secondEmails).not.toContain("a@example.com");
 });
 

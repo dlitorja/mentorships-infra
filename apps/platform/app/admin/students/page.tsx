@@ -18,7 +18,6 @@ import {
   sendAdminUnlinkedBuyerClaimEmail,
   ApiFetchError,
   type AdminUnlinkedBuyer,
-  type AdminUnlinkedBuyerCursors,
 } from "@/lib/queries/api-client";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import {
@@ -149,21 +148,15 @@ export default function StudentsPage(): React.JSX.Element {
     queryFn: fetchInstructors,
   });
 
-  const [unlinkedCursors, setUnlinkedCursors] =
-    useState<AdminUnlinkedBuyerCursors | null>(null);
+  const [unlinkedCursor, setUnlinkedCursor] = useState<string | null>(null);
   const {
     data: unlinked,
     isLoading: isLoadingUnlinked,
     error: unlinkedError,
     refetch: refetchUnlinked,
   } = useQuery({
-    queryKey: [
-      "admin-unlinked-buyers",
-      unlinkedCursors?.packs ?? "",
-      unlinkedCursors?.seats ?? "",
-      unlinkedCursors?.workspaces ?? "",
-    ],
-    queryFn: () => getAdminUnlinkedBuyers(unlinkedCursors),
+    queryKey: ["admin-unlinked-buyers", unlinkedCursor],
+    queryFn: () => getAdminUnlinkedBuyers(unlinkedCursor ?? undefined),
   });
 
   /**
@@ -187,7 +180,7 @@ export default function StudentsPage(): React.JSX.Element {
    */
   const resetUnlinkedScan = () => {
     setScannedBuyers([]);
-    if (unlinkedCursors) setUnlinkedCursors(null);
+    if (unlinkedCursor) setUnlinkedCursor(null);
     else void refetchUnlinked();
   };
 
@@ -203,7 +196,7 @@ export default function StudentsPage(): React.JSX.Element {
       setScannedBuyers((previous) =>
         previous.filter((buyer) => buyer.email !== email)
       );
-      setUnlinkedCursors(null);
+      setUnlinkedCursor(null);
       queryClient.invalidateQueries({ queryKey: ["admin-unlinked-buyers"] });
       queryClient.invalidateQueries({ queryKey: ["admin-students"] });
       const { sessionPacks, seatReservations, workspaces } = result.linked;
@@ -402,11 +395,11 @@ export default function StudentsPage(): React.JSX.Element {
           ) : scannedBuyers.length === 0 && !unlinked?.nextCursor ? (
             <div className="space-y-2 text-sm text-muted-foreground">
               <p>
-                {unlinkedCursors
+                {unlinkedCursor
                   ? "No unlinked buyers in this part of the range."
                   : "No unlinked buyers. Every paid pack belongs to an account."}
               </p>
-              {unlinkedCursors && (
+              {unlinkedCursor && (
                 <Button size="sm" variant="outline" onClick={resetUnlinkedScan}>
                   Back to start
                 </Button>
@@ -414,7 +407,7 @@ export default function StudentsPage(): React.JSX.Element {
             </div>
           ) : (
             <>
-              {unlinkedCursors && (
+              {unlinkedCursor && (
                 <p className="mb-3 text-xs text-muted-foreground">
                   Showing {scannedBuyers.length} buyer(s) found so far.
                   <Button
@@ -450,7 +443,7 @@ export default function StudentsPage(): React.JSX.Element {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setUnlinkedCursors(unlinked.nextCursor)}
+                    onClick={() => setUnlinkedCursor(unlinked.nextCursor)}
                   >
                     Scan next batch
                   </Button>
