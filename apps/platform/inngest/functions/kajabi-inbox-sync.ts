@@ -66,7 +66,10 @@ export const kajabiInboxSync = inngest.createFunction(
     name: "Sync Kajabi purchase confirmations from Resend",
     retries: 2,
     triggers: [
-      { cron: "*/5 * * * *" },
+      // The inbox path ends in a manual approve click, so 30-minute latency
+      // is invisible. This was ~95% of the org's Inngest executions; see
+      // docs/runbooks/cron-inventory.md.
+      { cron: "*/30 * * * *" },
       { event: "kajabi/inbox.sync" },
     ],
   },

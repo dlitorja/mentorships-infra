@@ -154,6 +154,15 @@ crons.interval(
 
 // W2: holds reserved at order creation expire if the buyer never pays.
 // Release returns the unit; paid orders are skipped (fulfilment consumes).
+// W6: paid orders stuck in fulfilment for >10 minutes, alerted once/order/day.
+// Gated by OPS_STUCK_CRON_ENABLED for the Inngest -> Convex shadow cutover.
+crons.interval(
+  "ops-stuck-fulfilment",
+  { minutes: 10 },
+  internal.opsAlerts.runStuckFulfilmentAlert,
+  {}
+);
+
 crons.interval(
   "expire-inventory-holds",
   { minutes: 5 },
