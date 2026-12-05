@@ -113,3 +113,38 @@ test("an email change preserves a different linked clerkId (Drive)", async () =>
   expect(user?.clerkId).toBe(driveSubject);
   expect(user?.role).toBe("student");
 });
+
+test("an email change also moves split onboarding rows off the old address", async () => {
+  const t = convexTest(schema, modules);
+  const subject = "user_split_subject";
+  const oldEmail = "old-split@example.com";
+
+  const existingId = await t.run(async (ctx) => {
+    const identityRow = await ctx.db.insert("users", {
+      userId: subject,
+      clerkId: subject,
+      email: oldEmail,
+      role: "student",
+    });
+    await ctx.db.insert("users", {
+      userId: "placeholder:old-split@example.com",
+      clerkId: "onboarding:placeholder",
+      email: oldEmail,
+      role: "student",
+    });
+    return identityRow;
+  });
+
+  const user = await t
+    .withIdentity({ subject, email: "new-split@example.com" })
+    .mutation(api.users.syncUser, { firstName: "Split" });
+
+  expect(user?._id).toBe(existingId);
+  expect(user?.email).toBe("new-split@example.com");
+
+  const rows = await t.run(async (ctx) =>
+    ctx.db.query("users").collect()
+  );
+  expect(rows).toHaveLength(2);
+  expect(rows.every((row) => row.email === "new-split@example.com")).toBe(true);
+});
