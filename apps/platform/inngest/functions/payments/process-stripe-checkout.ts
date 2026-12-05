@@ -481,7 +481,13 @@ export const processStripeCheckout = inngest.createFunction(
     });
 
     // Post-purchase confirmation email (Resend) for ALL purchasers with an email address
-    await step.run("send-purchase-confirmation-email", async () => {
+    // New step id: a run that completed the old step before this deploy has a
+    // memoized result without `linkStatus`, and reusing it would make the
+    // status step fail or write an invalid value forever. The email itself is
+    // still deduped by the `checkout-confirmation:<orderId>` idempotency key.
+    const emailOutcome = await step.run(
+      "send-purchase-confirmation-email-v2",
+      async () => {
       // Prefer the order owner (the identity the pack is attached to); fall
       // back to the email Stripe collected at checkout.
       const email = (
@@ -490,11 +496,11 @@ export const processStripeCheckout = inngest.createFunction(
         ""
       ).trim().toLowerCase();
       if (!email) {
-        await convexServerCall("/orders/set-sign-in-link-status", {
-          id: orderId,
-          status: "skipped",
-        });
-        return { skipped: true, reason: "no_owner_email" } as const;
+        return {
+          linkStatus: "skipped" as const,
+          skipped: true,
+          reason: "no_owner_email",
+        };
       }
 
       const baseUrl =
@@ -584,12 +590,22 @@ export const processStripeCheckout = inngest.createFunction(
         });
       }
 
-      // Required, not best-effort: the success page depends on this result.
-      // If it is lost, the step retries (the email idempotency key prevents a
-      // second confirmation).
+      return {
+        linkStatus: signIn.ok && res.ok ? ("sent" as const) : ("failed" as const),
+      };
+    }
+    );
+
+    // Separate step: a retry here must not recreate the one-time Clerk ticket
+    // or resend a confirmation whose content changed under the same
+    // idempotency key.
+    await step.run("save-sign-in-link-status", async () => {
       await convexServerCall("/orders/set-sign-in-link-status", {
         id: orderId,
-        status: signIn.ok && res.ok ? "sent" : "failed",
+        status: emailOutcome.linkStatus,
+        // A resumed run may repeat the email step after a previous send; do
+        // not turn a delivered link into a failure on that extra attempt.
+        preserveSent: true,
       });
     });
 

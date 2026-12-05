@@ -1248,10 +1248,24 @@ export const setSignInLinkStatus = internalMutation({
       v.literal("skipped")
     ),
     sentAt: v.optional(v.number()),
+    /**
+     * Automatic worker re-runs must not downgrade a link that was already
+     * delivered. The admin/resend paths leave this off so a failed resend is
+     * still visible.
+     */
+    preserveSent: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const order = await ctx.db.get(args.id);
     if (!order) return { updated: false };
+
+    if (
+      args.preserveSent &&
+      order.signInLinkStatus === "sent" &&
+      args.status !== "sent"
+    ) {
+      return { updated: false, state: order.signInLinkStatus };
+    }
 
     await ctx.db.patch(args.id, {
       signInLinkStatus: args.status,

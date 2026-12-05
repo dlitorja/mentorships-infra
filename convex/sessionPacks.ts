@@ -959,9 +959,30 @@ export const closeOutRefund = internalMutation({
 
       await ctx.db.patch(pack._id, { status: "refunded", refundClosedAt: closedAt });
       // This pack's seat was released when it rolled over; return its unit
-      // directly (the release key makes a repeat a no-op).
-      const inventoryRestored = await restoreInventoryForPack(ctx, pack, "refund");
-      return { alreadyClosed: false, closed: true, seatReleased: false, inventoryRestored };
+      // directly (the release key makes a repeat a no-op). An expired pack
+      // whose seat was already released predates/uses the A6 path: do not
+      // retrofit historical units here (the W2 reconciliation report does).
+      const rolledSeat = await ctx.db
+        .query("seatReservations")
+        .withIndex("by_sessionPackId", (q) =>
+          q.eq("sessionPackId", pack._id)
+        )
+        .first();
+      const skipExpiredRestore =
+        pack.status === "expired" &&
+        (!rolledSeat || rolledSeat.status === "released");
+      const inventoryRestored = skipExpiredRestore
+        ? false
+        : await restoreInventoryForPack(ctx, pack, "refund");
+      return {
+        alreadyClosed: false,
+        closed: true,
+        seatReleased: false,
+        inventoryRestored,
+        ...(skipExpiredRestore
+          ? { reason: "expired_seat_already_released" }
+          : {}),
+      };
     }
 
     // Refunding a pack that carries credits from an earlier purchase.
@@ -991,19 +1012,32 @@ export const closeOutRefund = internalMutation({
         };
       }
 
+      const seatBeforeRelease = await ctx.db
+        .query("seatReservations")
+        .withIndex("by_sessionPackId", (q) =>
+          q.eq("sessionPackId", pack._id)
+        )
+        .first();
+      const skipExpiredRestore =
+        pack.status === "expired" &&
+        (!seatBeforeRelease || seatBeforeRelease.status === "released");
       const seatResult = await releasePackSeat(ctx, pack._id, "refund");
-      // Also call the restore directly: a legacy pack whose seat was released
-      // by the pre-W2 sweep never returned its unit, and `releasePackSeat`
-      // short-circuits on an already-released seat. The release key makes this
-      // a no-op when the seat transition already restored it.
-      const inventoryRestored =
-        seatResult.inventoryRestored ||
-        (await restoreInventoryForPack(ctx, pack, "refund"));
+      // Also call the restore directly for a legacy ACTIVE pack whose seat was
+      // released by the pre-W2 sweep and never returned its unit. Expired
+      // packs are excluded: their unit was either returned by A6 or is handled
+      // by the reconciliation report (do not retrofit).
+      const inventoryRestored = skipExpiredRestore
+        ? false
+        : seatResult.inventoryRestored ||
+          (await restoreInventoryForPack(ctx, pack, "refund"));
       return {
         alreadyClosed: false,
         closed: true,
         seatReleased: seatResult.released,
         inventoryRestored,
+        ...(skipExpiredRestore
+          ? { reason: "expired_seat_already_released" }
+          : {}),
       };
     }
 
