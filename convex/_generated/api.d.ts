@@ -99,6 +99,8 @@ import type * as storageCounter from "../storageCounter.js";
 import type * as studentInvitations from "../studentInvitations.js";
 import type * as studentOnboarding from "../studentOnboarding.js";
 import type * as studentSessionCounts from "../studentSessionCounts.js";
+import type * as unlinkedBuyerDigest from "../unlinkedBuyerDigest.js";
+import type * as unlinkedBuyers from "../unlinkedBuyers.js";
 import type * as userIdentities from "../userIdentities.js";
 import type * as users from "../users.js";
 import type * as videoEditorAssignments from "../videoEditorAssignments.js";
@@ -208,6 +210,8 @@ declare const fullApi: ApiFromModules<{
   studentInvitations: typeof studentInvitations;
   studentOnboarding: typeof studentOnboarding;
   studentSessionCounts: typeof studentSessionCounts;
+  unlinkedBuyerDigest: typeof unlinkedBuyerDigest;
+  unlinkedBuyers: typeof unlinkedBuyers;
   userIdentities: typeof userIdentities;
   users: typeof users;
   videoEditorAssignments: typeof videoEditorAssignments;

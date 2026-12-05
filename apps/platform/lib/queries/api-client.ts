@@ -1330,6 +1330,58 @@ export type AdminStudentListItem = {
 };
 
 /**
+ * W5b — buyers whose packs are still under the `email:<address>` placeholder.
+ */
+export type AdminUnlinkedBuyer = {
+  email: string;
+  packCount: number;
+  seatCount: number;
+  workspaceCount: number;
+  remainingSessions: number;
+  totalSessions: number;
+  oldestAt: number;
+  sessionPackIds: string[];
+  seatReservationIds: string[];
+  workspaceIds: string[];
+};
+
+export type AdminUnlinkedBuyersResponse = {
+  generatedAt: number;
+  cutoff: number;
+  totalEmails: number;
+  totalPacks: number;
+  totalSeats: number;
+  truncated: boolean;
+  groups: AdminUnlinkedBuyer[];
+};
+
+export async function getAdminUnlinkedBuyers() {
+  return apiFetch<AdminUnlinkedBuyersResponse>(ApiRoutes.adminUnlinkedBuyers);
+}
+
+export async function linkAdminUnlinkedBuyer(email: string) {
+  return apiFetch<{
+    ok: boolean;
+    email: string;
+    clerkUserId: string;
+    linked: { sessionPacks: number; seatReservations: number; workspaces: number };
+  }>(ApiRoutes.adminUnlinkedBuyerLink, {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function sendAdminUnlinkedBuyerClaimEmail(email: string) {
+  return apiFetch<{ ok: boolean; mode: "signin" | "invitation" }>(
+    ApiRoutes.adminUnlinkedBuyerClaim,
+    {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }
+  );
+}
+
+/**
  * List students for admin
  */
 export async function getAdminStudents(params?: {

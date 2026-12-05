@@ -8,8 +8,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { AlertTriangle, ChevronLeft, ChevronRight, Loader2, Plus, UserPlus } from "lucide-react";
-import { getAdminStudents, getAdminInstructors, addAdminStudentSessions } from "@/lib/queries/api-client";
+import { AlertTriangle, ChevronLeft, ChevronRight, Link2, Loader2, Mail, Plus, UserPlus } from "lucide-react";
+import {
+  getAdminStudents,
+  getAdminInstructors,
+  addAdminStudentSessions,
+  getAdminUnlinkedBuyers,
+  linkAdminUnlinkedBuyer,
+  sendAdminUnlinkedBuyerClaimEmail,
+  ApiFetchError,
+} from "@/lib/queries/api-client";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import {
   Dialog,
@@ -139,6 +147,75 @@ export default function StudentsPage(): React.JSX.Element {
     queryFn: fetchInstructors,
   });
 
+  const {
+    data: unlinked,
+    isLoading: isLoadingUnlinked,
+    error: unlinkedError,
+    refetch: refetchUnlinked,
+  } = useQuery({
+    queryKey: ["admin-unlinked-buyers"],
+    queryFn: getAdminUnlinkedBuyers,
+  });
+
+  const [unlinkedNotice, setUnlinkedNotice] = useState<{
+    email: string;
+    tone: "ok" | "error";
+    message: string;
+  } | null>(null);
+
+  const linkBuyerMutation = useMutation({
+    mutationFn: (email: string) => linkAdminUnlinkedBuyer(email),
+    onSuccess: (result, email) => {
+      queryClient.invalidateQueries({ queryKey: ["admin-unlinked-buyers"] });
+      queryClient.invalidateQueries({ queryKey: ["admin-students"] });
+      const { sessionPacks, seatReservations, workspaces } = result.linked;
+      setUnlinkedNotice({
+        email,
+        tone: "ok",
+        message:
+          sessionPacks + seatReservations + workspaces === 0
+            ? "Nothing left to link — the records may already belong to an account."
+            : `Linked ${sessionPacks} pack(s), ${seatReservations} seat(s), ${workspaces} workspace(s).`,
+      });
+    },
+    onError: (err, email) => {
+      // The route distinguishes no_account / account_not_synced /
+      // email_mismatch; show its explanation instead of collapsing every 409
+      // into "no account", which was wrong for the other two.
+      const payload = (err as { data?: { error?: string; code?: string } }).data;
+      const message =
+        payload?.error ??
+        (err instanceof ApiFetchError && err.status === 409
+          ? "No account uses this address yet — send a claim email instead."
+          : err instanceof Error
+            ? err.message
+            : "Could not link this buyer.");
+      setUnlinkedNotice({ email, tone: "error", message });
+    },
+  });
+
+  const claimMutation = useMutation({
+    mutationFn: (email: string) => sendAdminUnlinkedBuyerClaimEmail(email),
+    onSuccess: (result, email) => {
+      setUnlinkedNotice({
+        email,
+        tone: "ok",
+        message:
+          result.mode === "signin"
+            ? "Sign-in link sent to the existing account."
+            : "Invitation sent; the packs link when the buyer signs up with this address.",
+      });
+    },
+    onError: (err, email) => {
+      setUnlinkedNotice({
+        email,
+        tone: "error",
+        message:
+          err instanceof Error ? err.message : "Could not send the claim email.",
+      });
+    },
+  });
+
   const addSessionsMutation = useMutation({
     mutationFn: ({ userId, data }: { userId: string; data: { instructorId: string; totalSessions: number; expiresAt?: string } }) =>
       addSessionsToStudent(userId, data),
@@ -220,6 +297,147 @@ export default function StudentsPage(): React.JSX.Element {
           </Link>
         </Button>
       </div>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-4">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              Unlinked buyers
+              {(unlinked?.totalEmails ?? 0) > 0 && (
+                <Badge variant="destructive">{unlinked?.totalEmails}</Badge>
+              )}
+            </CardTitle>
+            <CardDescription>
+              Paid as a guest and never signed up. Their packs stay under the
+              buyer&apos;s email address until an account claims them. Only
+              rows older than 24 hours are shown.
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => refetchUnlinked()}
+            disabled={isLoadingUnlinked}
+          >
+            {isLoadingUnlinked ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : null}
+            Refresh
+          </Button>
+        </CardHeader>
+        <CardContent>
+          {unlinkedNotice && (
+            <p
+              role="status"
+              className={`mb-3 text-xs ${
+                unlinkedNotice.tone === "ok"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-destructive"
+              }`}
+            >
+              <span className="font-mono break-all">{unlinkedNotice.email}</span>
+              {": "}
+              {unlinkedNotice.message}
+            </p>
+          )}
+          {isLoadingUnlinked ? (
+            <div className="flex justify-center py-6">
+              <Loader2 className="h-5 w-5 animate-spin" />
+            </div>
+          ) : unlinkedError ? (
+            <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-4">
+              <AlertTriangle className="h-4 w-4 text-destructive mt-0.5 shrink-0" />
+              <div className="flex-1">
+                <p className="text-sm font-medium text-destructive">
+                  Couldn&apos;t load unlinked buyers
+                </p>
+                <p className="text-xs text-destructive/80 mt-1">
+                  {unlinkedError instanceof Error
+                    ? unlinkedError.message
+                    : "The request failed."}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => refetchUnlinked()}>
+                Retry
+              </Button>
+            </div>
+          ) : (unlinked?.totalEmails ?? 0) === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No unlinked buyers. Every paid pack belongs to an account.
+            </p>
+          ) : (
+            <>
+              {unlinked?.truncated && (
+                <p className="mb-3 text-xs text-amber-600 dark:text-amber-400">
+                  Showing the {unlinked.groups.length} oldest of{" "}
+                  {unlinked.totalEmails}. Link these, then refresh.
+                </p>
+              )}
+              <ul className="divide-y rounded-md border">
+                {(unlinked?.groups ?? []).map((buyer) => {
+                  const isLinking =
+                    linkBuyerMutation.isPending &&
+                    linkBuyerMutation.variables === buyer.email;
+                  const isClaiming =
+                    claimMutation.isPending &&
+                    claimMutation.variables === buyer.email;
+                  const ageDays = Math.max(
+                    0,
+                    Math.floor((Date.now() - buyer.oldestAt) / 86_400_000)
+                  );
+
+                  return (
+                    <li key={buyer.email} className="p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium break-all">
+                            {buyer.email}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {buyer.packCount} pack(s) · {buyer.seatCount} seat(s)
+                            · {buyer.workspaceCount} workspace(s) ·{" "}
+                            {buyer.remainingSessions} of {buyer.totalSessions}{" "}
+                            sessions left · oldest {ageDays} day
+                            {ageDays === 1 ? "" : "s"}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => linkBuyerMutation.mutate(buyer.email)}
+                            disabled={isLinking || isClaiming}
+                          >
+                            {isLinking ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <Link2 className="mr-2 h-4 w-4" />
+                            )}
+                            Link to account
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => claimMutation.mutate(buyer.email)}
+                            disabled={isLinking || isClaiming}
+                          >
+                            {isClaiming ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <Mail className="mr-2 h-4 w-4" />
+                            )}
+                            Send claim email
+                          </Button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader className="flex flex-row items-center justify-between gap-4">

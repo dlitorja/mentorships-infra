@@ -36,6 +36,10 @@ export const ApiRoutes = {
   adminStudentsInvite: "/api/admin/students/invite",
   adminStudentsOnboard: "/api/admin/students/onboard",
   adminStudentsOnboardPreview: "/api/admin/students/onboard/preview",
+  // W5b: buyers whose packs are still under `email:<address>`.
+  adminUnlinkedBuyers: "/api/admin/unlinked-buyers",
+  adminUnlinkedBuyerLink: "/api/admin/unlinked-buyers/link",
+  adminUnlinkedBuyerClaim: "/api/admin/unlinked-buyers/claim",
   // PR-B (Issue 3) — Resend Clerk invitation for a single student invitation
   // row. Patches the existing row in place; never creates a second row.
   adminStudentInvitationResend: (invitationId: string) =>

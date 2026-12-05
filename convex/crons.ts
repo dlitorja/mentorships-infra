@@ -282,4 +282,14 @@ export const getStuckDeletions = internalQuery({
   },
 });
 
+// W5b: buyers who paid as guests and never signed up still have packs under
+// `email:<address>`. Gated by UNLINKED_BUYERS_DIGEST_ENABLED; the Admin panel
+// is the primary surface and this only nudges staff once a day.
+crons.interval(
+  "unlinked-buyers-digest",
+  { hours: 24 },
+  internal.unlinkedBuyerDigest.runUnlinkedBuyerDigest,
+  {}
+);
+
 export default crons;
