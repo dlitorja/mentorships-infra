@@ -283,6 +283,9 @@ export const runStuckFulfilmentAlert = internalAction({
               content: content.slice(0, 1900),
               allowed_mentions: { parse: [] },
             }),
+            // A stalled webhook must not block later orders; the row is
+            // already recorded, so the next daily window can retry it.
+            signal: AbortSignal.timeout(5000),
           });
           if (!response.ok) {
             await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
@@ -297,12 +300,16 @@ export const runStuckFulfilmentAlert = internalAction({
             delivered: true,
           });
           alerted += 1;
-        } catch {
+        } catch (error) {
           // Never store the webhook URL in the error; it is a credential.
+          const reason =
+            error instanceof Error && error.name === "TimeoutError"
+              ? "timeout"
+              : "network_error";
           await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
             id: recorded.alertId,
             delivered: false,
-            error: "network_error",
+            error: reason,
           });
         }
       }

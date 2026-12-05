@@ -82,6 +82,27 @@ describe("GET /api/health/inngest", () => {
     });
   });
 
+  it("reports a sync failure separately from a host mismatch", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          latestSync: {
+            url: "https://dev.mentorships.huckleberry.art/api/inngest",
+            status: "error",
+          },
+        },
+      }),
+    }) as unknown as typeof fetch;
+
+    const res = await GET();
+    const body = await res.json();
+
+    expect(res.status).toBe(503);
+    expect(body.data.error).toBe("sync_error");
+  });
+
   it("fails when the app has no sync URL", async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,

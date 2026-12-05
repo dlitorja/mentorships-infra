@@ -99,8 +99,13 @@ export async function GET(): Promise<NextResponse> {
       );
     }
 
-    const healthy =
-      actualHost === expectedHost && syncStatus !== "error";
+    const failure =
+      actualHost !== expectedHost
+        ? "host_mismatch"
+        : syncStatus === "error"
+          ? "sync_error"
+          : null;
+    const healthy = failure === null;
 
     return NextResponse.json(
       {
@@ -111,7 +116,7 @@ export async function GET(): Promise<NextResponse> {
           expectedHost,
           actualHost,
           syncStatus,
-          ...(healthy ? {} : { error: "host_mismatch" }),
+          ...(healthy ? {} : { error: failure }),
           timestamp: new Date().toISOString(),
         },
       },
