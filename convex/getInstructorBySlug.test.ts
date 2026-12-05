@@ -294,3 +294,24 @@ test("getInstructorBySlug prefers the live row when a slug has a soft-deleted du
   expect(result?.name).toBe("Current Instructor");
   expect(result?.deletedAt).toBeUndefined();
 });
+
+test("getInstructorBySlug returns null when the only row for the slug is soft-deleted", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("instructors", {
+      slug: "deleted-only",
+      name: "Deleted Instructor",
+      isActive: true,
+      isListed: true,
+      deletedAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+  });
+
+  const result = await t.query(api.instructors.getInstructorBySlug, {
+    slug: "deleted-only",
+  });
+
+  expect(result).toBeNull();
+});

@@ -9,6 +9,7 @@ import { InstructorNavigation } from "@/components/instructors/instructor-naviga
 import { InstructorNavigationWrapper } from "@/components/instructors/instructor-navigation-wrapper";
 import { InstructorImage } from "@/components/instructors/instructor-image";
 import { OffersSection } from "@/components/instructors/offers-section";
+import { OfferButton } from "@/components/instructors/offer-button";
 import {
   fetchPublicInstructorBySlug,
   fetchPublicInstructors,
@@ -45,6 +46,23 @@ function getSocialIcon(platform: string): React.ReactElement {
   }
 }
 
+const SOCIAL_LABELS: Record<string, string> = {
+  instagram: "Instagram",
+  youtube: "YouTube",
+  twitter: "Twitter",
+  x: "X",
+  artstation: "ArtStation",
+  behance: "Behance",
+  facebook: "Facebook",
+  patreon: "Patreon",
+  bluesky: "Bluesky",
+  website: "Website",
+};
+
+function getSocialLabel(platform: string): string {
+  return SOCIAL_LABELS[platform.toLowerCase()] ?? platform;
+}
+
 function isValidUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -57,15 +75,35 @@ function isValidUrl(url: string): boolean {
 function normalizeSocials(
   socials: PublicInstructorProfile["socials"]
 ): Array<{ platform: string; url: string }> {
-  if (!Array.isArray(socials)) return [];
-  return socials.filter(
-    (social): social is { platform: string; url: string } =>
-      !!social &&
-      typeof social === "object" &&
-      typeof (social as { platform?: unknown }).platform === "string" &&
-      typeof (social as { url?: unknown }).url === "string" &&
-      isValidUrl((social as { url: string }).url)
-  );
+  const normalized: Array<{ platform: string; url: string }> = [];
+
+  if (Array.isArray(socials)) {
+    for (const social of socials) {
+      if (
+        social &&
+        typeof social === "object" &&
+        typeof social.platform === "string" &&
+        typeof social.url === "string" &&
+        isValidUrl(social.url)
+      ) {
+        normalized.push({ platform: social.platform, url: social.url });
+      }
+    }
+    return normalized;
+  }
+
+  // Older rows (and the Convex seed data) store socials as an object keyed
+  // by platform, e.g. { instagram: "https://...", website: "https://..." }.
+  // Dropping that shape removed every social button from those profiles.
+  if (socials && typeof socials === "object") {
+    for (const [platform, url] of Object.entries(socials)) {
+      if (typeof url === "string" && isValidUrl(url)) {
+        normalized.push({ platform, url });
+      }
+    }
+  }
+
+  return normalized;
 }
 
 interface InstructorProfilePageProps {
@@ -163,38 +201,45 @@ function NativePurchaseSection({
     label: string;
     product: PublicProduct;
     inventory: number;
-  }): React.ReactElement => (
-    <div>
-      <p className="text-sm text-white/80">
-        <span className="font-semibold">{label}</span> — ${product.price} for{" "}
-        {product.sessionsPerPack} sessions
-      </p>
-      {renderSpotsAvailable(inventory)}
-      <div className="mt-3">
-        {inventory === 0 ? (
-          <Button asChild size="sm" className="uppercase tracking-wide text-xs font-semibold">
-            <Link href={`/waitlist?instructor=${slug}&type=${kind}`}>
-              Sign up for waitlist
-            </Link>
-          </Button>
-        ) : PLATFORM_URL ? (
-          <Button asChild size="sm" className="uppercase tracking-wide text-xs font-semibold">
-            <Link
-              href={`${PLATFORM_URL}/checkout?instructor=${slug}&type=${kind}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {label === "Group Mentorships" ? "Buy group pack" : "Buy 1-on-1 pack"}
-            </Link>
-          </Button>
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            Checkout is available on the platform.
-          </p>
-        )}
+  }): React.ReactElement => {
+    const offerKind = kind === "one-on-one" ? "oneOnOne" : "group";
+    const checkoutUrl = PLATFORM_URL
+      ? `${PLATFORM_URL}/checkout?instructor=${slug}&type=${kind}`
+      : "";
+
+    return (
+      <div>
+        <p className="text-sm text-white/80">
+          <span className="font-semibold">{label}</span> — ${product.price} for{" "}
+          {product.sessionsPerPack} sessions
+        </p>
+        {renderSpotsAvailable(inventory)}
+        <div className="mt-3">
+          {inventory === 0 || checkoutUrl ? (
+            // OfferButton owns the sold-out waitlist flow (Convex mutation +
+            // Turnstile). The old `/waitlist` link posted to `/api/waitlist`,
+            // which this app does not implement, so signup silently failed.
+            <OfferButton
+              kind={offerKind}
+              label={
+                kind === "group" ? "Buy group pack" : "Buy 1-on-1 pack"
+              }
+              url={checkoutUrl}
+              inventory={{
+                oneOnOne: instructor.oneOnOneInventory ?? 0,
+                group: instructor.groupInventory ?? 0,
+              }}
+              instructorSlug={slug}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Checkout is available on the platform.
+            </p>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -237,26 +282,32 @@ export default async function InstructorProfilePage({
   const navigation = getInstructorNavigation(roster, slug);
   const socialLinks = normalizeSocials(instructor.socials);
 
-  const kajabiOffers = [
-    ...(instructor.kajabiCheckoutUrlOneOnOne && instructor.isActive !== false
+  // Kajabi URLs stay saved after an admin flips the instructor back to
+  // native checkout. Gate on the mode flag, not on URL presence, or
+  // marketing keeps sending buyers to a disabled Kajabi offer.
+  const kajabiOffers =
+    instructor.useKajabiCheckout === true
       ? [
-          {
-            kind: "oneOnOne" as const,
-            label: "Buy 1-on-1 mentorship",
-            url: instructor.kajabiCheckoutUrlOneOnOne,
-          },
+          ...(instructor.kajabiCheckoutUrlOneOnOne && instructor.isActive !== false
+            ? [
+                {
+                  kind: "oneOnOne" as const,
+                  label: "Buy 1-on-1 mentorship",
+                  url: instructor.kajabiCheckoutUrlOneOnOne,
+                },
+              ]
+            : []),
+          ...(instructor.kajabiCheckoutUrlGroup && instructor.isActive !== false
+            ? [
+                {
+                  kind: "group" as const,
+                  label: "Buy group mentorship",
+                  url: instructor.kajabiCheckoutUrlGroup,
+                },
+              ]
+            : []),
         ]
-      : []),
-    ...(instructor.kajabiCheckoutUrlGroup && instructor.isActive !== false
-      ? [
-          {
-            kind: "group" as const,
-            label: "Buy group mentorship",
-            url: instructor.kajabiCheckoutUrlGroup,
-          },
-        ]
-      : []),
-  ];
+      : [];
 
   return (
     <InstructorNavigation>
@@ -355,10 +406,10 @@ export default async function InstructorProfilePage({
                             href={social.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            aria-label={`${social.platform} (opens in a new window)`}
+                            aria-label={`${getSocialLabel(social.platform)} (opens in a new window)`}
                           >
                             {getSocialIcon(social.platform)}
-                            {social.platform}
+                            {getSocialLabel(social.platform)}
                           </a>
                         </Button>
                       ))}

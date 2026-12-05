@@ -1307,8 +1307,11 @@ export const getInstructorBySlug = query({
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
       .collect();
     if (candidates.length === 0) return null;
-    const instructor =
-      candidates.find((c) => c.deletedAt === undefined) ?? candidates[0];
+    // Deleted instructors have no public profile. Do not fall back to a
+    // deleted row: the allow-listed response below intentionally omits
+    // `deletedAt`, so callers cannot distinguish it from a live row.
+    const instructor = candidates.find((c) => c.deletedAt === undefined);
+    if (!instructor) return null;
     if (instructor.isListed === false) return null;
 
     const profileImageUrl = await getFreshProfileUrl(
