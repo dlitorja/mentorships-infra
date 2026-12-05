@@ -83,7 +83,7 @@ test("groups placeholder packs, seats, and workspaces by email", async () => {
   });
 
   const result = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
-    olderThanMs: 0,
+    olderThanMs: -60_000,
   });
 
   expect(result.totalEmails).toBe(1);
@@ -161,7 +161,7 @@ test("finds a placeholder workspace whose pack/seat were already linked", async 
   });
 
   const result = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
-    olderThanMs: 0,
+    olderThanMs: -60_000,
   });
 
   expect(result.totalEmails).toBe(1);
@@ -174,7 +174,7 @@ test("finds a placeholder workspace whose pack/seat were already linked", async 
   expect(result.groups[0].workspaceIds).toHaveLength(1);
 });
 
-test("a capped scan returns a cursor and continues without skipping", async () => {
+test("a capped scan returns per-table cursors and continues without skipping", async () => {
   const t = convexTest(schema, modules);
   const admin = await seedAdmin(t);
   const instructorId = await seedInstructor(t);
@@ -196,14 +196,18 @@ test("a capped scan returns a cursor and continues without skipping", async () =
     scanLimit: 1,
   });
   expect(first.truncated).toBe(true);
-  expect(first.nextCursor).toBe("a-first@example.com");
+  expect(first.nextCursor).toEqual({
+    packs: "a-first@example.com",
+    seats: null,
+    workspaces: null,
+  });
   expect(first.groups.map((group) => group.email)).toEqual([
     "a-first@example.com",
   ]);
 
   const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
     scanLimit: 1,
-    afterEmail: first.nextCursor!,
+    afterPacks: first.nextCursor!.packs!,
   });
   expect(second.nextCursor).toBeNull();
   expect(second.groups.map((group) => group.email)).toEqual([
@@ -242,15 +246,70 @@ test("a capped window full of excluded rows still continues to the buyer", async
   });
   expect(first.groups).toEqual([]);
   expect(first.truncated).toBe(true);
-  expect(first.nextCursor).toBe("a-refunded@example.com");
+  expect(first.nextCursor?.packs).toBe("a-refunded@example.com");
 
   const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
     scanLimit: 1,
-    afterEmail: first.nextCursor!,
+    afterPacks: first.nextCursor!.packs!,
   });
   expect(second.groups.map((group) => group.email)).toEqual([
     "z-buyer@example.com",
   ]);
+});
+
+test("a table cursor never skips packs when another table read further", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    // Packs A and B, plus a workspace for Z: the workspace page reads Z while
+    // the pack page stops at A. A single global cursor would jump to Z and
+    // skip B's pack forever.
+    for (const email of ["a@example.com", "b@example.com"]) {
+      await ctx.db.insert("sessionPacks", {
+        userId: `email:${email}`,
+        instructorId,
+        totalSessions: 4,
+        remainingSessions: 4,
+        purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        status: "active",
+      });
+    }
+    await ctx.db.insert("workspaces", {
+      name: "Z workspace",
+      ownerId: "email:z@example.com",
+      instructorId,
+      isPublic: false,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+    });
+  });
+
+  const first = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 1,
+    olderThanMs: -60_000,
+  });
+  expect(first.nextCursor).toEqual({
+    packs: "a@example.com",
+    seats: null,
+    workspaces: null,
+  });
+  expect(first.groups.map((group) => group.email).sort()).toEqual([
+    "a@example.com",
+    "z@example.com",
+  ]);
+
+  const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 1,
+    olderThanMs: -60_000,
+    afterPacks: first.nextCursor!.packs!,
+  });
+  // Z repeats because the (uncapped) workspace table is read again; the
+  // client dedupes by email. The point of the test is that B is not skipped.
+  const secondEmails = second.groups.map((group) => group.email);
+  expect(secondEmails).toContain("b@example.com");
+  expect(secondEmails).not.toContain("a@example.com");
 });
 
 test("the digest follows the cursor past excluded-only windows", async () => {

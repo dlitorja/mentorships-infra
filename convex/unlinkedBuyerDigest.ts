@@ -9,10 +9,16 @@ type DigestResult = {
   delivered: boolean;
 };
 
+type DigestCursor = {
+  packs: string | null;
+  seats: string | null;
+  workspaces: string | null;
+};
+
 type DigestSummary = {
   cutoff: number;
   truncated: boolean;
-  nextCursor: string | null;
+  nextCursor: DigestCursor | null;
   totalEmails: number;
   totalPacks: number;
   totalSeats: number;
@@ -50,19 +56,24 @@ export const runUnlinkedBuyerDigest = internalAction({
       totalSeats: 0,
       oldestAt: Number.POSITIVE_INFINITY,
     };
-    let cursor: string | undefined;
+    let cursor: DigestCursor | null = null;
     let pages = 0;
     do {
       const page: DigestSummary = await ctx.runQuery(
         internal.unlinkedBuyers.collectUnlinkedBuyersForDigest,
-        { limit: 500, afterEmail: cursor }
+        {
+          limit: 500,
+          afterPacks: cursor?.packs ?? undefined,
+          afterSeats: cursor?.seats ?? undefined,
+          afterWorkspaces: cursor?.workspaces ?? undefined,
+        }
       );
       summary.totalEmails += page.totalEmails;
       summary.totalPacks += page.totalPacks;
       summary.totalSeats += page.totalSeats;
       summary.truncated = summary.truncated || page.truncated;
       summary.oldestAt = Math.min(summary.oldestAt, page.oldestAt);
-      cursor = page.nextCursor ?? undefined;
+      cursor = page.nextCursor;
       pages += 1;
     } while (cursor && pages < MAX_DIGEST_PAGES);
     if (cursor) summary.truncated = true;

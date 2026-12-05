@@ -1345,6 +1345,12 @@ export type AdminUnlinkedBuyer = {
   workspaceIds: string[];
 };
 
+export type AdminUnlinkedBuyerCursors = {
+  packs: string | null;
+  seats: string | null;
+  workspaces: string | null;
+};
+
 export type AdminUnlinkedBuyersResponse = {
   generatedAt: number;
   cutoff: number;
@@ -1352,17 +1358,21 @@ export type AdminUnlinkedBuyersResponse = {
   totalPacks: number;
   totalSeats: number;
   truncated: boolean;
-  /** Set when the scan window was capped; pass it back as `afterEmail`. */
-  nextCursor: string | null;
+  /** Set when a table's scan window was capped; pass it back to continue. */
+  nextCursor: AdminUnlinkedBuyerCursors | null;
   groups: AdminUnlinkedBuyer[];
 };
 
-export async function getAdminUnlinkedBuyers(afterEmail?: string) {
-  const query = afterEmail
-    ? `?afterEmail=${encodeURIComponent(afterEmail)}`
-    : "";
+export async function getAdminUnlinkedBuyers(
+  cursors?: AdminUnlinkedBuyerCursors | null
+) {
+  const params = new URLSearchParams();
+  if (cursors?.packs) params.set("afterPacks", cursors.packs);
+  if (cursors?.seats) params.set("afterSeats", cursors.seats);
+  if (cursors?.workspaces) params.set("afterWorkspaces", cursors.workspaces);
+  const query = params.toString();
   return apiFetch<AdminUnlinkedBuyersResponse>(
-    `${ApiRoutes.adminUnlinkedBuyers}${query}`
+    `${ApiRoutes.adminUnlinkedBuyers}${query ? `?${query}` : ""}`
   );
 }
 

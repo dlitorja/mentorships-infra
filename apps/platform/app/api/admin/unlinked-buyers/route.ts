@@ -14,9 +14,11 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   try {
     await requireRoleForApi("admin");
     const convex = await getAuthenticatedConvexClient();
-    const afterEmail = req.nextUrl.searchParams.get("afterEmail") ?? undefined;
+    const params = req.nextUrl.searchParams;
     const result = await convex.query(api.unlinkedBuyers.listUnlinkedBuyers, {
-      afterEmail,
+      afterPacks: params.get("afterPacks") ?? undefined,
+      afterSeats: params.get("afterSeats") ?? undefined,
+      afterWorkspaces: params.get("afterWorkspaces") ?? undefined,
     });
     return NextResponse.json(result);
   } catch (error) {

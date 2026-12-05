@@ -144,6 +144,66 @@ describe("StudentsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("keeps buyers visible while scanning the next batch", async () => {
+    mocks.getAdminStudents.mockResolvedValue(response([], 0));
+    const buyer = (email: string) => ({
+      email,
+      packCount: 1,
+      seatCount: 0,
+      workspaceCount: 0,
+      remainingSessions: 3,
+      totalSessions: 4,
+      oldestAt: Date.now() - 3 * 86_400_000,
+      sessionPackIds: ["pack_1"],
+      seatReservationIds: [],
+      workspaceIds: [],
+    });
+    mocks.getAdminUnlinkedBuyers.mockImplementation(async (cursors: unknown) => {
+      if (cursors) {
+        return {
+          generatedAt: Date.now(),
+          cutoff: Date.now() - 86_400_000,
+          totalEmails: 1,
+          totalPacks: 1,
+          totalSeats: 0,
+          truncated: false,
+          nextCursor: null,
+          groups: [buyer("second@example.com")],
+        };
+      }
+      return {
+        generatedAt: Date.now(),
+        cutoff: Date.now() - 86_400_000,
+        totalEmails: 1,
+        totalPacks: 1,
+        totalSeats: 0,
+        truncated: true,
+        nextCursor: {
+          packs: "first@example.com",
+          seats: null,
+          workspaces: null,
+        },
+        groups: [buyer("first@example.com")],
+      };
+    });
+
+    renderWithProviders(<StudentsPage />);
+
+    expect(await screen.findByText("first@example.com")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Scan next batch/i })
+    );
+
+    expect(await screen.findByText("second@example.com")).toBeInTheDocument();
+    // The first-window buyer stays on screen instead of being replaced.
+    expect(screen.getByText("first@example.com")).toBeInTheDocument();
+    expect(mocks.getAdminUnlinkedBuyers).toHaveBeenCalledWith({
+      packs: "first@example.com",
+      seats: null,
+      workspaces: null,
+    });
+  });
+
   it("shows the server explanation when a link is refused", async () => {
     mocks.getAdminStudents.mockResolvedValue(response([], 0));
     mocks.getAdminUnlinkedBuyers.mockResolvedValue({
