@@ -1,3 +1,21 @@
+/**
+ * LEGACY marketing instructor copy.
+ *
+ * The public roster (`/instructors`, `/instructors/[slug]`, the homepage
+ * carousel, testimonial carousel, and sitemap) now reads the live Convex
+ * `instructors` table through `lib/instructors-public.ts` and the
+ * `usePublicInstructors` / `usePublicTestimonials` hooks — the same source
+ * `apps/platform` uses.
+ *
+ * Do NOT use this array to render the roster. It survives only for:
+ *   - legacy Kajabi offer URLs consumed by the waitlist notification
+ *     Inngest functions (`inngest/functions/*`), because those links are
+ *     not stored on the Convex instructor row;
+ *   - the marketing admin inventory table's `has_pricing_*` flags;
+ *   - existing unit tests.
+ * If an instructor is added to the roster, it does not need to be added
+ * here.
+ */
 export interface InstructorOffer {
   kind: "oneOnOne" | "group";
   label: string;

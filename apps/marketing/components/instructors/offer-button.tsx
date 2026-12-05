@@ -20,6 +20,7 @@ interface InventoryStatus {
 interface OfferButtonProps {
   kind: "oneOnOne" | "group";
   label: string;
+  /** Checkout URL. Empty when the sold-out waitlist is the only action. */
   url: string;
   inventory: InventoryStatus;
   instructorSlug: string;
@@ -196,6 +197,14 @@ export function OfferButton({ kind, label, url, inventory, instructorSlug }: Off
           </div>
         )}
       </Form>
+    );
+  }
+
+  if (!url) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Checkout is available on the platform.
+      </p>
     );
   }
 
