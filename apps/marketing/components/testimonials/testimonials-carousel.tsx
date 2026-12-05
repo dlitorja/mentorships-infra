@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Quote } from "lucide-react";
 import {
@@ -11,39 +11,32 @@ import {
   CarouselPrevious,
   type CarouselApi,
 } from "@/components/ui/carousel";
-import { instructors } from "@/lib/instructors";
-import type { Testimonial } from "@/lib/instructors";
+import {
+  usePublicTestimonials,
+  type PublicTestimonial,
+} from "@/lib/queries/convex/use-instructors";
 import { shuffleArray } from "@/lib/utils";
 
-interface TestimonialWithInstructor extends Testimonial {
+interface TestimonialWithInstructor extends PublicTestimonial {
   instructorName: string;
   instructorSlug: string;
 }
 
 export function TestimonialsCarousel(): React.JSX.Element | null {
-  const [randomizedTestimonials, setRandomizedTestimonials] = useState<TestimonialWithInstructor[]>([]);
+  const { data: testimonials, isLoading } = usePublicTestimonials();
   const [api, setApi] = useState<CarouselApi>();
 
-  useEffect(() => {
-    // Collect all testimonials from all instructors
-    const allTestimonials: TestimonialWithInstructor[] = [];
-    
-    instructors.forEach((instructor) => {
-      if (instructor.testimonials && instructor.testimonials.length > 0) {
-        instructor.testimonials.forEach((testimonial) => {
-          allTestimonials.push({
-            ...testimonial,
-            instructorName: instructor.name,
-            instructorSlug: instructor.slug,
-          });
-        });
-      }
-    });
-
-    // Randomize testimonials on mount to ensure equal exposure
-    const shuffled = shuffleArray(allTestimonials);
-    setRandomizedTestimonials(shuffled);
-  }, []);
+  const randomizedTestimonials = useMemo<TestimonialWithInstructor[]>(() => {
+    const rows = (testimonials ?? []) as PublicTestimonial[];
+    const eligible = rows.filter(
+      (testimonial): testimonial is TestimonialWithInstructor =>
+        typeof testimonial.instructorName === "string" &&
+        testimonial.instructorName.length > 0 &&
+        typeof testimonial.instructorSlug === "string" &&
+        testimonial.instructorSlug.length > 0
+    );
+    return shuffleArray(eligible);
+  }, [testimonials]);
 
   // Auto-rotate carousel every 6 seconds
   useEffect(() => {
@@ -56,9 +49,12 @@ export function TestimonialsCarousel(): React.JSX.Element | null {
     return () => clearInterval(interval);
   }, [api, randomizedTestimonials.length]);
 
-  if (randomizedTestimonials.length === 0) {
+  if (isLoading || randomizedTestimonials.length === 0) {
     return (
-      <div className="w-full h-64 animate-pulse bg-card rounded-lg" aria-label="Loading testimonials..." />
+      <div
+        className="w-full h-64 animate-pulse bg-card rounded-lg"
+        aria-label="Loading testimonials..."
+      />
     );
   }
 
@@ -89,7 +85,9 @@ export function TestimonialsCarousel(): React.JSX.Element | null {
                 ))}
               </div>
               <footer className="mt-4 text-sm flex-shrink-0 border-t border-border pt-4">
-                <p className="font-semibold uppercase tracking-wide text-white text-xs">{testimonial.author}</p>
+                <p className="font-semibold uppercase tracking-wide text-white text-xs">
+                  {testimonial.author}
+                </p>
                 {testimonial.role && (
                   <p className="text-xs mt-1 text-muted-foreground">{testimonial.role}</p>
                 )}

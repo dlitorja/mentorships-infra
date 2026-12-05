@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
@@ -10,7 +10,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Label } from "@/components/ui/label";
 import Link from "next/link";
 import { z } from "zod";
-import { getInstructorsWithFreeMentorship, type Instructor } from "@/lib/instructors";
+import { usePublicInstructors } from "@/lib/queries/convex/use-instructors";
+import { offersFreeMentorship } from "@/config/free-mentorship";
 
 const nameSchema = z.string().min(1, "Please enter your name");
 const emailSchema = z.string().email("Please enter a valid email address");
@@ -65,7 +66,15 @@ function FreeMentorshipContent(): React.JSX.Element {
   const searchParams = useSearchParams();
   const instructorParam = searchParams.get("instructor");
 
-  const instructors = getInstructorsWithFreeMentorship();
+  const { data: publicInstructors, isLoading: instructorsLoading } =
+    usePublicInstructors();
+  const instructors = useMemo(
+    () =>
+      publicInstructors.filter((instructor) =>
+        offersFreeMentorship(instructor.slug)
+      ),
+    [publicInstructors]
+  );
   const timeZones = getTimeZones();
 
   const defaultInstructor = instructorParam && instructors.find(i => i.slug === instructorParam)
@@ -106,6 +115,15 @@ function FreeMentorshipContent(): React.JSX.Element {
     },
   });
 
+  // The roster is fetched asynchronously now, so the form is created with
+  // an empty default slug. Seed it once the live list arrives (and respect
+  // a manually chosen instructor afterwards).
+  useEffect(() => {
+    if (!form.getFieldValue("instructorSlug") && defaultInstructor) {
+      form.setFieldValue("instructorSlug", defaultInstructor);
+    }
+  }, [defaultInstructor, form]);
+
   const isSuccess = submitMutation.isSuccess;
   const error =
     submitMutation.error instanceof Error
@@ -115,6 +133,14 @@ function FreeMentorshipContent(): React.JSX.Element {
   const submittedInstructorSlug =
     submitMutation.variables?.instructorSlug ?? form.getFieldValue("instructorSlug");
   const selectedInstructor = instructors.find(i => i.slug === submittedInstructorSlug);
+
+  if (instructorsLoading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-4">
+        <p className="text-sm text-muted-foreground">Loading instructors…</p>
+      </div>
+    );
+  }
 
   if (isSuccess) {
     return (

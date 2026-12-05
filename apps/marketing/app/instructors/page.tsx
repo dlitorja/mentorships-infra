@@ -1,11 +1,14 @@
-import Image from "next/image";
 import Link from "next/link";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { getVisibleInstructors } from "@/lib/instructors";
+import { InstructorImage } from "@/components/instructors/instructor-image";
+import {
+  fetchPublicInstructors,
+  type PublicInstructorListItem,
+} from "@/lib/instructors-public";
 
-// Force dynamic rendering to ensure random order on each page load
+// Force dynamic rendering to read the live Convex roster on each request.
 export const dynamic = "force-dynamic";
 
 // Fisher-Yates shuffle algorithm to randomize array
@@ -18,18 +21,32 @@ function shuffleArray<T>(array: T[]): T[] {
   return shuffled;
 }
 
-export default function InstructorsPage(): React.JSX.Element {
-  // Get visible instructors and randomize their order on each page load
-  const visibleInstructors = getVisibleInstructors();
-  const randomizedInstructors = shuffleArray(visibleInstructors);
+export default async function InstructorsPage(): Promise<React.JSX.Element> {
+  let visibleInstructors: PublicInstructorListItem[] = [];
+  let loadFailed = false;
 
-  // Deterministically select first 6 visible instructors alphabetically for priority loading
-  // This ensures the same images are prioritized regardless of shuffle order
+  try {
+    visibleInstructors = await fetchPublicInstructors();
+  } catch (error) {
+    loadFailed = true;
+    console.error("Failed to load the public instructor roster:", error);
+  }
+
+  // Randomize order on each request, matching the previous marketing page.
+  // Keep paused instructors visible but after the available roster (same
+  // ordering rule as apps/platform).
+  const randomizedInstructors = shuffleArray(visibleInstructors).sort(
+    (a, b) => Number(a.available === false) - Number(b.available === false)
+  );
+
+  // Deterministically select first 6 visible instructors alphabetically for
+  // priority loading, regardless of the shuffled display order.
   const priorityInstructorIds = new Set(
     visibleInstructors
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice()
+      .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))
       .slice(0, 6)
-      .map((inst) => inst.id)
+      .map((inst) => inst._id)
   );
 
   return (
@@ -38,52 +55,79 @@ export default function InstructorsPage(): React.JSX.Element {
         <div className="mx-auto max-w-7xl">
           <h1 className="section-title mb-16 text-white">Our Instructors</h1>
 
-          <div className="grid gap-8 md:grid-cols-2 lg:grid-cols-3">
-            {randomizedInstructors.map((instructor) => (
-              <div key={instructor.id} className="group">
-                <Link
-                  href={`/instructors/${instructor.slug}`}
-                  className="relative aspect-[4/3] w-full overflow-hidden cursor-pointer block rounded-lg"
-                >
-                  <Image
-                    src={instructor.profileImage}
-                    alt={`${instructor.name} profile picture`}
-                    fill
-                    className="object-cover transition-transform duration-300 group-hover:scale-105"
-                    sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-                    priority={priorityInstructorIds.has(instructor.id)}
-                  />
-                  {instructor.isNew && (
-                    <Badge
-                      className="absolute top-4 left-4 bg-primary text-primary-foreground px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide"
-                      aria-label="New instructor"
+          {randomizedInstructors.length === 0 ? (
+            <p className="text-center text-muted-foreground">
+              {loadFailed
+                ? "Unable to load instructors right now. Please try again shortly."
+                : "No instructors are listed at this time."}
+            </p>
+          ) : (
+            <div className="grid gap-8 md:grid-cols-2 lg:grid-cols-3">
+              {randomizedInstructors.map((instructor) => {
+                if (!instructor.slug) return null;
+                return (
+                  <div key={instructor._id} className="group">
+                    <Link
+                      href={`/instructors/${instructor.slug}`}
+                      className="relative aspect-[4/3] w-full overflow-hidden cursor-pointer block rounded-lg"
                     >
-                      NEW
-                    </Badge>
-                  )}
-                </Link>
+                      <InstructorImage
+                        src={instructor.profileImageUrl}
+                        alt={`${instructor.name ?? "Instructor"} profile picture`}
+                        priority={priorityInstructorIds.has(instructor._id)}
+                      />
+                      {instructor.isNew && (
+                        <Badge
+                          className="absolute top-4 left-4 bg-primary text-primary-foreground px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide"
+                          aria-label="New instructor"
+                        >
+                          NEW
+                        </Badge>
+                      )}
+                      {instructor.available === false && (
+                        <Badge
+                          className="absolute top-4 right-4 bg-amber-600 text-white px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide"
+                          aria-label="Currently unavailable"
+                        >
+                          UNAVAILABLE
+                        </Badge>
+                      )}
+                    </Link>
 
-                <div className="mt-4">
-                  <h3 className="text-xl font-bold uppercase tracking-wider text-white">{instructor.name}</h3>
-                  <p className="mt-1 text-xs uppercase tracking-wide text-muted-foreground">{instructor.tagline}</p>
+                    <div className="mt-4">
+                      <h3 className="text-xl font-bold uppercase tracking-wider text-white">
+                        {instructor.name ?? "Instructor"}
+                      </h3>
+                      <p className="mt-1 text-xs uppercase tracking-wide text-muted-foreground">
+                        {instructor.tagline}
+                      </p>
 
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {instructor.specialties.slice(0, 3).map((specialty) => (
-                      <span key={specialty} className="text-xs text-muted-foreground">
-                        {specialty}
-                      </span>
-                    ))}
+                      {instructor.specialties && instructor.specialties.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {instructor.specialties.slice(0, 3).map((specialty) => (
+                            <span key={specialty} className="text-xs text-muted-foreground">
+                              {specialty}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="mt-4">
+                        <Button
+                          asChild
+                          variant="outline"
+                          size="sm"
+                          className="border-white/30 text-white hover:bg-white/10 uppercase tracking-wide text-xs font-semibold"
+                        >
+                          <Link href={`/instructors/${instructor.slug}`}>View Bio</Link>
+                        </Button>
+                      </div>
+                    </div>
                   </div>
-
-                  <div className="mt-4">
-                    <Button asChild variant="outline" size="sm" className="border-white/30 text-white hover:bg-white/10 uppercase tracking-wide text-xs font-semibold">
-                      <Link href={`/instructors/${instructor.slug}`}>View Bio</Link>
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </div>
