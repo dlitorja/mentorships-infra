@@ -3,6 +3,19 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   trailingSlash: false,
   transpilePackages: ["@mentorships/ui", "@mentorships/web"],
+  // Instructor profile + portfolio images are served from Convex storage,
+  // same as apps/platform. Without these patterns `next/image` refuses the
+  // remote URL and the roster renders broken images.
+  images: {
+    remotePatterns: [
+      {
+        protocol: "https",
+        hostname: "**.convex.cloud",
+        port: "",
+        pathname: "/**",
+      },
+    ],
+  },
   redirects: async () => {
     return [
       { source: "/dashboard/:path*", destination: "/", permanent: true },

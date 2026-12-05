@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   convexQuery,
@@ -22,6 +22,76 @@ import { Id } from "@/convex/_generated/dataModel";
  * admin UI keys off this string (legacy field). `userId` stays the
  * Clerk subject.
  */
+
+/**
+ * Public instructor card shape returned by
+ * `api.instructors.getPublicInstructors`. Mirrors the platform hook so
+ * the marketing landing carousel and roster read the same source.
+ */
+export type PublicInstructor = {
+  _id: Id<"instructors">;
+  name?: string;
+  slug?: string;
+  tagline?: string;
+  bio?: string;
+  profileImageUrl?: string;
+  specialties?: string[];
+  isActive?: boolean;
+  isNew?: boolean;
+  isListed?: boolean;
+  /** False when the instructor is listed but paused/not accepting students. */
+  available?: boolean;
+  isCompletelySoldOut?: boolean;
+  oneOnOneInventory?: number;
+  groupInventory?: number;
+};
+
+export type PublicTestimonial = {
+  text: string;
+  author: string;
+  role?: string;
+  instructorName?: string;
+  instructorSlug?: string;
+};
+
+/**
+ * Live public roster for the marketing landing carousel. Filters the
+ * same visibility flag the platform grid uses (`isListed !== false`) so
+ * an unlisted row never resurfaces here while paused-but-listed
+ * instructors remain visible as unavailable.
+ */
+export function usePublicInstructors(): {
+  data: PublicInstructor[];
+  isLoading: boolean;
+  isError: boolean;
+  error: unknown;
+} {
+  const query = useQuery({
+    ...convexQuery(api.instructors.getPublicInstructors, {}),
+  });
+
+  const data = useMemo<PublicInstructor[]>(() => {
+    const rows = (query.data ?? []) as PublicInstructor[];
+    return rows.filter((instructor) => instructor.isListed !== false);
+  }, [query.data]);
+
+  return {
+    data,
+    isLoading: query.isLoading,
+    isError: query.isError,
+    error: query.error,
+  };
+}
+
+/**
+ * Public testimonials across every visible instructor, for the homepage
+ * carousel. Same query the platform landing page uses.
+ */
+export function usePublicTestimonials() {
+  return useQuery({
+    ...convexQuery(api.instructors.getPublicTestimonials, {}),
+  });
+}
 
 export type InstructorWithStats = {
   instructorId: string;

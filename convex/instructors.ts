@@ -1297,11 +1297,18 @@ export const getInstructorsByIds = query({
 export const getInstructorBySlug = query({
   args: { slug: v.string() },
   handler: async (ctx, args) => {
-    const instructor = await ctx.db
+    // A slug can have more than one row: a soft-deleted historical
+    // instructor plus a live replacement. `.first()` could return the
+    // deleted row and make the public profile 404 even though a visible
+    // instructor exists at that slug (the same trap
+    // `getPublicInventoryBySlug` documents). Prefer a non-deleted row.
+    const candidates = await ctx.db
       .query("instructors")
       .withIndex("by_slug", (q) => q.eq("slug", args.slug))
-      .first();
-    if (!instructor) return null;
+      .collect();
+    if (candidates.length === 0) return null;
+    const instructor =
+      candidates.find((c) => c.deletedAt === undefined) ?? candidates[0];
     if (instructor.isListed === false) return null;
 
     const profileImageUrl = await getFreshProfileUrl(
@@ -1602,10 +1609,14 @@ export const getPublicInstructors = query({
           });
         }
 
-        return toInstructorListItem(ctx, inst, {
+        const item = await toInstructorListItem(ctx, inst, {
           isCompletelySoldOut,
           available: inst.isActive !== false,
         });
+        // Public projection: never stream `email` or the Clerk `userId`
+        // to an unauthenticated client.
+        const { email: _email, userId: _userId, ...publicItem } = item;
+        return publicItem;
       })
     );
   },
@@ -3254,6 +3265,145 @@ export const updateStudentResultStorageId = mutation({
   },
 });
 
+/**
+ * Resolve the publicly visible instructor row for a slug.
+ *
+ * Mirrors `getPublicInventoryBySlug` / `getInstructorBySlug`: a slug can
+ * have more than one row (a soft-deleted historical instructor plus an
+ * active replacement), so collect every candidate and prefer a row that
+ * is neither soft-deleted nor explicitly unlisted.
+ */
+async function findVisibleInstructorBySlug(
+  ctx: QueryCtx,
+  slug: string
+): Promise<Doc<"instructors"> | null> {
+  const candidates = await ctx.db
+    .query("instructors")
+    .withIndex("by_slug", (q) => q.eq("slug", slug))
+    .collect();
+  if (candidates.length === 0) return null;
+  const visible = candidates.filter(
+    (c) => c.deletedAt === undefined && c.isListed !== false
+  );
+  return visible[0] ?? null;
+}
+
+/**
+ * Every value that may have been written to
+ * `instructorTestimonials.instructorId` / `studentResults.instructorId`.
+ *
+ * The column is a free-form string for legacy reasons. Older rows use the
+ * instructor slug (or `legacyInstructorRef`), newer rows use the Convex
+ * `_id`. Public profile pages must match all of them or testimonials that
+ * predate the Convex migration silently disappear.
+ */
+function instructorReferenceKeys(
+  instructor: Doc<"instructors">
+): string[] {
+  return Array.from(
+    new Set(
+      [instructor._id, instructor.slug, instructor.legacyInstructorRef].filter(
+        (value): value is string => typeof value === "string" && value.length > 0
+      )
+    )
+  );
+}
+
+/**
+ * Public, unauthenticated testimonials for an instructor profile page.
+ *
+ * `getTestimonialsByInstructorId` is auth-gated for the instructor/admin
+ * dashboards, so it returns `[]` for signed-out visitors. Marketing and
+ * platform both render public profile pages for anonymous visitors, so
+ * this query exists with an explicit allow-list of fields (no `legacyId`,
+ * no `instructorId` internals).
+ */
+export const getPublicTestimonialsByInstructorSlug = query({
+  args: { slug: v.string() },
+  handler: async (ctx, args) => {
+    const instructor = await findVisibleInstructorBySlug(ctx, args.slug);
+    if (!instructor) return [];
+
+    const byId = new Map<
+      Id<"instructorTestimonials">,
+      Doc<"instructorTestimonials">
+    >();
+    for (const reference of instructorReferenceKeys(instructor)) {
+      const rows = await ctx.db
+        .query("instructorTestimonials")
+        .withIndex("by_instructorId", (q) => q.eq("instructorId", reference))
+        .collect();
+      for (const row of rows) {
+        byId.set(row._id, row);
+      }
+    }
+
+    return Array.from(byId.values())
+      .sort(
+        (a, b) =>
+          (a.createdAt ?? a._creationTime) - (b.createdAt ?? b._creationTime)
+      )
+      .map((testimonial) => ({
+        _id: testimonial._id,
+        name: testimonial.name,
+        text: testimonial.text,
+        ...(testimonial.role ? { role: testimonial.role } : {}),
+      }));
+  },
+});
+
+/**
+ * Public, unauthenticated student success stories (before/after images)
+ * for an instructor profile page. Same legacy-id matching and allow-list
+ * rationale as `getPublicTestimonialsByInstructorSlug`.
+ */
+export const getPublicStudentResultsByInstructorSlug = query({
+  args: { slug: v.string() },
+  handler: async (ctx, args) => {
+    const instructor = await findVisibleInstructorBySlug(ctx, args.slug);
+    if (!instructor) return [];
+
+    const byId = new Map<
+      Id<"studentResults">,
+      Doc<"studentResults">
+    >();
+    for (const reference of instructorReferenceKeys(instructor)) {
+      const rows = await ctx.db
+        .query("studentResults")
+        .withIndex("by_instructorId", (q) => q.eq("instructorId", reference))
+        .collect();
+      for (const row of rows) {
+        byId.set(row._id, row);
+      }
+    }
+
+    const results = Array.from(byId.values()).sort(
+      (a, b) =>
+        (a.createdAt ?? a._creationTime) - (b.createdAt ?? b._creationTime)
+    );
+
+    const resolved = await Promise.all(
+      results.map(async (result) => {
+        const imageUrl = result.imageStorageId
+          ? (await ctx.storage.getUrl(
+              result.imageStorageId as Id<"_storage">
+            )) ?? result.imageUrl
+          : result.imageUrl;
+        return {
+          _id: result._id,
+          imageUrl: imageUrl ?? null,
+          studentName: result.studentName ?? null,
+        };
+      })
+    );
+
+    return resolved.filter(
+      (result): result is { _id: Id<"studentResults">; imageUrl: string; studentName: string | null } =>
+        typeof result.imageUrl === "string"
+    );
+  },
+});
+
 /** Returns all testimonials for a given instructor. */
 export const getTestimonialsByInstructorId = query({
   args: { instructorId: v.id("instructors") },
@@ -3278,17 +3428,25 @@ export const getPublicTestimonials = query({
     const publicVisible = await ctx.db
       .query("instructors")
       .withIndex("by_deletedAt", (q) => q.eq("deletedAt", undefined))
-      .filter((q) => q.neq(q.field("isActive"), false))
+      .filter((q) => q.neq(q.field("isListed"), false))
       .collect();
 
-    const instructorIds = new Set(publicVisible.map((i) => i._id));
-    const instructorById = new Map(publicVisible.map((i) => [i._id, i]));
+    // `instructorTestimonials.instructorId` is a free-form string. Older
+    // rows store the slug (or `legacyInstructorRef`), newer rows store the
+    // Convex `_id`; index every reference so legacy testimonials are not
+    // silently dropped from the public carousel.
+    const instructorByReference = new Map<string, Doc<"instructors">>();
+    for (const instructor of publicVisible) {
+      for (const reference of instructorReferenceKeys(instructor)) {
+        instructorByReference.set(reference, instructor);
+      }
+    }
 
     const testimonials = await ctx.db.query("instructorTestimonials").collect();
     const eligible = [];
     for (const t of testimonials) {
-      if (!t.instructorId || !instructorIds.has(t.instructorId as Id<"instructors">)) continue;
-      const instructor = instructorById.get(t.instructorId as Id<"instructors">);
+      if (!t.instructorId) continue;
+      const instructor = instructorByReference.get(t.instructorId);
       if (!instructor) continue;
       eligible.push({
         text: t.text,

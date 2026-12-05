@@ -263,3 +263,34 @@ test("getInstructorBySlug pairs storage IDs with URLs by index when lengths matc
     expect(url).not.toMatch(/^https:\/\/example\.com\//);
   }
 });
+
+test("getInstructorBySlug prefers the live row when a slug has a soft-deleted duplicate", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    // Historical, soft-deleted row inserted first so `.first()` would have
+    // returned it under the old implementation.
+    await ctx.db.insert("instructors", {
+      slug: "reused-slug",
+      name: "Old Instructor",
+      isActive: true,
+      isListed: true,
+      deletedAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    await ctx.db.insert("instructors", {
+      slug: "reused-slug",
+      name: "Current Instructor",
+      isActive: true,
+      isListed: true,
+      updatedAt: Date.now(),
+    });
+  });
+
+  const result = await t.query(api.instructors.getInstructorBySlug, {
+    slug: "reused-slug",
+  });
+
+  expect(result?.name).toBe("Current Instructor");
+  expect(result?.deletedAt).toBeUndefined();
+});
