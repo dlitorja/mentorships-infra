@@ -367,6 +367,7 @@ test("an expired carried-credit pack does not retrofit inventory", async () => {
   const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
   expect(result.closed).toBe(true);
   expect(result.inventoryRestored).toBe(false);
+  expect(result.reason).toBe("expired_seat_already_released");
   expect(instructor?.groupInventory).toBe(0);
 });
 
@@ -399,5 +400,6 @@ test("an expired rolled-over pack does not retrofit inventory", async () => {
   const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
   expect(result.closed).toBe(true);
   expect(result.inventoryRestored).toBe(false);
+  expect(result.reason).toBe("expired_seat_already_released");
   expect(instructor?.groupInventory).toBe(0);
 });

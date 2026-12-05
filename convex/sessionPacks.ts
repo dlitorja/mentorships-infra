@@ -979,6 +979,9 @@ export const closeOutRefund = internalMutation({
         closed: true,
         seatReleased: false,
         inventoryRestored,
+        ...(skipExpiredRestore
+          ? { reason: "expired_seat_already_released" }
+          : {}),
       };
     }
 
@@ -1032,6 +1035,9 @@ export const closeOutRefund = internalMutation({
         closed: true,
         seatReleased: seatResult.released,
         inventoryRestored,
+        ...(skipExpiredRestore
+          ? { reason: "expired_seat_already_released" }
+          : {}),
       };
     }
 

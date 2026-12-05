@@ -481,8 +481,12 @@ export const processStripeCheckout = inngest.createFunction(
     });
 
     // Post-purchase confirmation email (Resend) for ALL purchasers with an email address
+    // New step id: a run that completed the old step before this deploy has a
+    // memoized result without `linkStatus`, and reusing it would make the
+    // status step fail or write an invalid value forever. The email itself is
+    // still deduped by the `checkout-confirmation:<orderId>` idempotency key.
     const emailOutcome = await step.run(
-      "send-purchase-confirmation-email",
+      "send-purchase-confirmation-email-v2",
       async () => {
       // Prefer the order owner (the identity the pack is attached to); fall
       // back to the email Stripe collected at checkout.

@@ -324,8 +324,12 @@ export const processPayPalCheckout = inngest.createFunction(
     const pricePaid = order.totalAmount || null;
     const currency = (order.currency ?? "USD").toUpperCase();
 
+    // New step id: a run that completed the old step before this deploy has a
+    // memoized result without `linkStatus`, and reusing it would make the
+    // status step fail or write an invalid value forever. The email itself is
+    // still deduped by the `checkout-confirmation:<orderId>` idempotency key.
     const emailOutcome = await step.run(
-      "send-purchase-confirmation-email",
+      "send-purchase-confirmation-email-v2",
       async () => {
       // The order owner is authoritative. PayPal's payer address is not used at
       // all here: for a sandbox purchase it is the business account, and even
