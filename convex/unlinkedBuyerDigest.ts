@@ -60,12 +60,14 @@ export const runUnlinkedBuyerDigest = internalAction({
       summary.totalEmails += page.totalEmails;
       summary.totalPacks += page.totalPacks;
       summary.totalSeats += page.totalSeats;
-      summary.truncated = summary.truncated || page.truncated;
       summary.oldestAt = Math.min(summary.oldestAt, page.oldestAt);
       cursor = page.nextCursor;
       pages += 1;
     } while (cursor && pages < MAX_DIGEST_PAGES);
-    if (cursor) summary.truncated = true;
+    // `truncated` means the *count* may be incomplete. Following the cursor to
+    // the end completes every window; only stopping at the page bound leaves
+    // anything unread. Per-page window truncation is not an incomplete count.
+    summary.truncated = cursor !== null;
 
     if (summary.totalEmails === 0) {
       return { skipped: false, totalEmails: 0, delivered: false };

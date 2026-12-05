@@ -229,24 +229,50 @@ test("display limit is separate from the scan cursor and never truncates counts"
     }
   });
 
-  // A capped window with more eligible buyers than the page shows.
-  const capped = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+  // No cap: all three groups are read, but the page shows one. The counts are
+  // complete and no cursor is needed.
+  const limited = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
     limit: 1,
-    scanLimit: 2,
   });
-  expect(capped.groups).toHaveLength(1);
-  expect(capped.displayLimited).toBe(true);
-  expect(capped.totalEmails).toBe(2);
-  // The digest still gets a cursor, so it counts the third buyer next page.
-  expect(capped.nextCursor).not.toBeNull();
+  expect(limited.groups).toHaveLength(1);
+  expect(limited.displayLimited).toBe(true);
+  expect(limited.totalEmails).toBe(3);
+  expect(limited.nextCursor).toBeNull();
+});
 
-  const next = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
-    limit: 1,
-    scanLimit: 2,
-    afterEmail: capped.nextCursor!,
+test("a capped window defers the boundary group instead of skipping it", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    for (const email of ["a@example.com", "b@example.com", "c@example.com"]) {
+      await ctx.db.insert("sessionPacks", {
+        userId: `email:${email}`,
+        instructorId,
+        totalSessions: 4,
+        remainingSessions: 4,
+        purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+        status: "active",
+      });
+    }
   });
-  expect(next.groups.map((group) => group.email)).toEqual(["c@example.com"]);
-  expect(next.totalEmails).toBe(1);
+
+  const first = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 2,
+  });
+  expect(first.groups.map((group) => group.email)).toEqual(["a@example.com"]);
+  expect(first.nextCursor).toBe("a@example.com");
+
+  const second = await admin.query(api.unlinkedBuyers.listUnlinkedBuyers, {
+    scanLimit: 2,
+    afterEmail: first.nextCursor!,
+  });
+  expect(second.groups.map((group) => group.email)).toEqual([
+    "b@example.com",
+    "c@example.com",
+  ]);
+  expect(second.nextCursor).toBeNull();
 });
 
 test("a capped window full of excluded rows still continues to the buyer", async () => {
