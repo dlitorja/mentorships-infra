@@ -270,3 +270,83 @@ test("a legacy pack whose seat was already released still returns its unit", asy
   expect(instructor?.groupInventory).toBe(1);
   expect(instructor?.oneOnOneInventory).toBe(3);
 });
+
+test("refunding an expired pack never releases or restores again", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(s.packId, { status: "expired", remainingSessions: 0 });
+    await ctx.db.patch(s.seatId, { status: "released" });
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const pack = await t.run(async (ctx) => ctx.db.get(s.packId));
+  const seat = await t.run(async (ctx) => ctx.db.get(s.seatId));
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+
+  expect(result.closed).toBe(true);
+  expect(result.seatReleased).toBe(false);
+  expect(result.inventoryRestored).toBe(false);
+  expect(result.reason).toBe("expired_seat_already_released");
+  expect(pack?.status).toBe("refunded");
+  expect(pack?.refundClosedAt).toBeTypeOf("number");
+  expect(seat?.status).toBe("released");
+  // The seed recorded a purchase decrement, but the expired-pack rule must
+  // not retrofit the unit.
+  expect(instructor?.groupInventory).toBe(0);
+});
+
+test("an expired pack whose seat is still active releases and restores once", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(s.packId, { status: "expired", remainingSessions: 0 });
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const seat = await t.run(async (ctx) => ctx.db.get(s.seatId));
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+
+  expect(result.closed).toBe(true);
+  expect(result.seatReleased).toBe(true);
+  expect(result.inventoryRestored).toBe(true);
+  expect(seat?.status).toBe("released");
+  expect(instructor?.groupInventory).toBe(1);
+});
+
+test("refunding a depleted pack releases its grace seat and restores once", async () => {
+  const t = convexTest(schema, modules);
+  const s = await seed(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(s.packId, { status: "depleted", remainingSessions: 0 });
+    await ctx.db.patch(s.seatId, {
+      status: "grace",
+      gracePeriodEndsAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    });
+  });
+
+  const result = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+
+  const seat = await t.run(async (ctx) => ctx.db.get(s.seatId));
+  const instructor = await t.run(async (ctx) => ctx.db.get(s.instructorId));
+
+  expect(result.closed).toBe(true);
+  expect(result.seatReleased).toBe(true);
+  expect(result.inventoryRestored).toBe(true);
+  expect(seat?.status).toBe("released");
+  expect(instructor?.groupInventory).toBe(1);
+
+  const second = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: s.packId,
+  });
+  expect(second.alreadyClosed).toBe(true);
+  expect((await t.run((ctx) => ctx.db.get(s.instructorId)))?.groupInventory).toBe(1);
+});
