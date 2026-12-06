@@ -177,6 +177,41 @@ test("is inert without email config and does not lease or mark packs", async () 
     await t.run((ctx) => ctx.db.query("notifications").collect())
   ).toHaveLength(0);
   expect(fetchMock).not.toHaveBeenCalled();
+
+  // Config drift is recorded even when no webhook is configured.
+  const alerts = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toMatchObject({
+    event: "email.access_review.config",
+    delivered: false,
+    deliveryError: "ALERT_WEBHOOK_URL not configured",
+  });
+});
+
+test("config drift delivers one alert when the webhook is configured", async () => {
+  delete process.env.RESEND_API_KEY;
+  process.env.ALERT_WEBHOOK_URL = "https://discord.example/webhook";
+  const t = convexTest(schema, modules);
+  await seedDuePack(t);
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  const result = await t.action(
+    internal.accessReviewNotices.sendAccessReviewNotices,
+    {}
+  );
+  expect(result).toMatchObject({ skipped: true, claimed: 0 });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
+  expect(body.content).toContain("email.access_review.config");
+
+  const alerts = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0].delivered).toBe(true);
+
+  // A second run inside the day dedupes.
+  await t.action(internal.accessReviewNotices.sendAccessReviewNotices, {});
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 test("a pack without sessions, with a future date, or deleted is ignored", async () => {

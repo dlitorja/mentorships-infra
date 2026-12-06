@@ -5333,4 +5333,29 @@ http.route({
   handler: httpStuckOrdersForAlert,
 });
 
+/**
+ * Sender config for the Convex-side scheduled jobs (access-review notices,
+ * digests). The web app's Resend vars are separate: a Convex deployment can be
+ * fully missing them while the app is configured, which made the access-review
+ * cron skip silently for an hour. Booleans only — never the values.
+ */
+const httpEmailConfigHealth = httpAction(async (_ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  return new Response(
+    JSON.stringify({
+      resendConfigured: Boolean(process.env.RESEND_API_KEY),
+      senderConfigured: Boolean(
+        process.env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM
+      ),
+    }),
+    { headers: { "Content-Type": "application/json" } }
+  );
+});
+
+http.route({
+  path: "/health/email-config",
+  method: "POST",
+  handler: httpEmailConfigHealth,
+});
+
 export default http;

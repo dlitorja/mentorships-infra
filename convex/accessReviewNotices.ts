@@ -1,8 +1,9 @@
 import { internalAction, internalMutation } from "./_generated/server";
-import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { createNotification } from "./notificationsCenter";
+import { convexDeploymentTag } from "./opsAlerts";
 import type { Id } from "./_generated/dataModel";
 
 /**
@@ -190,6 +191,71 @@ function escapeHtml(value: string): string {
 }
 
 /**
+ * Alarm on config drift. Without this the cron returns `skipped` every 15
+ * minutes and nobody notices that notices stopped. Deduped daily; the health
+ * endpoint `/api/health/email` exposes the same booleans.
+ */
+async function alertMissingEmailConfig(
+  ctx: ActionCtx,
+  args: { resendConfigured: boolean; senderConfigured: boolean }
+): Promise<void> {
+  const deployment = convexDeploymentTag();
+  const recorded = await ctx.runMutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "email.access_review.config",
+    dedupeKey: "email.access_review.config",
+    message:
+      "Access-review notices are not sending: Convex is missing RESEND_API_KEY or a sender (EMAIL_FROM_TRANSACTIONAL / EMAIL_FROM).",
+    source: "convex:access-review-notices",
+    dedupeWindowMs: 24 * 60 * 60 * 1000,
+    context: JSON.stringify({ ...args, ...deployment }),
+  });
+  if (!recorded.recorded || !recorded.alertId) return;
+
+  const webhook = process.env.ALERT_WEBHOOK_URL;
+  if (!webhook) {
+    await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+      id: recorded.alertId,
+      delivered: false,
+      error: "ALERT_WEBHOOK_URL not configured",
+    });
+    return;
+  }
+
+  try {
+    const response = await fetch(webhook, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: [
+          "⚠️ WARNING · email.access_review.config",
+          `Access-review notices are not sending: ${
+            args.resendConfigured ? "sender missing" : "Resend key missing"
+          }.`,
+          `env: ${deployment.environment} · ${deployment.host}`,
+        ].join("\n"),
+        allowed_mentions: { parse: [] },
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+      id: recorded.alertId,
+      delivered: response.ok,
+      error: response.ok ? undefined : `http_${response.status}`,
+    });
+  } catch (error) {
+    await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+      id: recorded.alertId,
+      delivered: false,
+      error:
+        error instanceof Error && error.name === "TimeoutError"
+          ? "timeout"
+          : "network_error",
+    });
+  }
+}
+
+/**
  * 15-minute sweep. Inert until `RESEND_API_KEY` and a sender are configured,
  * and it does not lease packs when inert, so a config fix retries.
  */
@@ -200,6 +266,10 @@ export const sendAccessReviewNotices = internalAction({
     const from =
       process.env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? null;
     if (!apiKey || !from) {
+      await alertMissingEmailConfig(ctx, {
+        resendConfigured: Boolean(apiKey),
+        senderConfigured: Boolean(from),
+      });
       return { skipped: true, claimed: 0, sent: 0, failed: 0, reason: "email_not_configured" };
     }
 
