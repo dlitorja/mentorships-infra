@@ -131,6 +131,28 @@ describe("kajabiInboxSync", () => {
     expect(payload.rawText.trim().length).toBeGreaterThan(0);
   });
 
+  it("falls back to the send key when the receiving key is blank", async () => {
+    process.env.RESEND_RECEIVING_API_KEY = "";
+    process.env.RESEND_API_KEY = "send-key";
+    const auth: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: unknown, init?: RequestInit) => {
+        auth.push(String((init?.headers as Record<string, string>)?.Authorization));
+        return jsonResponse({ data: [] });
+      })
+    );
+
+    try {
+      await (kajabiInboxSync as any)({ step: inlineStep() });
+    } finally {
+      delete process.env.RESEND_RECEIVING_API_KEY;
+    }
+
+    expect(auth.length).toBeGreaterThan(0);
+    expect(auth.every((value) => value === "Bearer send-key")).toBe(true);
+  });
+
   it("alerts once when the Resend key cannot read received email", async () => {
     vi.stubGlobal(
       "fetch",

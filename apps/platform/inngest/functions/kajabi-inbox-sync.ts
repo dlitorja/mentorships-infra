@@ -43,8 +43,10 @@ function resendKey(): string {
   // Receiving mail needs a full-access Resend key. The sending key may be
   // send-only (the current failure mode: 401 restricted_api_key), so allow a
   // dedicated key without widening the send credential.
+  // `??` would select an empty string; the documented blank row must fall
+  // through to the send key.
   const key =
-    process.env.RESEND_RECEIVING_API_KEY ?? process.env.RESEND_API_KEY;
+    process.env.RESEND_RECEIVING_API_KEY || process.env.RESEND_API_KEY;
   if (!key) {
     throw new Error("kajabi-inbox-sync: RESEND_API_KEY is not configured");
   }

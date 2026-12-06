@@ -1,5 +1,6 @@
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { convexDeploymentTag } from "./opsAlerts";
 import { v } from "convex/values";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -87,6 +88,7 @@ export const runUnlinkedBuyerDigest = internalAction({
     }
 
     const webhook = process.env.ALERT_WEBHOOK_URL;
+    const deployment = convexDeploymentTag();
     const day = new Date().toISOString().slice(0, 10);
     const recorded = await ctx.runMutation(internal.opsAlerts.recordOpsAlert, {
       severity: "warning",
@@ -101,6 +103,8 @@ export const runUnlinkedBuyerDigest = internalAction({
         totalSeats: summary.totalSeats,
         truncated: summary.truncated,
         oldestAt: Number.isFinite(summary.oldestAt) ? summary.oldestAt : null,
+        environment: deployment.environment,
+        host: deployment.host,
       }),
     });
 
@@ -131,6 +135,7 @@ export const runUnlinkedBuyerDigest = internalAction({
       "⚠️ WARNING · onboarding.unlinked_buyers",
       `${summary.totalEmails} buyer(s) still have unclaimed packs (${summary.totalPacks} pack(s), ${summary.totalSeats} seat(s)).`,
       summary.truncated ? "List truncated — open Admin → Students." : "Open Admin → Students to link or send a claim email.",
+      `env: ${deployment.environment} · ${deployment.host}`,
     ].join("\n");
 
     try {
