@@ -105,6 +105,25 @@ describe("POST /api/admin/unlinked-buyers/link", () => {
     });
   });
 
+  it("maps the structured email-mismatch refusal", async () => {
+    findClerkUserMock.mockResolvedValue("user_other");
+    convexMock.mutation.mockRejectedValue(
+      new ConvexError({
+        code: "EMAIL_MISMATCH",
+        message: "Refusing to link: that account uses a different email address.",
+      })
+    );
+
+    const res = await POST(request({ email: "buyer@example.com" }));
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body).toEqual({
+      error: "Refusing to link: that account uses a different email address.",
+      code: "email_mismatch",
+    });
+  });
+
   it("rejects an invalid email", async () => {
     const res = await POST(request({ email: "not-an-email" }));
     expect(res.status).toBe(400);
