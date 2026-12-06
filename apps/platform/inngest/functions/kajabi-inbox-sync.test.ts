@@ -16,6 +16,9 @@ vi.mock("@/lib/observability", () => ({
   reportError: vi.fn().mockResolvedValue(undefined),
 }));
 
+const { sendOpsAlert } = vi.hoisted(() => ({ sendOpsAlert: vi.fn() }));
+vi.mock("@/lib/ops-alerts", () => ({ sendOpsAlert }));
+
 const { convexServerCall, FakeConvexServerCallError } = vi.hoisted(() => {
   class FakeConvexServerCallError extends Error {
     readonly status: number;
@@ -126,6 +129,54 @@ describe("kajabiInboxSync", () => {
     const payload = upserts[0][1] as { resendEmailId: string; rawText: string };
     expect(payload.resendEmailId).toBe("email-real");
     expect(payload.rawText.trim().length).toBeGreaterThan(0);
+  });
+
+  it("falls back to the send key when the receiving key is blank", async () => {
+    process.env.RESEND_RECEIVING_API_KEY = "";
+    process.env.RESEND_API_KEY = "send-key";
+    const auth: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: unknown, init?: RequestInit) => {
+        auth.push(String((init?.headers as Record<string, string>)?.Authorization));
+        return jsonResponse({ data: [] });
+      })
+    );
+
+    try {
+      await (kajabiInboxSync as any)({ step: inlineStep() });
+    } finally {
+      delete process.env.RESEND_RECEIVING_API_KEY;
+    }
+
+    expect(auth.length).toBeGreaterThan(0);
+    expect(auth.every((value) => value === "Bearer send-key")).toBe(true);
+  });
+
+  it("alerts once when the Resend key cannot read received email", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          {
+            statusCode: 401,
+            message: "This API key is restricted to only send emails",
+            name: "restricted_api_key",
+          },
+          401
+        )
+      )
+    );
+
+    await expect(
+      (kajabiInboxSync as any)({ step: inlineStep() })
+    ).rejects.toThrow(/401/);
+    expect(sendOpsAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "email.kajabi_inbox.auth",
+        dedupeKey: "email.kajabi_inbox.auth",
+      })
+    );
   });
 
   it("keeps processing after a message the endpoint permanently rejects", async () => {

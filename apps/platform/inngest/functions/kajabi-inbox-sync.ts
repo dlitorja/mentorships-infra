@@ -5,6 +5,7 @@ import {
 } from "@/lib/convex-server-call";
 import { parseKajabiPurchaseEmail } from "@/lib/kajabi/parse-purchase-email";
 import { reportError } from "@/lib/observability";
+import { sendOpsAlert } from "@/lib/ops-alerts";
 
 /**
  * Polls Resend for Kajabi purchase confirmations addressed to the support
@@ -39,7 +40,13 @@ type ReceivedEmailDetail = {
 };
 
 function resendKey(): string {
-  const key = process.env.RESEND_API_KEY;
+  // Receiving mail needs a full-access Resend key. The sending key may be
+  // send-only (the current failure mode: 401 restricted_api_key), so allow a
+  // dedicated key without widening the send credential.
+  // `??` would select an empty string; the documented blank row must fall
+  // through to the send key.
+  const key =
+    process.env.RESEND_RECEIVING_API_KEY || process.env.RESEND_API_KEY;
   if (!key) {
     throw new Error("kajabi-inbox-sync: RESEND_API_KEY is not configured");
   }
@@ -51,10 +58,22 @@ async function resendGet<T>(path: string): Promise<T> {
     headers: { Authorization: `Bearer ${resendKey()}` },
   });
   if (!res.ok) {
+    const detail = (await res.text()).slice(0, 200);
+    if (res.status === 401) {
+      // Once a day: the inbox cannot be read at all, so/admin never sees new
+      // Kajabi purchases. The most common cause is a send-only API key.
+      await sendOpsAlert({
+        severity: "warning",
+        event: "email.kajabi_inbox.auth",
+        message:
+          "Kajabi inbox sync cannot read received email: the Resend key is send-only. Add RESEND_RECEIVING_API_KEY with read access.",
+        source: "inngest:kajabi-inbox-sync",
+        dedupeKey: "email.kajabi_inbox.auth",
+        dedupeWindowMs: 24 * 60 * 60 * 1000,
+      });
+    }
     throw new Error(
-      `kajabi-inbox-sync: Resend ${path} returned ${res.status}: ${(
-        await res.text()
-      ).slice(0, 200)}`
+      `kajabi-inbox-sync: Resend ${path} returned ${res.status}: ${detail}`
     );
   }
   return (await res.json()) as T;
