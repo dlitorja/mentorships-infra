@@ -1,4 +1,5 @@
 import { internalAction, internalMutation } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { createNotification } from "./notificationsCenter";
@@ -26,13 +27,46 @@ const CLAIM_LEASE_MS = 15 * 60 * 1000;
 type ClaimedPack = {
   packId: Id<"sessionPacks">;
   userId: string;
-  /** Where the in-app notice belongs: the signed-in account when known. */
-  notifyUserId: string;
   remainingSessions: number;
   expiresAt: number | null;
   email: string | null;
   instructorName: string;
 };
+
+async function findUserForPack(
+  ctx: QueryCtx | MutationCtx,
+  pack: { userId: string }
+) {
+  const placeholderEmail = pack.userId.startsWith("email:")
+    ? pack.userId.slice("email:".length).trim()
+    : null;
+
+  const byUserId = await ctx.db
+    .query("users")
+    .withIndex("by_userId", (q) => q.eq("userId", pack.userId))
+    .first();
+  const byClerkId = await ctx.db
+    .query("users")
+    .withIndex("by_clerkId", (q) => q.eq("clerkId", pack.userId))
+    .first();
+  const byEmail = placeholderEmail
+    ? await ctx.db
+        .query("users")
+        .withIndex("by_email", (q) => q.eq("email", placeholderEmail))
+        .first()
+    : null;
+
+  return { user: byUserId ?? byClerkId ?? byEmail, placeholderEmail };
+}
+
+function notifyUserIdFor(
+  pack: { userId: string },
+  user: { userId?: string; clerkId?: string } | null
+): string {
+  if (user?.userId?.startsWith("user_")) return user.userId;
+  if (user?.clerkId?.startsWith("user_")) return user.clerkId;
+  return pack.userId;
+}
 
 type SendResult = {
   skipped: boolean;
@@ -82,40 +116,13 @@ export const claimDueAccessReviewPacks = internalMutation({
         accessReviewNoticeLastAttemptAt: now,
       });
 
-      const [byUserId, instructor] = await Promise.all([
-        ctx.db
-          .query("users")
-          .withIndex("by_userId", (q) => q.eq("userId", pack.userId))
-          .first(),
+      const [{ user, placeholderEmail }, instructor] = await Promise.all([
+        findUserForPack(ctx, pack),
         ctx.db.get(pack.instructorId),
       ]);
-      const placeholderEmail = pack.userId.startsWith("email:")
-        ? pack.userId.slice("email:".length).trim()
-        : null;
-      const byEmail = placeholderEmail
-        ? await ctx.db
-            .query("users")
-            .withIndex("by_email", (q) => q.eq("email", placeholderEmail))
-            .first()
-        : null;
-      const user =
-        byUserId ??
-        (await ctx.db
-          .query("users")
-          .withIndex("by_clerkId", (q) => q.eq("clerkId", pack.userId))
-          .first()) ??
-        byEmail;
-      const notifyUserId =
-        user?.userId?.startsWith("user_")
-          ? user.userId
-          : user?.clerkId?.startsWith("user_")
-            ? user.clerkId
-            : pack.userId;
-
       claimed.push({
         packId: pack._id,
         userId: pack.userId,
-        notifyUserId,
         remainingSessions: pack.remainingSessions,
         expiresAt: pack.expiresAt ?? null,
         email: user?.email ?? placeholderEmail ?? null,
@@ -131,13 +138,17 @@ export const claimDueAccessReviewPacks = internalMutation({
 export const markAccessReviewNotified = internalMutation({
   args: {
     packId: v.id("sessionPacks"),
-    userId: v.string(),
     title: v.string(),
     body: v.string(),
   },
   handler: async (ctx, args) => {
+    // Re-resolve at write time: the buyer may have linked between the claim
+    // and the send, in which case the pack now belongs to a Clerk id.
+    const pack = await ctx.db.get(args.packId);
+    if (!pack) return;
+    const { user } = await findUserForPack(ctx, pack);
     await createNotification(ctx, {
-      userId: args.userId,
+      userId: notifyUserIdFor(pack, user),
       kind: "access_review",
       title: args.title,
       body: args.body,
@@ -273,7 +284,6 @@ export const sendAccessReviewNotices = internalAction({
 
       await ctx.runMutation(internal.accessReviewNotices.markAccessReviewNotified, {
         packId: pack.packId,
-        userId: pack.notifyUserId,
         title,
         body,
       });

@@ -43,18 +43,14 @@ export const getUserActiveSessionPacks = query({
     if (!user || user.subject !== args.userId) {
       return [];
     }
-    const now = Date.now();
+    // Sessions never expire (D-2): the date is an access review, not a
+    // deadline, so a pack past it with sessions left stays bookable.
     const packs = await ctx.db
       .query("sessionPacks")
       .withIndex("by_userId_status_expiresAt", (q) =>
         q.eq("userId", args.userId).eq("status", "active")
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("expiresAt"), undefined),
-          q.gt(q.field("expiresAt"), now)
-        )
-      )
+      .filter((q) => q.gt(q.field("remainingSessions"), 0))
       .collect();
 
     const uniqueInstructorIds = [...new Set(packs.map((pack) => pack.instructorId))];
@@ -89,19 +85,14 @@ export const getUserSessionPacksWithInstructors = query({
 
     const limit = args.limit ?? 100;
     const offset = args.offset ?? 0;
-    const now = Date.now();
 
+    // Same D-2 rule as getUserActiveSessionPacks: no date filter.
     const packs = await ctx.db
       .query("sessionPacks")
       .withIndex("by_userId_status_expiresAt", (q) =>
         q.eq("userId", args.userId).eq("status", "active")
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("expiresAt"), undefined),
-          q.gt(q.field("expiresAt"), now)
-        )
-      )
+      .filter((q) => q.gt(q.field("remainingSessions"), 0))
       .collect();
 
     const sortedPacks = packs.sort((a, b) => b._creationTime - a._creationTime);
@@ -163,18 +154,14 @@ export const getUserTotalRemainingSessions = query({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const now = Date.now();
+    // Sessions never expire (D-2): the date is an access review, not a
+    // deadline, so a pack past it with sessions left stays bookable.
     const packs = await ctx.db
       .query("sessionPacks")
       .withIndex("by_userId_status_expiresAt", (q) =>
         q.eq("userId", args.userId).eq("status", "active")
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("expiresAt"), undefined),
-          q.gt(q.field("expiresAt"), now)
-        )
-      )
+      .filter((q) => q.gt(q.field("remainingSessions"), 0))
       .collect();
 
     const total = packs.reduce((sum, pack) => sum + (pack.remainingSessions || 0), 0);
