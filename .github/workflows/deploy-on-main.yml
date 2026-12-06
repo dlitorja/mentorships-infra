@@ -171,6 +171,64 @@ jobs:
           node .github/scripts/verify-production-alias.mjs \
             --sha "$SHA" \
             --team "$VERCEL_ORG_ID" \
+            --result-file /tmp/alias-results.json \
             --project prj_Qcxbu6iZDxeUibBLGaydhOQ916pB --alias dev.mentorships.huckleberry.art \
             --project prj_3AXi02hFnBrl5ImGeC2X8HMxLuM2 --alias mentorships.huckleberry.art \
             --project prj_WUv8tG5QpcdpnQheQeBdUQXnooAF --alias drive.huckleberry.art
+
+      # The alias check above only proves the custom domain points at the
+      # commit's deployment. On 2026-12-05 a READY, alias-correct platform
+      # deployment returned 500 on every route because the build inlined a
+      # malformed Clerk publishable key; the workflow stayed green while
+      # production was down. This gate polls the platform health endpoint until
+      # it reports healthy on this exact commit, and fails the run otherwise.
+      - name: Verify production health
+        env:
+          HEALTH_URL: https://dev.mentorships.huckleberry.art/api/health
+          SHA: ${{ steps.ctx.outputs.sha }}
+          ALIAS_RESULTS: /tmp/alias-results.json
+          PLATFORM_PROJECT_ID: prj_Qcxbu6iZDxeUibBLGaydhOQ916pB
+        run: |
+          set -euo pipefail
+          # The alias step can legitimately skip the platform: a commit that
+          # does not touch apps/platform produces no build, and a superseded run
+          # leaves the domain on a newer deployment. Neither should be checked
+          # against this SHA.
+          skip=$(node -e '
+            const fs = require("fs");
+            try {
+              const results = JSON.parse(fs.readFileSync(process.env.ALIAS_RESULTS, "utf8"));
+              const platform = results.find((r) => r.project === process.env.PLATFORM_PROJECT_ID);
+              process.stdout.write(platform?.skipped === true ? "yes" : "no");
+            } catch {
+              process.stdout.write("unknown");
+            }
+          ')
+          if [ "$skip" = "yes" ]; then
+            echo "Platform build was intentionally skipped or superseded; health gate not applicable."
+            exit 0
+          fi
+          if [ "$skip" = "unknown" ]; then
+            echo "::warning::No alias results file; enforcing the health gate anyway."
+          fi
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 15 "$HEALTH_URL" || true)
+            if [ "$code" = "200" ] && node -e '
+              const fs = require("fs");
+              try {
+                const body = JSON.parse(fs.readFileSync("/tmp/health.json", "utf8"));
+                const healthy = body?.success === true && body?.data?.status === "healthy";
+                const sameCommit = String(body?.data?.commit || "").startsWith(process.env.SHA);
+                process.exit(healthy && sameCommit ? 0 : 1);
+              } catch {
+                process.exit(1);
+              }
+            '; then
+              echo "Production health OK on $SHA (attempt $attempt)"
+              exit 0
+            fi
+            echo "attempt $attempt: http=${code} body=$(head -c 200 /tmp/health.json 2>/dev/null || true)"
+            sleep 15
+          done
+          echo "::error::Production /api/health did not report healthy on $SHA after 5 minutes"
+          exit 1

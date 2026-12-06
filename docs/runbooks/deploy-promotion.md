@@ -159,3 +159,17 @@ that is not verified is an unverified deploy.
   **Production only**, give Preview its own Inngest environment/signing key (or
   remove the Preview integration), remove duplicate installations, then resync
   the app. Re-check the URL after the next Preview deploy.
+- **Production deploys are READY but every route is 500:** the alias check
+  passes because the domain points at the commit; the runtime is what failed.
+  `deploy-on-main.yml` now ends with **Verify production health**, which polls
+  `/api/health` until it reports `healthy` **on this exact commit** and fails
+  the run after 5 minutes otherwise. The 2026-12-05 incident was a malformed
+  Production `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` (valid-looking `pk_live_`
+  prefix, one character short) baked into the build; Clerk init threw on every
+  route. Env changes are inert until the next build, so the bad value only
+  surfaced on the following deploy.
+- **After splitting or recreating any `NEXT_PUBLIC_*` value:** env edits do
+  not affect existing deployments (the value is inlined at build time). Compare
+  the new row against the source dashboard value (prefix and length), then
+  trigger a build and check `/api/health` before calling the split done. A
+  malformed publishable key fails only at Clerk init, not at `next build`.
