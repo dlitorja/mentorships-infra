@@ -3,6 +3,7 @@ import {
   convexServerCall,
   resolveConvexBaseUrl,
 } from "@/lib/convex-server-call";
+import { resolveFrom } from "../../../../../../packages/emails/src/envelope";
 
 /**
  * GET /api/health/email
@@ -24,11 +25,11 @@ type ConvexEmailConfig = {
 function webConfig(): ConvexEmailConfig {
   return {
     resendConfigured: Boolean(process.env.RESEND_API_KEY),
-    senderConfigured: Boolean(
-      process.env.EMAIL_FROM_TRANSACTIONAL ||
-        process.env.EMAIL_FROM ||
-        process.env.EMAIL_FROM_STAGING
-    ),
+    // The shared resolver, so this cannot drift from sendEmail again. It
+    // applies the staging override first (VERCEL_ENV=staging →
+    // EMAIL_FROM_STAGING, even for transactional mail); `!from` treats an
+    // empty string as unconfigured.
+    senderConfigured: Boolean(resolveFrom("transactional")),
   };
 }
 

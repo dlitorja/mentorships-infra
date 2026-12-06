@@ -61,6 +61,45 @@ describe("GET /api/health/email", () => {
     });
   });
 
+  it("reports an empty transactional sender as unconfigured", async () => {
+    setEnv({
+      CONVEX_HTTP_KEY: "test-key",
+      RESEND_API_KEY: "re_test",
+      EMAIL_FROM_TRANSACTIONAL: "",
+      EMAIL_FROM: "hello@example.com",
+    });
+    convexServerCall.mockResolvedValue({
+      resendConfigured: true,
+      senderConfigured: true,
+    });
+
+    const res = await GET();
+    const body = await res.json();
+
+    // `resolveFrom("transactional")` returns the empty string, and sendEmail
+    // treats that as not configured; the diagnostic must agree.
+    expect(body.data.web.senderConfigured).toBe(false);
+  });
+
+  it("does not count the staging sender as a transactional sender", async () => {
+    setEnv({
+      CONVEX_HTTP_KEY: "test-key",
+      RESEND_API_KEY: "re_test",
+      EMAIL_FROM_STAGING: "staging@example.com",
+    });
+    convexServerCall.mockResolvedValue({
+      resendConfigured: true,
+      senderConfigured: true,
+    });
+
+    const res = await GET();
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.web.senderConfigured).toBe(false);
+    expect(body.data.convex.senderConfigured).toBe(true);
+  });
+
   it("fails with the missing Convex sender", async () => {
     convexServerCall.mockResolvedValue({
       resendConfigured: true,
