@@ -188,6 +188,9 @@ jobs:
           SHA: ${{ steps.ctx.outputs.sha }}
           ALIAS_RESULTS: /tmp/alias-results.json
           PLATFORM_PROJECT_ID: prj_Qcxbu6iZDxeUibBLGaydhOQ916pB
+          PLATFORM_ALIAS: dev.mentorships.huckleberry.art
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
         run: |
           set -euo pipefail
           # The alias step can legitimately skip the platform: a commit that
@@ -211,24 +214,67 @@ jobs:
           if [ "$skip" = "unknown" ]; then
             echo "::warning::No alias results file; enforcing the health gate anyway."
           fi
-          for attempt in $(seq 1 20); do
-            code=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 15 "$HEALTH_URL" || true)
-            if [ "$code" = "200" ] && node -e '
+
+          # A newer release can move the alias while this older run polls. That
+          # is not a failure: re-run the alias verifier; if it reports the alias
+          # already serves a newer deployment, this run is superseded.
+          superseded() {
+            if [ -z "${VERCEL_TOKEN:-}" ]; then return 1; fi
+            node .github/scripts/verify-production-alias.mjs \
+              --sha "$SHA" --team "$VERCEL_ORG_ID" --result-file /tmp/recheck.json \
+              --project "$PLATFORM_PROJECT_ID" --alias "$PLATFORM_ALIAS" \
+              >/dev/null 2>&1 || true
+            local result
+            result=$(node -e '
               const fs = require("fs");
               try {
-                const body = JSON.parse(fs.readFileSync("/tmp/health.json", "utf8"));
-                const healthy = body?.success === true && body?.data?.status === "healthy";
-                const sameCommit = String(body?.data?.commit || "").startsWith(process.env.SHA);
-                process.exit(healthy && sameCommit ? 0 : 1);
+                const first = JSON.parse(fs.readFileSync("/tmp/recheck.json", "utf8"))[0];
+                process.stdout.write(first?.skipped === true ? "yes" : "no");
               } catch {
-                process.exit(1);
+                process.stdout.write("no");
               }
-            '; then
-              echo "Production health OK on $SHA (attempt $attempt)"
-              exit 0
+            ')
+            [ "$result" = "yes" ]
+          }
+
+          # Hard 5-minute wall-clock budget: each request has a 10 s timeout and
+          # the sleep is clamped to the remaining time, so the step cannot run
+          # for ten minutes.
+          deadline=$((SECONDS + 300))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            state=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 10 "$HEALTH_URL" 2>/dev/null || true)
+            state=${state:-000}
+            if [ "$state" = "200" ]; then
+              verdict=$(node -e '
+                const fs = require("fs");
+                try {
+                  const body = JSON.parse(fs.readFileSync("/tmp/health.json", "utf8"));
+                  const healthy = body?.success === true && body?.data?.status === "healthy";
+                  if (!healthy) {
+                    process.stdout.write("unhealthy");
+                  } else if (String(body?.data?.commit || "").startsWith(process.env.SHA)) {
+                    process.stdout.write("ours");
+                  } else {
+                    process.stdout.write("superseded");
+                  }
+                } catch {
+                  process.stdout.write("unhealthy");
+                }
+              ')
+              if [ "$verdict" = "ours" ]; then
+                echo "Production health OK on $SHA"
+                exit 0
+              fi
+              if [ "$verdict" = "superseded" ] && superseded; then
+                echo "Alias now serves a newer deployment; this run is superseded."
+                exit 0
+              fi
             fi
-            echo "attempt $attempt: http=${code} body=$(head -c 200 /tmp/health.json 2>/dev/null || true)"
-            sleep 15
+            remaining=$((deadline - SECONDS))
+            echo "attempt: http=${state} verdict=${verdict:-n/a} remaining=${remaining}s body=$(head -c 200 /tmp/health.json 2>/dev/null || true)"
+            [ "$remaining" -le 0 ] && break
+            if [ "$remaining" -lt 15 ]; then sleep "$remaining"; else sleep 15; fi
           done
-          echo "::error::Production /api/health did not report healthy on $SHA after 5 minutes"
+
+          echo "::error::Production /api/health did not report healthy on $SHA within 5 minutes"
           exit 1
