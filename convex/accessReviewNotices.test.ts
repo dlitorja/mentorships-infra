@@ -6,13 +6,19 @@ import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 const originalFetch = global.fetch;
-const envKeys = ["RESEND_API_KEY", "EMAIL_FROM_TRANSACTIONAL", "EMAIL_FROM"] as const;
+const envKeys = [
+  "RESEND_API_KEY",
+  "EMAIL_FROM_TRANSACTIONAL",
+  "EMAIL_FROM",
+  "ALERT_WEBHOOK_URL",
+] as const;
 const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
 
 beforeEach(() => {
   process.env.RESEND_API_KEY = "re_test";
   process.env.EMAIL_FROM_TRANSACTIONAL = "hello@example.com";
   delete process.env.EMAIL_FROM;
+  delete process.env.ALERT_WEBHOOK_URL;
 });
 
 afterEach(() => {
@@ -212,6 +218,24 @@ test("config drift delivers one alert when the webhook is configured", async () 
   // A second run inside the day dedupes.
   await t.action(internal.accessReviewNotices.sendAccessReviewNotices, {});
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test("an empty transactional sender falls through to EMAIL_FROM", async () => {
+  process.env.EMAIL_FROM_TRANSACTIONAL = "";
+  process.env.EMAIL_FROM = "hello@example.com";
+  const t = convexTest(schema, modules);
+  await seedDuePack(t);
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  const result = await t.action(
+    internal.accessReviewNotices.sendAccessReviewNotices,
+    {}
+  );
+  expect(result).toMatchObject({ skipped: false, sent: 1, failed: 0 });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const alerts = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
+  expect(alerts).toHaveLength(0);
 });
 
 test("a pack without sessions, with a future date, or deleted is ignored", async () => {
