@@ -85,6 +85,92 @@ test("deplete + backdate build the pre-sweep expired state", async () => {
   expect(state?.groupInventory).toBe(0);
 });
 
+test("A6 expires once, then a refund leaves inventory alone (end to end)", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 2);
+
+  // A real purchase leaves a consumed hold; A6 returns that unit.
+  const { packId, orderId, paymentId } = await t.run(async (ctx) => {
+    const orderId = await ctx.db.insert("orders", {
+      userId: "email:buyer@example.com",
+      status: "paid",
+      provider: "stripe",
+      totalAmount: "5.00",
+      currency: "usd",
+    });
+    const paymentId = await ctx.db.insert("payments", {
+      orderId,
+      provider: "stripe",
+      providerPaymentId: "pi_fixture",
+      amount: "5.00",
+      currency: "usd",
+      status: "completed",
+    });
+    await ctx.db.insert("inventoryHolds", {
+      orderId,
+      instructorId,
+      mentorshipType: "oneOnOne",
+      status: "consumed",
+      expiresAt: Date.now() + 60 * 60 * 1000,
+      createdAt: Date.now() - 60 * 60 * 1000,
+      consumedAt: Date.now() - 30 * 60 * 1000,
+    });
+    const packId = await ctx.db.insert("sessionPacks", {
+      userId: "email:buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 2,
+      purchasedAt: Date.now() - 10 * 24 * 60 * 60 * 1000,
+      expiresAt: Date.now() + 10 * 24 * 60 * 60 * 1000,
+      status: "active",
+      paymentId,
+    });
+    await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: "email:buyer@example.com",
+      sessionPackId: packId,
+      seatExpiresAt: Date.now() + 10 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    return { packId, orderId, paymentId };
+  });
+  expect(orderId).toBeTruthy();
+  expect(paymentId).toBeTruthy();
+
+  await t.mutation(internal.refundFixtures.depletePackForFixture, { packId });
+  await t.mutation(internal.refundFixtures.backdatePackExpiry, { packId });
+  await t.action(internal.sessions.checkSeatExpiration, {});
+
+  const afterExpiry = await t.query(
+    internal.refundFixtures.getRefundFixtureState,
+    { packId }
+  );
+  expect(afterExpiry?.pack.status).toBe("expired");
+  expect(afterExpiry?.seat?.status).toBe("released");
+  // The consumed hold's unit is returned exactly once.
+  expect(afterExpiry?.oneOnOneInventory).toBe(3);
+
+  const first = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: packId,
+  });
+  expect(first).toMatchObject({
+    inventoryRestored: false,
+    reason: "expired_seat_already_released",
+  });
+  const second = await t.mutation(internal.sessionPacks.closeOutRefund, {
+    sessionPackId: packId,
+  });
+  expect(second).toMatchObject({ alreadyClosed: true, inventoryRestored: false });
+
+  const afterRefund = await t.query(
+    internal.refundFixtures.getRefundFixtureState,
+    { packId }
+  );
+  expect(afterRefund?.oneOnOneInventory).toBe(3);
+  expect(afterRefund?.pack.status).toBe("refunded");
+});
+
 test("findFixturePacks resolves the guest purchase by email", async () => {
   process.env.TEST_FIXTURES_ENABLED = "true";
   const t = convexTest(schema, modules);
