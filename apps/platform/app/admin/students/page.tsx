@@ -20,6 +20,7 @@ import {
   type AdminUnlinkedBuyer,
 } from "@/lib/queries/api-client";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
+import { sessionPackStatusLabel } from "@/lib/session-pack-status";
 import {
   Dialog,
   DialogContent,
@@ -627,14 +628,12 @@ export default function StudentsPage(): React.JSX.Element {
                             return (
                               <Badge key={pack.id} variant={getStatusColor(pack.status)} className="text-xs">
                                 {pack.instructorName || pack.instructorId}:{" "}
-                                {pack.status === "refunded"
-                                  ? "Refunded"
-                                  : pack.status === "expired"
-                                    ? "Expired"
-                                    : `${pack.remainingSessions}/${pack.totalSessions} remaining`}
+                                {pack.status === "active" || pack.status === "depleted"
+                                  ? `${pack.remainingSessions}/${pack.totalSessions} remaining`
+                                  : sessionPackStatusLabel(pack.status)}
                                 {!closed &&
                                   pack.expiresAt &&
-                                  ` (expires ${new Date(pack.expiresAt).toLocaleDateString()})`}
+                                  ` (access review ${new Date(pack.expiresAt).toLocaleDateString()})`}
                               </Badge>
                             );
                           })}

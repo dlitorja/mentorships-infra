@@ -30,12 +30,6 @@ const INTERNAL_ONLY: ReadonlyArray<readonly [string, string, Visibility]> = [
   ["payments", "deletePayment", payments.deletePayment as Visibility],
   ["sessionPacks", "updateSessionPack", sessionPacks.updateSessionPack as Visibility],
   ["sessionPacks", "useSession", sessionPacks.useSession as Visibility],
-  ["sessionPacks", "expireSessionPack", sessionPacks.expireSessionPack as Visibility],
-  [
-    "sessionPacks",
-    "processExpiredSessionPacks",
-    sessionPacks.processExpiredSessionPacks as Visibility,
-  ],
   ["sessionPacks", "deleteSessionPack", sessionPacks.deleteSessionPack as Visibility],
 ];
 

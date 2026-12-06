@@ -358,7 +358,7 @@ function CheckoutContent(): React.JSX.Element {
                       <div className="space-y-1">
                         <h3 className="font-semibold">{product.title}</h3>
                         <p className="text-sm text-muted-foreground">
-                          {product.sessionsPerPack} sessions • Valid for {product.validityDays} days
+                          {product.sessionsPerPack} sessions • Use them at your own pace
                         </p>
                       </div>
                       <div className="text-right">
@@ -491,8 +491,8 @@ function CheckoutContent(): React.JSX.Element {
                     <span className="font-medium">{selectedProduct.sessionsPerPack}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">Valid for</span>
-                    <span className="font-medium">{selectedProduct.validityDays} days</span>
+                    <span className="text-muted-foreground">Access</span>
+                    <span className="font-medium">Use them at your own pace</span>
                   </div>
                   <div className="border-t pt-2 flex justify-between">
                     <span className="font-medium">Due Now</span>

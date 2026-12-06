@@ -408,38 +408,6 @@ export const refundSessionPackInternal = internalMutation({
   },
 });
 
-/** Marks a session pack as expired. */
-export const expireSessionPack = internalMutation({
-  args: { id: v.id("sessionPacks") },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.id, { status: "expired" });
-    return await ctx.db.get(args.id);
-  },
-});
-
-/** Bulk-updates all active packs past their expiration date to expired status. */
-export const processExpiredSessionPacks = internalMutation({
-  handler: async (ctx) => {
-    const now = Date.now();
-    const expiredPacks = await ctx.db
-      .query("sessionPacks")
-      .withIndex("by_status", (q) => q.eq("status", "active"))
-      .filter((q) => 
-        q.and(
-          q.neq(q.field("expiresAt"), undefined),
-          q.lt(q.field("expiresAt"), now)
-        )
-      )
-      .collect();
-    
-    for (const pack of expiredPacks) {
-      await ctx.db.patch(pack._id, { status: "expired" });
-    }
-    
-    return expiredPacks;
-  },
-});
-
 /** Soft-deletes a session pack by setting its deletedAt timestamp. */
 export const deleteSessionPack = internalMutation({
   args: { id: v.id("sessionPacks") },
