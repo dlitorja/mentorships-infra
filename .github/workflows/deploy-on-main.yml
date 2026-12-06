@@ -171,6 +171,7 @@ jobs:
           node .github/scripts/verify-production-alias.mjs \
             --sha "$SHA" \
             --team "$VERCEL_ORG_ID" \
+            --result-file /tmp/alias-results.json \
             --project prj_Qcxbu6iZDxeUibBLGaydhOQ916pB --alias dev.mentorships.huckleberry.art \
             --project prj_3AXi02hFnBrl5ImGeC2X8HMxLuM2 --alias mentorships.huckleberry.art \
             --project prj_WUv8tG5QpcdpnQheQeBdUQXnooAF --alias drive.huckleberry.art
@@ -185,8 +186,31 @@ jobs:
         env:
           HEALTH_URL: https://dev.mentorships.huckleberry.art/api/health
           SHA: ${{ steps.ctx.outputs.sha }}
+          ALIAS_RESULTS: /tmp/alias-results.json
+          PLATFORM_PROJECT_ID: prj_Qcxbu6iZDxeUibBLGaydhOQ916pB
         run: |
           set -euo pipefail
+          # The alias step can legitimately skip the platform: a commit that
+          # does not touch apps/platform produces no build, and a superseded run
+          # leaves the domain on a newer deployment. Neither should be checked
+          # against this SHA.
+          skip=$(node -e '
+            const fs = require("fs");
+            try {
+              const results = JSON.parse(fs.readFileSync(process.env.ALIAS_RESULTS, "utf8"));
+              const platform = results.find((r) => r.project === process.env.PLATFORM_PROJECT_ID);
+              process.stdout.write(platform?.skipped === true ? "yes" : "no");
+            } catch {
+              process.stdout.write("unknown");
+            }
+          ')
+          if [ "$skip" = "yes" ]; then
+            echo "Platform build was intentionally skipped or superseded; health gate not applicable."
+            exit 0
+          fi
+          if [ "$skip" = "unknown" ]; then
+            echo "::warning::No alias results file; enforcing the health gate anyway."
+          fi
           for attempt in $(seq 1 20); do
             code=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 15 "$HEALTH_URL" || true)
             if [ "$code" = "200" ] && node -e '
