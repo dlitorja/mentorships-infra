@@ -16,6 +16,7 @@ vi.mock("@/lib/convex-server-call", () => ({
 
 import {
   buildDiscordPayload,
+  deploymentTag,
   sanitizeAlertContext,
   sendOpsAlert,
 } from "./ops-alerts";
@@ -231,5 +232,48 @@ describe("alert payload", () => {
       message: "x".repeat(5000),
     });
     expect(payload.content.length).toBeLessThanOrEqual(1900);
+  });
+});
+
+
+describe("alert redaction and tagging", () => {
+  it("scrubs email addresses out of provider error text", () => {
+    const context = sanitizeAlertContext({
+      error: "Resend rejected buyer@example.com: mailbox unavailable",
+    });
+    expect(context).toContain("[email]");
+    expect(context).not.toContain("buyer@");
+  });
+
+  it("skips a blank preferred URL when tagging the host", () => {
+    const previous = {
+      url: process.env.NEXT_PUBLIC_URL,
+      app: process.env.APP_URL,
+      vercel: process.env.VERCEL_URL,
+      env: process.env.VERCEL_ENV,
+    };
+    process.env.NEXT_PUBLIC_URL = "";
+    process.env.APP_URL = "https://prod.example.com";
+    delete process.env.VERCEL_URL;
+    process.env.VERCEL_ENV = "production";
+    try {
+      expect(deploymentTag()).toEqual({
+        environment: "production",
+        host: "prod.example.com",
+      });
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        const name =
+          key === "url"
+            ? "NEXT_PUBLIC_URL"
+            : key === "app"
+              ? "APP_URL"
+              : key === "vercel"
+                ? "VERCEL_URL"
+                : "VERCEL_ENV";
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 });

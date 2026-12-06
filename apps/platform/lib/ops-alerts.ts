@@ -43,10 +43,15 @@ const SENSITIVE_KEY =
 const MAX_CONTEXT_CHARS = 1200;
 const MAX_CONTENT_CHARS = 1900;
 
+const EMAIL_IN_TEXT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
 function redact(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value === "string") {
-    return value.length > 300 ? `${value.slice(0, 300)}…` : value;
+    // Provider errors can echo the recipient. The domain is enough for
+    // diagnosis; the mailbox is not.
+    const scrubbed = value.replace(EMAIL_IN_TEXT, "[email]");
+    return scrubbed.length > 300 ? `${scrubbed.slice(0, 300)}…` : scrubbed;
   }
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (depth >= 4) return "[truncated]";
@@ -90,10 +95,11 @@ export function sanitizeAlertContext(
 export function deploymentTag(): { environment: string; host: string } {
   const environment =
     process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? "unknown";
+  // `||`, not `??`: a blank preferred row must not hide a usable fallback.
   const raw =
-    process.env.NEXT_PUBLIC_URL ??
-    process.env.APP_URL ??
-    process.env.VERCEL_URL ??
+    process.env.NEXT_PUBLIC_URL ||
+    process.env.APP_URL ||
+    process.env.VERCEL_URL ||
     "";
   let host = "unknown";
   if (raw) {
