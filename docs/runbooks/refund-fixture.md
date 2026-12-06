@@ -33,8 +33,12 @@ npx convex env set TEST_FIXTURES_ENABLED true
    ```bash
    npx convex run internal.refundFixtures.findFixturePacks '{"email":"<buyer@example.com>"}'
    ```
-   Copy `packId` and `inventory` (this is the **post-A6 expected** value).
-3. Deplete and backdate:
+   Copy `packId`, `mentorshipType`, `oneOnOneInventory` and `groupInventory`.
+   Use the count the product consumed (`oneOnOne` vs `group`); that is the
+   **post-A6 expected** value.
+3. Deplete and backdate. `depletePackForFixture` refuses a pack with a
+   scheduled session (the sweep would skip it), so cancel/complete any bookings
+   first:
    ```bash
    npx convex run internal.refundFixtures.depletePackForFixture '{"packId":"<packId>"}'
    npx convex run internal.refundFixtures.backdatePackExpiry '{"packId":"<packId>"}'
@@ -43,8 +47,8 @@ npx convex env set TEST_FIXTURES_ENABLED true
    ```bash
    npx convex run internal.sessions.checkSeatExpiration
    ```
-5. Assert the post-A6 state: pack `expired`, seat `released`, `inventory` =
-   the value from step 2.
+5. Assert the post-A6 state: pack `expired`, seat `released`, and the
+   relevant inventory count equal to step 2.
    ```bash
    npx convex run internal.refundFixtures.getRefundFixtureState '{"packId":"<packId>"}'
    ```
@@ -52,7 +56,7 @@ npx convex env set TEST_FIXTURES_ENABLED true
 7. Assert the refund did **not** move inventory or the seat:
    - pack `refunded`, `refundClosedAt` set
    - seat still `released`
-   - `inventory` unchanged from step 5
+   - the same inventory count unchanged from step 5
    - the refund result carries `inventoryRestored:false` and
      `reason:"expired_seat_already_released"`
 8. Retry the refund once: it must report `alreadyClosed:true` and change
@@ -67,10 +71,12 @@ npx convex env set TEST_FIXTURES_ENABLED true
 Same sequence with production credentials, one disposable **live** $5 purchase:
 
 1. `npx convex env set TEST_FIXTURES_ENABLED true` against production.
-2. Buy a real $5 pack as the agreed test buyer; note the inventory.
+2. Buy a real $5 pack as the agreed test buyer; note the inventory count used
+   by that product.
 3. `findFixturePacks`, `depletePackForFixture`, `backdatePackExpiry`.
 4. Run `checkSeatExpiration` manually (the hourly cron would also pick it up).
-5. Confirm pack `expired`, seat `released`, inventory +1 once.
+5. Confirm pack `expired`, seat `released`, and the relevant inventory count
+   +1 once.
 6. Refund via Admin (real Stripe refund); confirm inventory unchanged,
    `inventoryRestored:false`, reason, and an idempotent retry.
 7. `npx convex env unset TEST_FIXTURES_ENABLED` — **do not leave it set**.

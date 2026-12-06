@@ -49,6 +49,16 @@ export const depletePackForFixture = internalMutation({
       throw new Error("Pack is already refunded");
     }
 
+    const scheduled = await ctx.db
+      .query("sessions")
+      .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", pack._id))
+      .collect();
+    if (scheduled.some((session) => session.status === "scheduled")) {
+      throw new Error(
+        "Pack has scheduled sessions; the expiry sweep would skip it. Cancel or complete them first"
+      );
+    }
+
     const previous = {
       remainingSessions: pack.remainingSessions,
       status: pack.status,
@@ -128,9 +138,11 @@ export const findFixturePacks = internalQuery({
           purchasedAt: pack.purchasedAt,
           expiresAt: pack.expiresAt ?? null,
           refundClosedAt: pack.refundClosedAt ?? null,
+          mentorshipType: pack.mentorshipType ?? null,
           instructorId: pack.instructorId,
           instructorName: instructor?.name ?? null,
-          inventory: instructor?.oneOnOneInventory ?? 0,
+          oneOnOneInventory: instructor?.oneOnOneInventory ?? 0,
+          groupInventory: instructor?.groupInventory ?? 0,
         };
       })
     );
@@ -168,6 +180,7 @@ export const getRefundFixtureState = internalQuery({
         refundClosedAt: pack.refundClosedAt ?? null,
         carriedSessions: pack.carriedSessions ?? 0,
         rolledIntoPackId: pack.rolledIntoPackId ?? null,
+        mentorshipType: pack.mentorshipType ?? null,
       },
       seat: seat
         ? {
@@ -182,7 +195,8 @@ export const getRefundFixtureState = internalQuery({
         (workspace) =>
           workspace.endedAt === undefined && workspace.deletedAt === undefined
       ).length,
-      inventory: instructor?.oneOnOneInventory ?? 0,
+      oneOnOneInventory: instructor?.oneOnOneInventory ?? 0,
+      groupInventory: instructor?.groupInventory ?? 0,
     };
   },
 });

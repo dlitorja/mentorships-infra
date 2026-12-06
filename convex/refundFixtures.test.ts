@@ -81,7 +81,8 @@ test("deplete + backdate build the pre-sweep expired state", async () => {
   expect(state?.pack.status).toBe("depleted");
   expect(state?.pack.expiresAt).toBeLessThan(Date.now());
   // The sweep has not run yet, so the real hold is still consumed.
-  expect(state?.inventory).toBe(3);
+  expect(state?.oneOnOneInventory).toBe(3);
+  expect(state?.groupInventory).toBe(0);
 });
 
 test("findFixturePacks resolves the guest purchase by email", async () => {
@@ -99,8 +100,64 @@ test("findFixturePacks resolves the guest purchase by email", async () => {
     packId,
     userId: "email:buyer@example.com",
     status: "active",
-    inventory: 5,
+    oneOnOneInventory: 5,
+    groupInventory: 0,
   });
+});
+
+test("deplete refuses a pack with a scheduled session", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 1);
+  const packId = await seedPack(t, instructorId);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sessions", {
+      instructorId,
+      studentId: "email:buyer@example.com",
+      sessionPackId: packId,
+      scheduledAt: Date.now() + 24 * 60 * 60 * 1000,
+      status: "scheduled",
+      recordingConsent: false,
+    });
+  });
+
+  await expect(
+    t.mutation(internal.refundFixtures.depletePackForFixture, { packId })
+  ).rejects.toThrow(/scheduled sessions/);
+});
+
+test("snapshots report the group inventory for a group purchase", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await t.run(async (ctx) =>
+    ctx.db.insert("instructors", {
+      name: "Group Instructor",
+      oneOnOneInventory: 1,
+      groupInventory: 2,
+    })
+  );
+  const packId = await seedPack(t, instructorId, {
+    mentorshipType: "group",
+  });
+
+  const packs = await t.query(internal.refundFixtures.findFixturePacks, {
+    email: "buyer@example.com",
+  });
+  expect(packs[0]).toMatchObject({
+    mentorshipType: "group",
+    oneOnOneInventory: 1,
+    groupInventory: 2,
+  });
+
+  const state = await t.query(internal.refundFixtures.getRefundFixtureState, {
+    packId,
+  });
+  expect(state).toMatchObject({
+    oneOnOneInventory: 1,
+    groupInventory: 2,
+  });
+  expect(state?.pack.mentorshipType).toBe("group");
 });
 
 test("fixtures refuse an already refunded pack", async () => {
