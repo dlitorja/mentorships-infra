@@ -177,6 +177,9 @@ export default function PacksWithSessionsPage(): React.JSX.Element {
                   </td>
                   <td className="px-4 py-3">
                     {row.expiresAt ? formatDate(row.expiresAt) : "No date"}
+                    <div className="text-xs text-muted-foreground">
+                      access review
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <Badge variant={row.seatStatus === "active" ? "secondary" : "outline"}>

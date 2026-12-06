@@ -49,16 +49,14 @@ export function BookSessionForm({ packs, userId }: { packs: PackOption[]; userId
     },
   });
 
-  const now = Date.now();
-
+  // Sessions never expire (D-2): the access-review date is not a deadline, so
+  // a pack past it with sessions left stays bookable.
   const eligiblePacks = React.useMemo(
-    () => packs.filter((p) => {
-      const isActive = p.status === "active";
-      const hasSessions = p.remainingSessions > 0;
-      const notExpired = !p.expiresAt || new Date(p.expiresAt).getTime() > now;
-      return isActive && hasSessions && notExpired;
-    }),
-    [packs, now]
+    () =>
+      packs.filter(
+        (p) => p.status === "active" && p.remainingSessions > 0
+      ),
+    [packs]
   );
 
   const selectedPackId = form.getFieldValue("selectedPackId") as string;
@@ -189,7 +187,7 @@ export function BookSessionForm({ packs, userId }: { packs: PackOption[]; userId
                   {eligiblePacks.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.remainingSessions} remaining
-                      {p.expiresAt && ` (expires ${new Date(p.expiresAt).toLocaleDateString()})`}
+                      {p.expiresAt && ` (access review ${new Date(p.expiresAt).toLocaleDateString()})`}
                     </option>
                   ))}
                 </select>

@@ -1,5 +1,6 @@
 "use client";
 
+import { sessionPackStatusLabel } from "@/lib/session-pack-status";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getInstructorStudentDetails } from "@/lib/queries/api-client";
@@ -87,7 +88,7 @@ export function StudentDetail({ studentId }: StudentDetailProps) {
                   sessionPack.status === "expired" ? "destructive" : "outline"
                 }
               >
-                {sessionPack.status}
+                {sessionPackStatusLabel(sessionPack.status)}
               </Badge>
             )}
           </div>

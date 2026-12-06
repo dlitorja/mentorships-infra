@@ -20,6 +20,7 @@ import {
 import { Loader2, Minus, Plus, Calendar, ChevronRight, Search, ArrowUpDown, AlertTriangle } from "lucide-react";
 import { ApiRoutes } from "@/lib/routes";
 import { ApiFetchError, apiFetch, updateSessionPack } from "@/lib/queries/api-client";
+import { sessionPackStatusLabel } from "@/lib/session-pack-status";
 import { ClerkUserIdCell } from "@/components/admin/clerk-user-id-cell";
 import { getClerkDashboardUserUrl } from "@/lib/clerk-dashboard-url";
 
@@ -371,7 +372,7 @@ export default function InstructorStudentsPage() {
                       </div>
                       <div className="flex items-center gap-3 mt-2">
                         <Badge variant={getStatusColor(student.status, student.remainingSessions)}>
-                          {student.status}
+                          {sessionPackStatusLabel(student.status)}
                         </Badge>
                         <span className="text-sm text-muted-foreground">
                           {student.completedSessionCount} of {student.totalSessions} sessions used
@@ -471,7 +472,7 @@ export default function InstructorStudentsPage() {
 
                   {student.expiresAt && (
                     <div className="mt-3 text-sm text-muted-foreground">
-                      Expires: {new Date(student.expiresAt).toLocaleDateString()}
+                      Access review: {new Date(student.expiresAt).toLocaleDateString()}
                     </div>
                   )}
                 </CardContent>
