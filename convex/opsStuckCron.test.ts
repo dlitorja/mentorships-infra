@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
+import { convexDeploymentTag } from "./opsAlerts";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -89,4 +90,29 @@ test("a missing webhook is recorded as undelivered, not lost", async () => {
   expect(rows[0].delivered).toBe(false);
   expect(rows[0].deliveryError).toBe("ALERT_WEBHOOK_URL not configured");
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+
+test("the Convex alert tag skips blank values", () => {
+  const previous = {
+    url: process.env.NEXT_PUBLIC_URL,
+    app: process.env.APP_URL,
+    site: process.env.CONVEX_SITE_URL,
+  };
+  process.env.NEXT_PUBLIC_URL = "";
+  process.env.APP_URL = "https://prod.example.com";
+  delete process.env.CONVEX_SITE_URL;
+  try {
+    expect(convexDeploymentTag()).toEqual({
+      environment: "convex",
+      host: "prod.example.com",
+    });
+  } finally {
+    if (previous.url === undefined) delete process.env.NEXT_PUBLIC_URL;
+    else process.env.NEXT_PUBLIC_URL = previous.url;
+    if (previous.app === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = previous.app;
+    if (previous.site === undefined) delete process.env.CONVEX_SITE_URL;
+    else process.env.CONVEX_SITE_URL = previous.site;
+  }
 });

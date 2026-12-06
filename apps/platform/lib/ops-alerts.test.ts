@@ -16,6 +16,7 @@ vi.mock("@/lib/convex-server-call", () => ({
 
 import {
   buildDiscordPayload,
+  deploymentTag,
   sanitizeAlertContext,
   sendOpsAlert,
 } from "./ops-alerts";
@@ -76,6 +77,38 @@ describe("sendOpsAlert", () => {
       "/ops-alerts/mark-delivered",
       { id: "a1", delivered: true, error: undefined }
     );
+  });
+
+  it("tags every alert with the deployment environment and host", async () => {
+    const previousEnv = process.env.VERCEL_ENV;
+    const previousUrl = process.env.NEXT_PUBLIC_URL;
+    process.env.VERCEL_ENV = "preview";
+    process.env.NEXT_PUBLIC_URL = "https://staging.example.com";
+    convexServerCall
+      .mockResolvedValueOnce({ recorded: true, deduped: false, alertId: "a1" })
+      .mockResolvedValueOnce({ updated: true });
+    const fetchMock = mockFetch();
+
+    try {
+      await sendOpsAlert({
+        severity: "warning",
+        event: "test.environment",
+        message: "which deploy?",
+      });
+    } finally {
+      if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousEnv;
+      if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_URL;
+      else process.env.NEXT_PUBLIC_URL = previousUrl;
+    }
+
+    const record = convexServerCall.mock.calls[0][1] as { context: string };
+    expect(JSON.parse(record.context)).toMatchObject({
+      environment: "preview",
+      host: "staging.example.com",
+    });
+    const body = (fetchMock.mock.calls[0][1] as RequestInit).body as string;
+    expect(body).toContain("staging.example.com");
   });
 
   it("does not deliver a deduped alert", async () => {
@@ -199,5 +232,48 @@ describe("alert payload", () => {
       message: "x".repeat(5000),
     });
     expect(payload.content.length).toBeLessThanOrEqual(1900);
+  });
+});
+
+
+describe("alert redaction and tagging", () => {
+  it("scrubs email addresses out of provider error text", () => {
+    const context = sanitizeAlertContext({
+      error: "Resend rejected buyer@example.com: mailbox unavailable",
+    });
+    expect(context).toContain("[email]");
+    expect(context).not.toContain("buyer@");
+  });
+
+  it("skips a blank preferred URL when tagging the host", () => {
+    const previous = {
+      url: process.env.NEXT_PUBLIC_URL,
+      app: process.env.APP_URL,
+      vercel: process.env.VERCEL_URL,
+      env: process.env.VERCEL_ENV,
+    };
+    process.env.NEXT_PUBLIC_URL = "";
+    process.env.APP_URL = "https://prod.example.com";
+    delete process.env.VERCEL_URL;
+    process.env.VERCEL_ENV = "production";
+    try {
+      expect(deploymentTag()).toEqual({
+        environment: "production",
+        host: "prod.example.com",
+      });
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        const name =
+          key === "url"
+            ? "NEXT_PUBLIC_URL"
+            : key === "app"
+              ? "APP_URL"
+              : key === "vercel"
+                ? "VERCEL_URL"
+                : "VERCEL_ENV";
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
   });
 });

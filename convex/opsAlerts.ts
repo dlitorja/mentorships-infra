@@ -22,6 +22,29 @@ export const alertSeverity = v.union(
 
 const DEFAULT_DEDUPE_WINDOW_MS = 30 * 60 * 1000;
 
+/**
+ * Which Convex deployment raised a direct Discord alert. Convex does not see
+ * VERCEL_ENV; the configured app host is the discriminator between staging and
+ * production, matching the app-side `deploymentTag`.
+ */
+export function convexDeploymentTag(): { environment: string; host: string } {
+  // `||`, not `??`: a blank preferred row must not hide a usable fallback.
+  const raw =
+    process.env.NEXT_PUBLIC_URL ||
+    process.env.APP_URL ||
+    process.env.CONVEX_SITE_URL ||
+    "";
+  let host = "unknown";
+  if (raw) {
+    try {
+      host = new URL(raw.startsWith("http") ? raw : `https://${raw}`).host;
+    } catch {
+      host = "unknown";
+    }
+  }
+  return { environment: "convex", host };
+}
+
 export const recordOpsAlert = internalMutation({
   args: {
     severity: alertSeverity,
@@ -223,6 +246,7 @@ export const runStuckFulfilmentAlert = internalAction({
     }
 
     const webhook = process.env.ALERT_WEBHOOK_URL;
+    const deployment = convexDeploymentTag();
     const pageSize = 50;
     let checked = 0;
     let alerted = 0;
@@ -253,6 +277,8 @@ export const runStuckFulfilmentAlert = internalAction({
               fulfilmentError: order.fulfilmentError,
               paidAt: order.createdAt,
               fulfilmentUpdatedAt: order.fulfilmentUpdatedAt,
+              environment: deployment.environment,
+              host: deployment.host,
             }),
           }
         );
@@ -273,6 +299,7 @@ export const runStuckFulfilmentAlert = internalAction({
           `Paid order ${order.id} has not finished fulfilment.`,
           `provider: ${order.provider}`,
           `state: ${order.fulfilmentState ?? "unknown"}`,
+          `env: ${deployment.environment} · ${deployment.host}`,
         ].join("\n");
 
         try {

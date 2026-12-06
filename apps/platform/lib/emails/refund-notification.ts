@@ -102,6 +102,8 @@ export async function sendRefundNotification({
     refundAmount,
   });
 
+  let toDomain = "unknown";
+
   try {
     const order = await convexServerCall<{ userId?: string } | null>(
       "/orders/get-by-id-internal",
@@ -130,6 +132,7 @@ export async function sendRefundNotification({
     }
 
     if (!email) return { sent: false, skipped: "no_email" };
+    toDomain = email.includes("@") ? email.split("@")[1] : "unknown";
 
     const instructorName = sessionPack?.instructorId
       ? await convexServerCall<string | null>("/instructors/get-name-by-id", {
@@ -187,7 +190,16 @@ export async function sendRefundNotification({
         source,
         entityId: payment._id,
         dedupeKey: alertKey,
-        context: { paymentId: payment._id, orderId: payment.orderId, provider },
+        context: {
+          paymentId: payment._id,
+          orderId: payment.orderId,
+          provider,
+          toDomain,
+          error:
+            "error" in result
+              ? result.error.slice(0, 200)
+              : "skipped:" + result.reason,
+        },
       });
     }
 
@@ -216,7 +228,16 @@ export async function sendRefundNotification({
       source,
       entityId: payment._id,
       dedupeKey: alertKey,
-      context: { paymentId: payment._id, orderId: payment.orderId, provider },
+      context: {
+        paymentId: payment._id,
+        orderId: payment.orderId,
+        provider,
+        toDomain,
+        error:
+          error instanceof Error
+            ? error.message.slice(0, 200)
+            : "unknown_error",
+      },
     });
     return { sent: false };
   }

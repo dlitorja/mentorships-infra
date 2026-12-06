@@ -43,10 +43,15 @@ const SENSITIVE_KEY =
 const MAX_CONTEXT_CHARS = 1200;
 const MAX_CONTENT_CHARS = 1900;
 
+const EMAIL_IN_TEXT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
 function redact(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value === "string") {
-    return value.length > 300 ? `${value.slice(0, 300)}…` : value;
+    // Provider errors can echo the recipient. The domain is enough for
+    // diagnosis; the mailbox is not.
+    const scrubbed = value.replace(EMAIL_IN_TEXT, "[email]");
+    return scrubbed.length > 300 ? `${scrubbed.slice(0, 300)}…` : scrubbed;
   }
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (depth >= 4) return "[truncated]";
@@ -80,6 +85,31 @@ export function sanitizeAlertContext(
   } catch {
     return null;
   }
+}
+
+/**
+ * Which deployment raised this alert. Staging and production share the Discord
+ * channel, and both run with `VERCEL_ENV=preview` for the staging custom
+ * environment — the host is the discriminator an operator actually needs.
+ */
+export function deploymentTag(): { environment: string; host: string } {
+  const environment =
+    process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? "unknown";
+  // `||`, not `??`: a blank preferred row must not hide a usable fallback.
+  const raw =
+    process.env.NEXT_PUBLIC_URL ||
+    process.env.APP_URL ||
+    process.env.VERCEL_URL ||
+    "";
+  let host = "unknown";
+  if (raw) {
+    try {
+      host = new URL(raw.startsWith("http") ? raw : `https://${raw}`).host;
+    } catch {
+      host = "unknown";
+    }
+  }
+  return { environment, host };
 }
 
 const SEVERITY_PREFIX: Record<OpsAlertSeverity, string> = {
@@ -148,6 +178,12 @@ async function markDelivered(
 
 export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> {
   let alertId: string | null = null;
+  // Tag centrally so every call site (and every existing alert) says which
+  // deployment it came from without each caller remembering to.
+  const taggedArgs: OpsAlertArgs = {
+    ...args,
+    context: { ...deploymentTag(), ...args.context },
+  };
 
   try {
     const record = await convexServerCall<{
@@ -158,11 +194,11 @@ export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> 
       severity: args.severity,
       event: args.event,
       dedupeKey: resolveDedupeKey(args),
-      message: args.message.slice(0, 1000),
-      source: args.source,
-      entityId: args.entityId,
-      context: sanitizeAlertContext(args.context) ?? undefined,
-      dedupeWindowMs: args.dedupeWindowMs,
+      message: taggedArgs.message.slice(0, 1000),
+      source: taggedArgs.source,
+      entityId: taggedArgs.entityId,
+      context: sanitizeAlertContext(taggedArgs.context) ?? undefined,
+      dedupeWindowMs: taggedArgs.dedupeWindowMs,
     });
 
     if (!record.recorded) {
@@ -187,7 +223,7 @@ export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> 
     const response = await fetch(webhook, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildDiscordPayload(args)),
+      body: JSON.stringify(buildDiscordPayload(taggedArgs)),
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
