@@ -172,6 +172,9 @@ export async function POST(req: NextRequest) {
   }
 
   let event: Stripe.Event;
+  const stripeMode = process.env.STRIPE_SECRET_KEY?.startsWith("sk_live")
+    ? "live"
+    : "test";
 
   try {
     event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
@@ -181,13 +184,17 @@ export async function POST(req: NextRequest) {
       error: err,
       message: "Webhook signature verification failed",
       level: "error",
-      context: { signature: signature?.slice(0, 20) + "..." },
+      context: {
+        signature: signature?.slice(0, 20) + "...",
+        stripeMode,
+      },
     });
     await sendOpsAlert({
       severity: "warning",
       event: "stripe.webhook.signature_invalid",
-      message: "Stripe rejected a webhook signature; check the webhook secret/mode",
+      message: `Stripe rejected a webhook signature; this host uses ${stripeMode} keys — check that the matching ${stripeMode}-mode endpoint points here and its secret is current`,
       source: "webhooks/stripe",
+      context: { stripeMode },
       // One alert per secret problem, not per forged request.
       dedupeKey: "stripe.webhook.signature_invalid",
     });

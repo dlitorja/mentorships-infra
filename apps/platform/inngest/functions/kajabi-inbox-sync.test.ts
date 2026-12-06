@@ -16,6 +16,9 @@ vi.mock("@/lib/observability", () => ({
   reportError: vi.fn().mockResolvedValue(undefined),
 }));
 
+const { sendOpsAlert } = vi.hoisted(() => ({ sendOpsAlert: vi.fn() }));
+vi.mock("@/lib/ops-alerts", () => ({ sendOpsAlert }));
+
 const { convexServerCall, FakeConvexServerCallError } = vi.hoisted(() => {
   class FakeConvexServerCallError extends Error {
     readonly status: number;
@@ -126,6 +129,32 @@ describe("kajabiInboxSync", () => {
     const payload = upserts[0][1] as { resendEmailId: string; rawText: string };
     expect(payload.resendEmailId).toBe("email-real");
     expect(payload.rawText.trim().length).toBeGreaterThan(0);
+  });
+
+  it("alerts once when the Resend key cannot read received email", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          {
+            statusCode: 401,
+            message: "This API key is restricted to only send emails",
+            name: "restricted_api_key",
+          },
+          401
+        )
+      )
+    );
+
+    await expect(
+      (kajabiInboxSync as any)({ step: inlineStep() })
+    ).rejects.toThrow(/401/);
+    expect(sendOpsAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: "email.kajabi_inbox.auth",
+        dedupeKey: "email.kajabi_inbox.auth",
+      })
+    );
   });
 
   it("keeps processing after a message the endpoint permanently rejects", async () => {

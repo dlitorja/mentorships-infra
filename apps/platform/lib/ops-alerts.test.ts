@@ -78,6 +78,38 @@ describe("sendOpsAlert", () => {
     );
   });
 
+  it("tags every alert with the deployment environment and host", async () => {
+    const previousEnv = process.env.VERCEL_ENV;
+    const previousUrl = process.env.NEXT_PUBLIC_URL;
+    process.env.VERCEL_ENV = "preview";
+    process.env.NEXT_PUBLIC_URL = "https://staging.example.com";
+    convexServerCall
+      .mockResolvedValueOnce({ recorded: true, deduped: false, alertId: "a1" })
+      .mockResolvedValueOnce({ updated: true });
+    const fetchMock = mockFetch();
+
+    try {
+      await sendOpsAlert({
+        severity: "warning",
+        event: "test.environment",
+        message: "which deploy?",
+      });
+    } finally {
+      if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousEnv;
+      if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_URL;
+      else process.env.NEXT_PUBLIC_URL = previousUrl;
+    }
+
+    const record = convexServerCall.mock.calls[0][1] as { context: string };
+    expect(JSON.parse(record.context)).toMatchObject({
+      environment: "preview",
+      host: "staging.example.com",
+    });
+    const body = (fetchMock.mock.calls[0][1] as RequestInit).body as string;
+    expect(body).toContain("staging.example.com");
+  });
+
   it("does not deliver a deduped alert", async () => {
     convexServerCall.mockResolvedValueOnce({
       recorded: false,
