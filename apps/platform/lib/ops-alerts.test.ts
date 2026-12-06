@@ -82,6 +82,8 @@ describe("sendOpsAlert", () => {
   it("tags every alert with the deployment environment and host", async () => {
     const previousEnv = process.env.VERCEL_ENV;
     const previousUrl = process.env.NEXT_PUBLIC_URL;
+    const previousTarget = process.env.VERCEL_TARGET_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
     process.env.VERCEL_ENV = "preview";
     process.env.NEXT_PUBLIC_URL = "https://staging.example.com";
     convexServerCall
@@ -100,6 +102,8 @@ describe("sendOpsAlert", () => {
       else process.env.VERCEL_ENV = previousEnv;
       if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_URL;
       else process.env.NEXT_PUBLIC_URL = previousUrl;
+      if (previousTarget === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = previousTarget;
     }
 
     const record = convexServerCall.mock.calls[0][1] as { context: string };
@@ -251,10 +255,12 @@ describe("alert redaction and tagging", () => {
       app: process.env.APP_URL,
       vercel: process.env.VERCEL_URL,
       env: process.env.VERCEL_ENV,
+      target: process.env.VERCEL_TARGET_ENV,
     };
     process.env.NEXT_PUBLIC_URL = "";
     process.env.APP_URL = "https://prod.example.com";
     delete process.env.VERCEL_URL;
+    delete process.env.VERCEL_TARGET_ENV;
     process.env.VERCEL_ENV = "production";
     try {
       expect(deploymentTag()).toMatchObject({
@@ -270,7 +276,9 @@ describe("alert redaction and tagging", () => {
               ? "APP_URL"
               : key === "vercel"
                 ? "VERCEL_URL"
-                : "VERCEL_ENV";
+                : key === "env"
+                  ? "VERCEL_ENV"
+                  : "VERCEL_TARGET_ENV";
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
       }
