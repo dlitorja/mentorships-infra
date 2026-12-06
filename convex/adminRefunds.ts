@@ -464,19 +464,22 @@ export const processRefundForAdmin = action({
     // `/session-packs/refund-closeout`; this legacy marketing entry point
     // skipped it, leaving the seat held and the inventory unit consumed after a
     // full refund. Run the same idempotent close-out here.
+    // Re-read after recording for every refund: fulfilment can create the pack
+    // while the provider responds, and a partial refund still owes a receipt.
+    const packAfterRefund =
+      (await ctx.runQuery(
+        internal.sessionPacks.getSessionPackByPaymentIdInternal,
+        { paymentId: args.paymentId }
+      )) ?? linkedPack;
+    const packForReceipt = packAfterRefund;
+
     let packClosed: boolean | null = null;
-    let packForReceipt = linkedPack;
     if (updatedPayment?.status === "refunded") {
       try {
-        const packForCloseOut = await ctx.runQuery(
-          internal.sessionPacks.getSessionPackByPaymentIdInternal,
-          { paymentId: args.paymentId }
-        );
-        packForReceipt = packForCloseOut ?? linkedPack;
-        if (packForCloseOut) {
+        if (packAfterRefund) {
           const closeOut = await ctx.runMutation(
             internal.sessionPacks.closeOutRefund,
-            { sessionPackId: packForCloseOut._id }
+            { sessionPackId: packAfterRefund._id }
           );
           packClosed = Boolean(closeOut?.closed);
         }

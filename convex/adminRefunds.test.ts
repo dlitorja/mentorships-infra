@@ -192,10 +192,10 @@ test("a final partial refund also closes the pack", async () => {
   );
 });
 
-test("an ordinary partial refund leaves the pack open", async () => {
+test("an ordinary partial refund leaves the pack open but still sends a receipt", async () => {
   const t = convexTest(schema, modules);
   const seed = await seedRefundable(t, { amount: "10.00" });
-  mockProviders();
+  const { fetchMock } = mockProviders();
   const payment = await t.run((ctx) =>
     ctx.db
       .query("payments")
@@ -214,4 +214,11 @@ test("an ordinary partial refund leaves the pack open", async () => {
   expect((await t.run((ctx) => ctx.db.get(seed.seatId)))?.status).toBe(
     "active"
   );
+
+  const resend = fetchMock.mock.calls.find(([url]) =>
+    String(url).includes("api.resend.com")
+  );
+  expect(resend).toBeTruthy();
+  const body = JSON.parse((resend![1] as RequestInit).body as string);
+  expect(body.to).toEqual(["guest@example.com"]);
 });
