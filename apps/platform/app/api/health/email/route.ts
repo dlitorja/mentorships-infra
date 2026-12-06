@@ -25,9 +25,10 @@ type ConvexEmailConfig = {
 function webConfig(): ConvexEmailConfig {
   return {
     resendConfigured: Boolean(process.env.RESEND_API_KEY),
-    // The shared resolver, so this cannot drift from sendEmail again.
-    // sendEmail defaults to kind="transactional"; there is no VERCEL_ENV
-    // switch. `!from` treats an empty string as unconfigured.
+    // The shared resolver, so this cannot drift from sendEmail again. It
+    // applies the staging override first (VERCEL_ENV=staging →
+    // EMAIL_FROM_STAGING, even for transactional mail); `!from` treats an
+    // empty string as unconfigured.
     senderConfigured: Boolean(resolveFrom("transactional")),
   };
 }
