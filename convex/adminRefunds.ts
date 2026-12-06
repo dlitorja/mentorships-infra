@@ -465,12 +465,14 @@ export const processRefundForAdmin = action({
     // skipped it, leaving the seat held and the inventory unit consumed after a
     // full refund. Run the same idempotent close-out here.
     let packClosed: boolean | null = null;
+    let packForReceipt = linkedPack;
     if (updatedPayment?.status === "refunded") {
       try {
         const packForCloseOut = await ctx.runQuery(
           internal.sessionPacks.getSessionPackByPaymentIdInternal,
           { paymentId: args.paymentId }
         );
+        packForReceipt = packForCloseOut ?? linkedPack;
         if (packForCloseOut) {
           const closeOut = await ctx.runMutation(
             internal.sessionPacks.closeOutRefund,
@@ -498,9 +500,9 @@ export const processRefundForAdmin = action({
               });
         const user =
           orderRecipient ??
-          (linkedPack
+          (packForReceipt
             ? await ctx.runQuery(internal.users.getRefundRecipient, {
-                userId: linkedPack.userId,
+                userId: packForReceipt.userId,
               })
             : null);
         if (user?.email) {

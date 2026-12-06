@@ -121,6 +121,42 @@ test("uses the signed-in account id when one is already known", async () => {
   expect(notifications[0].userId).toBe("user_buyer");
 });
 
+test("a link between claim and mark lands the notice on the account", async () => {
+  const t = convexTest(schema, modules);
+  const { packId } = await seedDuePack(
+    t,
+    { userId: "email:buyer@example.com" },
+    "email:buyer@example.com"
+  );
+  const now = Date.now();
+  await t.mutation(internal.accessReviewNotices.claimDueAccessReviewPacks, {
+    now,
+  });
+
+  // The buyer signs up and the pack is linked while the email is in flight.
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_buyer",
+      clerkId: "user_buyer",
+      email: "buyer@example.com",
+      role: "student",
+    });
+    await ctx.db.patch(packId, { userId: "user_buyer" });
+  });
+
+  await t.mutation(internal.accessReviewNotices.markAccessReviewNotified, {
+    packId,
+    title: "Your sessions are still yours",
+    body: "They are yours.",
+  });
+
+  const notifications = await t.run((ctx) =>
+    ctx.db.query("notifications").collect()
+  );
+  expect(notifications).toHaveLength(1);
+  expect(notifications[0].userId).toBe("user_buyer");
+});
+
 test("is inert without email config and does not lease or mark packs", async () => {
   delete process.env.RESEND_API_KEY;
   const t = convexTest(schema, modules);
