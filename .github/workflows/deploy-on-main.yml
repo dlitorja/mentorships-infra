@@ -171,6 +171,120 @@ jobs:
           node .github/scripts/verify-production-alias.mjs \
             --sha "$SHA" \
             --team "$VERCEL_ORG_ID" \
+            --result-file /tmp/alias-results.json \
             --project prj_Qcxbu6iZDxeUibBLGaydhOQ916pB --alias dev.mentorships.huckleberry.art \
             --project prj_3AXi02hFnBrl5ImGeC2X8HMxLuM2 --alias mentorships.huckleberry.art \
             --project prj_WUv8tG5QpcdpnQheQeBdUQXnooAF --alias drive.huckleberry.art
+
+      # The alias check above only proves the custom domain points at the
+      # commit's deployment. On 2026-12-05 a READY, alias-correct platform
+      # deployment returned 500 on every route because the build inlined a
+      # malformed Clerk publishable key; the workflow stayed green while
+      # production was down. This gate polls the platform health endpoint until
+      # it reports healthy on this exact commit, and fails the run otherwise.
+      - name: Verify production health
+        env:
+          HEALTH_URL: https://dev.mentorships.huckleberry.art/api/health
+          SHA: ${{ steps.ctx.outputs.sha }}
+          ALIAS_RESULTS: /tmp/alias-results.json
+          PLATFORM_PROJECT_ID: prj_Qcxbu6iZDxeUibBLGaydhOQ916pB
+          PLATFORM_ALIAS: dev.mentorships.huckleberry.art
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+        run: |
+          set -euo pipefail
+          # The alias step can legitimately skip the platform: a commit that
+          # does not touch apps/platform produces no build, and a superseded run
+          # leaves the domain on a newer deployment. Neither should be checked
+          # against this SHA.
+          skip=$(node -e '
+            const fs = require("fs");
+            try {
+              const results = JSON.parse(fs.readFileSync(process.env.ALIAS_RESULTS, "utf8"));
+              const platform = results.find((r) => r.project === process.env.PLATFORM_PROJECT_ID);
+              process.stdout.write(platform?.skipped === true ? "yes" : "no");
+            } catch {
+              process.stdout.write("unknown");
+            }
+          ')
+          if [ "$skip" = "yes" ]; then
+            echo "Platform build was intentionally skipped or superseded; health gate not applicable."
+            exit 0
+          fi
+          if [ "$skip" = "unknown" ]; then
+            echo "::warning::No alias results file; enforcing the health gate anyway."
+          fi
+
+          # A newer release can move the alias while this older run polls. That
+          # is not a failure: re-run the alias verifier; if it reports the alias
+          # already serves a newer deployment, this run is superseded.
+          superseded() {
+            local budget=$1
+            if [ -z "${VERCEL_TOKEN:-}" ] || [ "$budget" -le 0 ]; then return 1; fi
+            # The verifier's own Vercel requests have no timeout; bound the
+            # whole recheck by the time left in this step.
+            timeout "${budget}s" node .github/scripts/verify-production-alias.mjs \
+              --sha "$SHA" --team "$VERCEL_ORG_ID" --result-file /tmp/recheck.json \
+              --project "$PLATFORM_PROJECT_ID" --alias "$PLATFORM_ALIAS" \
+              >/dev/null 2>&1 || true
+            local result
+            result=$(node -e '
+              const fs = require("fs");
+              try {
+                const first = JSON.parse(fs.readFileSync("/tmp/recheck.json", "utf8"))[0];
+                process.stdout.write(first?.skipped === true ? "yes" : "no");
+              } catch {
+                process.stdout.write("no");
+              }
+            ')
+            [ "$result" = "yes" ]
+          }
+
+          # Hard 5-minute wall-clock budget: each request has a 10 s timeout and
+          # the sleep is clamped to the remaining time, so the step cannot run
+          # for ten minutes.
+          deadline=$((SECONDS + 300))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            remaining=$((deadline - SECONDS))
+            [ "$remaining" -le 0 ] && break
+            state=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 10 "$HEALTH_URL" 2>/dev/null || true)
+            state=${state:-000}
+            if [ "$state" = "200" ]; then
+              verdict=$(node -e '
+                const fs = require("fs");
+                try {
+                  const body = JSON.parse(fs.readFileSync("/tmp/health.json", "utf8"));
+                  const healthy = body?.success === true && body?.data?.status === "healthy";
+                  if (!healthy) {
+                    process.stdout.write("unhealthy");
+                  } else if (String(body?.data?.commit || "").startsWith(process.env.SHA)) {
+                    process.stdout.write("ours");
+                  } else {
+                    process.stdout.write("superseded");
+                  }
+                } catch {
+                  process.stdout.write("unhealthy");
+                }
+              ')
+              if [ "$verdict" = "ours" ]; then
+                echo "Production health OK on $SHA"
+                exit 0
+              fi
+              if [ "$verdict" = "superseded" ]; then
+                # Recompute right before the recheck: the health request and
+                # parse above can consume most of the previous budget.
+                remaining=$((deadline - SECONDS))
+                if superseded "$remaining"; then
+                  echo "Alias now serves a newer deployment; this run is superseded."
+                  exit 0
+                fi
+              fi
+            fi
+            remaining=$((deadline - SECONDS))
+            echo "attempt: http=${state} verdict=${verdict:-n/a} remaining=${remaining}s body=$(head -c 200 /tmp/health.json 2>/dev/null || true)"
+            [ "$remaining" -le 0 ] && break
+            if [ "$remaining" -lt 15 ]; then sleep "$remaining"; else sleep 15; fi
+          done
+
+          echo "::error::Production /api/health did not report healthy on $SHA within 5 minutes"
+          exit 1

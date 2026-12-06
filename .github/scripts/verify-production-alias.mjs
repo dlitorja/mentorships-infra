@@ -40,12 +40,14 @@ export function parseArgs(argv) {
   let pending = null;
   let sha = "";
   let team = "";
+  let resultFile = "";
   let dryRun = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--sha") sha = argv[++i] ?? "";
     else if (arg === "--team") team = argv[++i] ?? "";
+    else if (arg === "--result-file") resultFile = argv[++i] ?? "";
     else if (arg === "--dry-run") dryRun = true;
     else if (arg === "--project") pending = { project: argv[++i] ?? "", alias: "" };
     else if (arg === "--alias") {
@@ -65,7 +67,7 @@ export function parseArgs(argv) {
   if (!sha) throw new Error("--sha is required");
   if (targets.length === 0) throw new Error("At least one --project/--alias pair is required");
 
-  return { sha, team, targets, dryRun };
+  return { sha, team, targets, dryRun, resultFile };
 }
 
 function url(path, team) {
@@ -385,6 +387,14 @@ async function main() {
         `::error::${result.alias} is NOT serving ${args.sha.slice(0, 7)} — ${result.reason}`
       );
     }
+  }
+
+  // Machine-readable result for the deploy workflow's health gate: a skipped
+  // platform build (monorepo skip or a newer deployment already serving) must
+  // not be health-checked against this SHA.
+  if (args.resultFile) {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(args.resultFile, JSON.stringify(results, null, 2));
   }
 
   return failed ? 1 : 0;
