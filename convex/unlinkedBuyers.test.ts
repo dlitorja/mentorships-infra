@@ -582,7 +582,7 @@ test("links only the same address and audits the change", async () => {
     clerkUserId: "user_buyer",
   });
 
-  expect(linked).toEqual({
+  expect(linked).toMatchObject({
     sessionPacks: 1,
     seatReservations: 1,
     workspaces: 1,
@@ -607,7 +607,50 @@ test("links only the same address and audits the change", async () => {
     email: "buyer@example.com",
     clerkUserId: "user_buyer",
   });
-  expect(again).toEqual({ sessionPacks: 0, seatReservations: 0, workspaces: 0 });
+  expect(again).toMatchObject({ sessionPacks: 0, seatReservations: 0, workspaces: 0 });
+});
+
+test("linking a buyer moves their in-app notifications", async () => {
+  const t = convexTest(schema, modules);
+  const admin = await seedAdmin(t);
+  const instructorId = await seedInstructor(t);
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_buyer",
+      clerkId: "user_buyer",
+      email: "buyer@example.com",
+      role: "student",
+    });
+    await ctx.db.insert("sessionPacks", {
+      userId: "email:buyer@example.com",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: Date.now() - 2 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    await ctx.db.insert("notifications", {
+      userId: "email:buyer@example.com",
+      kind: "access_review",
+      title: "Your sessions are still yours",
+      dedupeKey: "access-review:fixture",
+      read: false,
+      createdAt: Date.now(),
+    });
+  });
+
+  const linked = await admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+    email: "buyer@example.com",
+    clerkUserId: "user_buyer",
+  });
+  expect(linked).toMatchObject({ notificationsMoved: 1 });
+
+  const notifications = await t.run((ctx) =>
+    ctx.db.query("notifications").collect()
+  );
+  expect(notifications).toHaveLength(1);
+  expect(notifications[0].userId).toBe("user_buyer");
 });
 
 test("refuses to link to an account that has not synced", async () => {

@@ -6,6 +6,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
 import { releaseSeatCore } from "./lib/seatLifecycle";
 import { restoreInventoryForPack } from "./lib/inventory";
+import { migrateNotificationsForUser } from "./notificationsCenter";
 
 /** Returns a session pack by its ID, or null if not authenticated. */
 export const getSessionPackById = query({
@@ -42,18 +43,14 @@ export const getUserActiveSessionPacks = query({
     if (!user || user.subject !== args.userId) {
       return [];
     }
-    const now = Date.now();
+    // Sessions never expire (D-2): the date is an access review, not a
+    // deadline, so a pack past it with sessions left stays bookable.
     const packs = await ctx.db
       .query("sessionPacks")
       .withIndex("by_userId_status_expiresAt", (q) =>
         q.eq("userId", args.userId).eq("status", "active")
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("expiresAt"), undefined),
-          q.gt(q.field("expiresAt"), now)
-        )
-      )
+      .filter((q) => q.gt(q.field("remainingSessions"), 0))
       .collect();
 
     const uniqueInstructorIds = [...new Set(packs.map((pack) => pack.instructorId))];
@@ -88,19 +85,14 @@ export const getUserSessionPacksWithInstructors = query({
 
     const limit = args.limit ?? 100;
     const offset = args.offset ?? 0;
-    const now = Date.now();
 
+    // Same D-2 rule as getUserActiveSessionPacks: no date filter.
     const packs = await ctx.db
       .query("sessionPacks")
       .withIndex("by_userId_status_expiresAt", (q) =>
         q.eq("userId", args.userId).eq("status", "active")
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("expiresAt"), undefined),
-          q.gt(q.field("expiresAt"), now)
-        )
-      )
+      .filter((q) => q.gt(q.field("remainingSessions"), 0))
       .collect();
 
     const sortedPacks = packs.sort((a, b) => b._creationTime - a._creationTime);
@@ -162,18 +154,14 @@ export const getUserTotalRemainingSessions = query({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const now = Date.now();
+    // Sessions never expire (D-2): the date is an access review, not a
+    // deadline, so a pack past it with sessions left stays bookable.
     const packs = await ctx.db
       .query("sessionPacks")
       .withIndex("by_userId_status_expiresAt", (q) =>
         q.eq("userId", args.userId).eq("status", "active")
       )
-      .filter((q) =>
-        q.or(
-          q.eq(q.field("expiresAt"), undefined),
-          q.gt(q.field("expiresAt"), now)
-        )
-      )
+      .filter((q) => q.gt(q.field("remainingSessions"), 0))
       .collect();
 
     const total = packs.reduce((sum, pack) => sum + (pack.remainingSessions || 0), 0);
@@ -405,38 +393,6 @@ export const refundSessionPackInternal = internalMutation({
   handler: async (ctx, args) => {
     await ctx.db.patch(args.id, { status: "refunded" });
     return await ctx.db.get(args.id);
-  },
-});
-
-/** Marks a session pack as expired. */
-export const expireSessionPack = internalMutation({
-  args: { id: v.id("sessionPacks") },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.id, { status: "expired" });
-    return await ctx.db.get(args.id);
-  },
-});
-
-/** Bulk-updates all active packs past their expiration date to expired status. */
-export const processExpiredSessionPacks = internalMutation({
-  handler: async (ctx) => {
-    const now = Date.now();
-    const expiredPacks = await ctx.db
-      .query("sessionPacks")
-      .withIndex("by_status", (q) => q.eq("status", "active"))
-      .filter((q) => 
-        q.and(
-          q.neq(q.field("expiresAt"), undefined),
-          q.lt(q.field("expiresAt"), now)
-        )
-      )
-      .collect();
-    
-    for (const pack of expiredPacks) {
-      await ctx.db.patch(pack._id, { status: "expired" });
-    }
-    
-    return expiredPacks;
   },
 });
 
@@ -766,8 +722,13 @@ export const linkSessionPacksByEmail = internalMutation({
     for (const pack of packsToLink) {
       await ctx.db.patch(pack._id, { userId: args.clerkUserId });
     }
+    const notificationsMoved = await migrateNotificationsForUser(
+      ctx,
+      placeholderUserId,
+      args.clerkUserId
+    );
 
-    return { linked: packsToLink.length };
+    return { linked: packsToLink.length, notificationsMoved };
   },
 });
 

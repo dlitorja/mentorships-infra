@@ -23,7 +23,8 @@ const kindValidator = v.union(
   v.literal("renewal_due"),
   v.literal("seat_grace"),
   v.literal("seat_released"),
-  v.literal("fulfilment_problem")
+  v.literal("fulfilment_problem"),
+  v.literal("access_review")
 );
 
 export type NotificationKind =
@@ -32,7 +33,8 @@ export type NotificationKind =
   | "renewal_due"
   | "seat_grace"
   | "seat_released"
-  | "fulfilment_problem";
+  | "fulfilment_problem"
+  | "access_review";
 
 type CreateNotificationArgs = {
   userId: string;
@@ -47,6 +49,28 @@ type CreateNotificationArgs = {
  * Inserts a notification unless one with the same `dedupeKey` exists.
  * Callable from mutations directly; the action-facing wrapper is `create`.
  */
+/**
+ * Moves notifications from a placeholder identity (`email:<address>`) to the
+ * Clerk id when a buyer links their account. Without this the in-app bell,
+ * which reads `identity.subject`, never shows the notice for a pack that was
+ * claimed after the notice was created.
+ */
+export async function migrateNotificationsForUser(
+  ctx: MutationCtx,
+  fromUserId: string,
+  toUserId: string
+): Promise<number> {
+  if (!fromUserId || !toUserId || fromUserId === toUserId) return 0;
+  const rows = await ctx.db
+    .query("notifications")
+    .withIndex("by_userId_createdAt", (q) => q.eq("userId", fromUserId))
+    .collect();
+  for (const row of rows) {
+    await ctx.db.patch(row._id, { userId: toUserId });
+  }
+  return rows.length;
+}
+
 export async function createNotification(
   ctx: MutationCtx,
   args: CreateNotificationArgs

@@ -148,3 +148,42 @@ test("setSessionPackTotals rejects saving a count above the pack size", async ()
     }),
   ).rejects.toThrow(/Remaining cannot exceed total/);
 });
+
+// W1c/D-2: the access-review date is not a deadline; a past-date pack with
+// sessions left must still reach the calendar and dashboard queries.
+test("active packs past the review date are still returned", async () => {
+  const { convexTest } = await import("convex-test");
+  const { api } = await import("./_generated/api");
+  const schema = (await import("./schema")).default;
+  const modules = import.meta.glob("./**/*.ts");
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const instructorId = await t.run((ctx) =>
+    ctx.db.insert("instructors", { name: "Ada" })
+  );
+  const packId = await t.run((ctx) =>
+    ctx.db.insert("sessionPacks", {
+      userId: "user_buyer",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 2,
+      purchasedAt: now - 90 * 24 * 60 * 60 * 1000,
+      expiresAt: now - 24 * 60 * 60 * 1000,
+      status: "active",
+    })
+  );
+
+  const identity = t.withIdentity({ subject: "user_buyer" });
+  const calendar = await identity.query(api.sessionPacks.getUserActiveSessionPacks, {
+    userId: "user_buyer",
+  });
+  expect(calendar.map((pack) => pack._id)).toContain(packId);
+
+  const dashboard = await identity.query(
+    api.sessionPacks.getUserSessionPacksWithInstructors,
+    { userId: "user_buyer" }
+  );
+  expect(dashboard.items.map((pack: { id: string }) => pack.id)).toContain(
+    packId
+  );
+});

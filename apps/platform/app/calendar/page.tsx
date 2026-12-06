@@ -103,8 +103,8 @@ export default async function CalendarPage() {
                       </p>
                       <p className="text-sm text-muted-foreground">
                         {pack.expiresAt
-                          ? `Expires: ${pack.expiresAt.toLocaleDateString()}`
-                          : "No expiration"}
+                          ? `Access review: ${pack.expiresAt.toLocaleDateString()}`
+                          : "No access review date"}
                       </p>
                     </div>
                     <p className="text-sm text-muted-foreground">

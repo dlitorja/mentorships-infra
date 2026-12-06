@@ -3,6 +3,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
 import { isAdminUser } from "./admin";
 import { writeAuditLog } from "./auditLog";
+import { migrateNotificationsForUser } from "./notificationsCenter";
 
 /**
  * W5b: buyers whose entitlement is still attached to the `email:<address>`
@@ -463,10 +464,17 @@ export const linkUnlinkedBuyer = mutation({
       await ctx.db.patch(workspace._id, { ownerId: clerkUserId });
     }
 
+    const notificationsMoved = await migrateNotificationsForUser(
+      ctx,
+      placeholder,
+      clerkUserId
+    );
+
     const linked = {
       sessionPacks: packs.length,
       seatReservations: seats.length,
       workspaces: workspaces.length,
+      notificationsMoved,
     };
 
     if (packs.length + seats.length + workspaces.length > 0) {
