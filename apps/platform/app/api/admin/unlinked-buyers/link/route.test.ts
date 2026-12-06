@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConvexError } from "convex/values";
 
 const { convexMock } = vi.hoisted(() => ({
   convexMock: { mutation: vi.fn(), query: vi.fn() },
@@ -81,6 +82,46 @@ describe("POST /api/admin/unlinked-buyers/link", () => {
 
     expect(res.status).toBe(409);
     expect(body.code).toBe("account_not_synced");
+  });
+
+  it("maps structured ConvexError data from production", async () => {
+    findClerkUserMock.mockResolvedValue("user_invited");
+    convexMock.mutation.mockRejectedValue(
+      new ConvexError({
+        code: "ACCOUNT_NOT_SYNCED",
+        message:
+          "That account has not signed in yet, so ownership cannot be confirmed.",
+      })
+    );
+
+    const res = await POST(request({ email: "buyer@example.com" }));
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body).toEqual({
+      error:
+        "That account has not signed in yet, so ownership cannot be confirmed.",
+      code: "account_not_synced",
+    });
+  });
+
+  it("maps the structured email-mismatch refusal", async () => {
+    findClerkUserMock.mockResolvedValue("user_other");
+    convexMock.mutation.mockRejectedValue(
+      new ConvexError({
+        code: "EMAIL_MISMATCH",
+        message: "Refusing to link: that account uses a different email address.",
+      })
+    );
+
+    const res = await POST(request({ email: "buyer@example.com" }));
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body).toEqual({
+      error: "Refusing to link: that account uses a different email address.",
+      code: "email_mismatch",
+    });
   });
 
   it("rejects an invalid email", async () => {

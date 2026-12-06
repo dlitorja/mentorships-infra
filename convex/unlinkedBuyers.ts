@@ -1,6 +1,6 @@
 import { internalQuery, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { isAdminUser } from "./admin";
 import { writeAuditLog } from "./auditLog";
 
@@ -421,15 +421,20 @@ export const linkUnlinkedBuyer = mutation({
         .withIndex("by_clerkId", (q) => q.eq("clerkId", clerkUserId))
         .first());
 
+    // ConvexError data survives to the client; a plain Error message is
+    // redacted in production and the API route would only see "Server Error".
     if (!synced?.email) {
-      throw new Error(
-        "ACCOUNT_NOT_SYNCED: that account has not signed in yet; send a claim email first"
-      );
+      throw new ConvexError({
+        code: "ACCOUNT_NOT_SYNCED",
+        message:
+          "That account has not signed in yet, so ownership cannot be confirmed. Send a claim email; link again after they sign in.",
+      });
     }
     if (normalizeEmail(synced.email) !== email) {
-      throw new Error(
-        "EMAIL_MISMATCH: refusing to link packs to an account with a different email address"
-      );
+      throw new ConvexError({
+        code: "EMAIL_MISMATCH",
+        message: "Refusing to link: that account uses a different email address.",
+      });
     }
 
     const placeholder = `email:${email}`;
