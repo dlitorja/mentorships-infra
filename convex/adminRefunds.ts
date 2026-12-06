@@ -392,9 +392,10 @@ export const processRefundForAdmin = action({
     // each proceed as a separate provider operation.
     const idempotencyKey = `refund:${args.paymentId}:${args.refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}:${identity.subject}:${args.nonce}`;
 
-    // Read the entitlement once: the close-out and the receipt both use it, and
-    // a guest Stripe order stores `userId: "guest"`, so the pack's placeholder
-    // is the only address for the receipt.
+    // Read the entitlement before the provider call only for the receipt: a
+    // guest Stripe order stores `userId: "guest"`, so the pack's placeholder is
+    // the only address. Close-out re-reads after recording, because fulfilment
+    // can create the pack while the provider is responding.
     const linkedPack = await ctx.runQuery(
       internal.sessionPacks.getSessionPackByPaymentIdInternal,
       { paymentId: args.paymentId }
@@ -466,10 +467,14 @@ export const processRefundForAdmin = action({
     let packClosed: boolean | null = null;
     if (updatedPayment?.status === "refunded") {
       try {
-        if (linkedPack) {
+        const packForCloseOut = await ctx.runQuery(
+          internal.sessionPacks.getSessionPackByPaymentIdInternal,
+          { paymentId: args.paymentId }
+        );
+        if (packForCloseOut) {
           const closeOut = await ctx.runMutation(
             internal.sessionPacks.closeOutRefund,
-            { sessionPackId: linkedPack._id }
+            { sessionPackId: packForCloseOut._id }
           );
           packClosed = Boolean(closeOut?.closed);
         }
