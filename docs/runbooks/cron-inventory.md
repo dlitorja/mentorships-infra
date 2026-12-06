@@ -11,6 +11,7 @@ The goal is to keep only what the platform needs.
 | `kajabi-inbox-sync` (Inngest) | every 5 min | every 30 min | The inbox path ends in an admin approve click, so 30-min latency is invisible. Saves ~7.2K executions/month. |
 | `ops-stuck-fulfilment` (Inngest) | every 10 min | **moved to Convex**, gated `OPS_STUCK_CRON_ENABLED` | Removes ~4.3K Inngest executions/month. Convex runs the same W4 attention query + 24h `opsAlerts` dedupe. Keep the Inngest cron for a 24h shadow, then remove it. |
 | `unlinked-buyers-digest` (new, W5b) | daily (Convex) | gated `UNLINKED_BUYERS_DIGEST_ENABLED` | Count-only Discord nudge for buyers whose packs are still under `email:<address>`. The Admin panel is the list; no addresses go to Discord. |
+| `send-access-review-notices` (W1c) | 15 min (Convex) | sender config in **Convex** env | One notice per past-review pack. Inert without `RESEND_API_KEY` + `EMAIL_FROM_TRANSACTIONAL`/`EMAIL_FROM`; raises `email.access_review.config` once/day and `/api/health/email` reports the config (503 on drift). |
 
 Check `convex/crons.ts` and `apps/platform/inngest/functions/ops-stuck-fulfilment.ts`; the Convex scanner is `convex/opsAlerts.ts:runStuckFulfilmentAlert`. It needs `ALERT_WEBHOOK_URL` in the **Convex** environment. The W5b digest (`convex/unlinkedBuyerDigest.ts`) uses the same webhook and is inert until both `UNLINKED_BUYERS_DIGEST_ENABLED=true` and `ALERT_WEBHOOK_URL` are set in Convex.
 
@@ -20,7 +21,7 @@ Check `convex/crons.ts` and `apps/platform/inngest/functions/ops-stuck-fulfilmen
 
 | Cron | Interval | Purpose | Recommendation |
 | --- | --- | --- | --- |
-| `kajabi-inbox-sync` | 30 min | Poll Resend for Kajabi purchase emails; admin approves | Keep (slowed) |
+| `kajabi-inbox-sync` | 30 min | Poll Resend for Kajabi purchase emails; admin approves. Reads `RESEND_RECEIVING_API_KEY` from the **Vercel** server env (the Inngest function runs there), not the Convex env; Resend has no read-only receiving scope, so it is a Full-access key. | Keep (slowed) |
 | `onboarding-follow-ups` | hourly at :15 | 48h/5d student nudges, 7d admin check-in, 3d instructor review | Keep |
 | `onboarding-questionnaire-reminders` | hourly | Reminder for an unsubmitted questionnaire | Keep |
 | `admin-onboarding-stale-digest` | daily 09:00 | Stale invite digest | Keep |
