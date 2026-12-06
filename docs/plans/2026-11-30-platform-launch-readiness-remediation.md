@@ -204,6 +204,8 @@ Implement the refund-by-state table in §7.2. Add explicit branches in `closeOut
 
 **Acceptance:** refund an expired pack → `status: refunded`, inventory unchanged, no seat transition; refund an active pack → unchanged existing behaviour; refund twice → one restore.
 
+**Live verification status (Dec 6).** Active-pack refund (T3) passed live twice and idempotency (T4) is covered by tests. T1/T2/T5 need a pack in the post-A6 expired state, and Admin has no expire control. Decision: run the fixture on staging now, then one production backdate on a disposable live $5 pack pre-launch. `convex/refundFixtures.ts` provides gated internal helpers (`findFixturePacks`, `depletePackForFixture`, `backdatePackExpiry`, `getRefundFixtureState`) that operate on a real test-mode purchase; `TEST_FIXTURES_ENABLED=true` is required and must be unset afterwards. Procedure: [`docs/runbooks/refund-fixture.md`](../runbooks/refund-fixture.md). Tracked as the blocker on HUC-188.
+
 ---
 
 ### W1c — "Expiry" → access review date (UX, not access control)
