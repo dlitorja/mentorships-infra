@@ -3,6 +3,7 @@ import {
   convexServerCall,
   resolveConvexBaseUrl,
 } from "@/lib/convex-server-call";
+import { resolveFrom } from "../../../../../../packages/emails/src/envelope";
 
 /**
  * GET /api/health/email
@@ -24,13 +25,10 @@ type ConvexEmailConfig = {
 function webConfig(): ConvexEmailConfig {
   return {
     resendConfigured: Boolean(process.env.RESEND_API_KEY),
-    // Match `resolveFrom("transactional")` in packages/emails exactly:
-    // `EMAIL_FROM_TRANSACTIONAL ?? EMAIL_FROM`, then sendEmail's `!from` check.
-    // `??` matters: an empty transactional value is selected and fails, so
-    // `||` would report a configured sender that sending cannot use.
-    senderConfigured: Boolean(
-      process.env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM
-    ),
+    // The shared resolver, so this cannot drift from sendEmail again.
+    // sendEmail defaults to kind="transactional"; there is no VERCEL_ENV
+    // switch. `!from` treats an empty string as unconfigured.
+    senderConfigured: Boolean(resolveFrom("transactional")),
   };
 }
 
