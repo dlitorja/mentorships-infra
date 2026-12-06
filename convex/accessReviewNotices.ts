@@ -1,28 +1,51 @@
-import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { createNotification } from "./notificationsCenter";
+import type { Id } from "./_generated/dataModel";
 
 /**
  * W1c: one access-review notice per pack.
  *
  * D-2: sessions never expire. When a pack's review date passes with sessions
  * left, the student gets one email and one in-app item saying the sessions are
- * still theirs. `accessReviewNotifiedAt` makes it once-per-pack; the send is
- * keyed on the pack id so a retry cannot duplicate the email.
+ * still theirs.
  *
- * A pack whose review date passed with zero sessions is handled by the expiry
- * sweep (seat release), not here.
+ * Delivery is two-phase so a crash cannot silently duplicate or drop the email:
+ *  1. `claimDueAccessReviewPacks` leases up to N due packs for 15 minutes and
+ *     rotates persistent failures behind unattempted packs.
+ *  2. The action sends with a pack-keyed Resend idempotency key, then marks the
+ *     pack notified (clearing the lease). A failed/interrupted attempt releases
+ *     the lease, and the next 15-minute run retries inside Resend's 24-hour
+ *     idempotency window, so the retry dedupes instead of double-sending.
  */
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_PER_RUN = 200;
+const CLAIM_LEASE_MS = 15 * 60 * 1000;
 
-export const listPacksForAccessReview = internalQuery({
+type ClaimedPack = {
+  packId: Id<"sessionPacks">;
+  userId: string;
+  remainingSessions: number;
+  expiresAt: number | null;
+  email: string | null;
+  instructorName: string;
+};
+
+type SendResult = {
+  skipped: boolean;
+  claimed: number;
+  sent: number;
+  failed: number;
+  reason?: string;
+};
+
+export const claimDueAccessReviewPacks = internalMutation({
   args: { now: v.optional(v.number()), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const now = args.now ?? Date.now();
     const limit = Math.min(Math.max(args.limit ?? MAX_PER_RUN, 1), MAX_PER_RUN);
+    const claimable = now - CLAIM_LEASE_MS;
 
     const packs = await ctx.db
       .query("sessionPacks")
@@ -36,45 +59,60 @@ export const listPacksForAccessReview = internalQuery({
           pack.remainingSessions > 0 &&
           typeof pack.expiresAt === "number" &&
           pack.expiresAt <= now &&
-          pack.accessReviewNotifiedAt === undefined
+          pack.accessReviewNotifiedAt === undefined &&
+          (pack.accessReviewNoticeClaimedAt === undefined ||
+            pack.accessReviewNoticeClaimedAt < claimable)
       )
-      .sort((a, b) => (a.expiresAt ?? 0) - (b.expiresAt ?? 0))
+      // Unattempted first, then longest-waiting; a failed pack cannot keep
+      // taking every slot while newer ones go unseen.
+      .sort((a, b) => {
+        const attempted =
+          (a.accessReviewNoticeLastAttemptAt ?? 0) -
+          (b.accessReviewNoticeLastAttemptAt ?? 0);
+        return attempted !== 0 ? attempted : (a.expiresAt ?? 0) - (b.expiresAt ?? 0);
+      })
       .slice(0, limit);
 
-    return await Promise.all(
-      due.map(async (pack) => {
-        const [byUserId, instructor] = await Promise.all([
-          ctx.db
-            .query("users")
-            .withIndex("by_userId", (q) => q.eq("userId", pack.userId))
-            .first(),
-          ctx.db.get(pack.instructorId),
-        ]);
-        const user =
-          byUserId ??
-          (await ctx.db
-            .query("users")
-            .withIndex("by_clerkId", (q) => q.eq("clerkId", pack.userId))
-            .first());
+    const claimed: ClaimedPack[] = [];
+    for (const pack of due) {
+      await ctx.db.patch(pack._id, {
+        accessReviewNoticeClaimedAt: now,
+        accessReviewNoticeLastAttemptAt: now,
+      });
 
-        const placeholderEmail = pack.userId.startsWith("email:")
-          ? pack.userId.slice("email:".length).trim()
-          : null;
+      const [byUserId, instructor] = await Promise.all([
+        ctx.db
+          .query("users")
+          .withIndex("by_userId", (q) => q.eq("userId", pack.userId))
+          .first(),
+        ctx.db.get(pack.instructorId),
+      ]);
+      const user =
+        byUserId ??
+        (await ctx.db
+          .query("users")
+          .withIndex("by_clerkId", (q) => q.eq("clerkId", pack.userId))
+          .first());
 
-        return {
-          packId: pack._id,
-          userId: pack.userId,
-          remainingSessions: pack.remainingSessions,
-          expiresAt: pack.expiresAt ?? null,
-          email: user?.email ?? placeholderEmail ?? null,
-          instructorName: instructor?.name ?? "your instructor",
-        };
-      })
-    );
+      const placeholderEmail = pack.userId.startsWith("email:")
+        ? pack.userId.slice("email:".length).trim()
+        : null;
+
+      claimed.push({
+        packId: pack._id,
+        userId: pack.userId,
+        remainingSessions: pack.remainingSessions,
+        expiresAt: pack.expiresAt ?? null,
+        email: user?.email ?? placeholderEmail ?? null,
+        instructorName: instructor?.name ?? "your instructor",
+      });
+    }
+
+    return claimed;
   },
 });
 
-/** Records the notice after delivery (or when there is no address to email). */
+/** Records the notice after delivery; clears the lease. */
 export const markAccessReviewNotified = internalMutation({
   args: {
     packId: v.id("sessionPacks"),
@@ -91,7 +129,18 @@ export const markAccessReviewNotified = internalMutation({
       href: "/dashboard",
       dedupeKey: `access-review:${args.packId}`,
     });
-    await ctx.db.patch(args.packId, { accessReviewNotifiedAt: Date.now() });
+    await ctx.db.patch(args.packId, {
+      accessReviewNotifiedAt: Date.now(),
+      accessReviewNoticeClaimedAt: undefined,
+    });
+  },
+});
+
+/** Failed or interrupted send: make the pack claimable again on the next run. */
+export const releaseAccessReviewClaim = internalMutation({
+  args: { packId: v.id("sessionPacks") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.packId, { accessReviewNoticeClaimedAt: undefined });
   },
 });
 
@@ -115,28 +164,28 @@ function escapeHtml(value: string): string {
 }
 
 /**
- * Daily sweep. Inert until `RESEND_API_KEY` and a sender are configured, so a
- * missing config cannot mark packs as notified without delivering anything.
+ * 15-minute sweep. Inert until `RESEND_API_KEY` and a sender are configured,
+ * and it does not lease packs when inert, so a config fix retries.
  */
 export const sendAccessReviewNotices = internalAction({
   args: { now: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<SendResult> => {
     const apiKey = process.env.RESEND_API_KEY;
     const from =
       process.env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? null;
     if (!apiKey || !from) {
-      return { skipped: true, sent: 0, failed: 0, reason: "email_not_configured" };
+      return { skipped: true, claimed: 0, sent: 0, failed: 0, reason: "email_not_configured" };
     }
 
-    const due = await ctx.runQuery(
-      internal.accessReviewNotices.listPacksForAccessReview,
+    const claimed: ClaimedPack[] = await ctx.runMutation(
+      internal.accessReviewNotices.claimDueAccessReviewPacks,
       { now: args.now }
     );
 
     let sent = 0;
     let failed = 0;
 
-    for (const pack of due) {
+    for (const pack of claimed) {
       const sessions = `${pack.remainingSessions} session${
         pack.remainingSessions === 1 ? "" : "s"
       }`;
@@ -180,11 +229,29 @@ export const sendAccessReviewNotices = internalAction({
             signal: AbortSignal.timeout(10_000),
           });
           if (!response.ok) {
+            const summary = await response.text().catch(() => "");
+            console.error("Access-review notice failed", {
+              packId: pack.packId,
+              status: response.status,
+              summary: summary.slice(0, 200),
+            });
             failed += 1;
+            await ctx.runMutation(
+              internal.accessReviewNotices.releaseAccessReviewClaim,
+              { packId: pack.packId }
+            );
             continue;
           }
-        } catch {
+        } catch (error) {
+          console.error("Access-review notice failed", {
+            packId: pack.packId,
+            summary: error instanceof Error ? error.name : "network_error",
+          });
           failed += 1;
+          await ctx.runMutation(
+            internal.accessReviewNotices.releaseAccessReviewClaim,
+            { packId: pack.packId }
+          );
           continue;
         }
       }
@@ -198,9 +265,6 @@ export const sendAccessReviewNotices = internalAction({
       sent += 1;
     }
 
-    return { skipped: false, sent, failed };
+    return { skipped: false, claimed: claimed.length, sent, failed };
   },
 });
-
-/** Kept for the cron comment; 24h cadence is intentional. */
-export const ACCESS_REVIEW_INTERVAL_MS = DAY_MS;

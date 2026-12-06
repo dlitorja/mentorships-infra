@@ -292,9 +292,13 @@ export default defineSchema({
     // a pack that keeps carried credits stays `active`, and a retry of the
     // refund step must not restore inventory a second time.
     refundClosedAt: v.optional(v.number()),
-    // W1c: one-time access-review notice, idempotent per pack. Set after the
-    // email (or in-app notice when no address is on file) is delivered.
+    // W1c: one-time access-review notice, idempotent per pack. `NotifiedAt`
+    // is set after delivery; `ClaimedAt` is a short lease so a crash/retry
+    // within Resend's idempotency window re-sends safely; `LastAttemptAt`
+    // rotates persistent failures behind unattempted packs.
     accessReviewNotifiedAt: v.optional(v.number()),
+    accessReviewNoticeClaimedAt: v.optional(v.number()),
+    accessReviewNoticeLastAttemptAt: v.optional(v.number()),
     // Purchased product, so refund cleanup restores the right inventory pool
     // instead of guessing from the (possibly merged) session count.
     productId: v.optional(v.id("products")),
