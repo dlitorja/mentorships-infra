@@ -614,12 +614,15 @@ test("refuses to link to an account that has not synced", async () => {
   const t = convexTest(schema, modules);
   const admin = await seedAdmin(t);
 
-  await expect(
-    admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+  const error = await admin
+    .mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
       email: "buyer@example.com",
       clerkUserId: "user_never_signed_in",
     })
-  ).rejects.toThrow(/ACCOUNT_NOT_SYNCED/);
+    .catch((caught: unknown) => caught);
+  expect((error as { data?: { code?: string } }).data?.code).toBe(
+    "ACCOUNT_NOT_SYNCED"
+  );
 });
 
 test("refuses to link to an account with a different email", async () => {
@@ -635,12 +638,15 @@ test("refuses to link to an account with a different email", async () => {
     });
   });
 
-  await expect(
-    admin.mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
+  const error = await admin
+    .mutation(api.unlinkedBuyers.linkUnlinkedBuyer, {
       email: "buyer@example.com",
       clerkUserId: "user_other",
     })
-  ).rejects.toThrow(/EMAIL_MISMATCH/);
+    .catch((caught: unknown) => caught);
+  expect((error as { data?: { code?: string } }).data?.code).toBe(
+    "EMAIL_MISMATCH"
+  );
 });
 
 test("digest is inert until enabled, one message per day, none when clean", async () => {

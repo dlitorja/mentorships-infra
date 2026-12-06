@@ -49,21 +49,36 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         clerkUserId,
       });
     } catch (error) {
+      // ConvexError carries structured data in production; the message-prefix
+      // fallback covers an older deployment.
+      const payload = (error as {
+        data?: { code?: string; message?: string };
+      }).data;
       const message = error instanceof Error ? error.message : "";
-      if (message.includes("ACCOUNT_NOT_SYNCED")) {
+      const code =
+        payload?.code ??
+        (message.includes("ACCOUNT_NOT_SYNCED")
+          ? "ACCOUNT_NOT_SYNCED"
+          : message.includes("EMAIL_MISMATCH")
+            ? "EMAIL_MISMATCH"
+            : null);
+
+      if (code === "ACCOUNT_NOT_SYNCED") {
         return NextResponse.json(
           {
             error:
+              payload?.message ??
               "That account has not signed in yet, so ownership cannot be confirmed. Send a claim email; link again after they sign in.",
             code: "account_not_synced",
           },
           { status: 409 }
         );
       }
-      if (message.includes("EMAIL_MISMATCH")) {
+      if (code === "EMAIL_MISMATCH") {
         return NextResponse.json(
           {
             error:
+              payload?.message ??
               "Refusing to link: that account uses a different email address.",
             code: "email_mismatch",
           },
