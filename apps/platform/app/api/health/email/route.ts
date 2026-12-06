@@ -24,10 +24,11 @@ type ConvexEmailConfig = {
 function webConfig(): ConvexEmailConfig {
   return {
     resendConfigured: Boolean(process.env.RESEND_API_KEY),
+    // Transactional mail resolves exactly this way in packages/emails
+    // (EMAIL_FROM_STAGING is only for the "staging" kind). An empty value is
+    // treated as missing, like sendEmail's `!from` check.
     senderConfigured: Boolean(
-      process.env.EMAIL_FROM_TRANSACTIONAL ||
-        process.env.EMAIL_FROM ||
-        process.env.EMAIL_FROM_STAGING
+      process.env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM
     ),
   };
 }
