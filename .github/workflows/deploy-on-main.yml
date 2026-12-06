@@ -219,8 +219,11 @@ jobs:
           # is not a failure: re-run the alias verifier; if it reports the alias
           # already serves a newer deployment, this run is superseded.
           superseded() {
-            if [ -z "${VERCEL_TOKEN:-}" ]; then return 1; fi
-            node .github/scripts/verify-production-alias.mjs \
+            local budget=$1
+            if [ -z "${VERCEL_TOKEN:-}" ] || [ "$budget" -le 0 ]; then return 1; fi
+            # The verifier's own Vercel requests have no timeout; bound the
+            # whole recheck by the time left in this step.
+            timeout "${budget}s" node .github/scripts/verify-production-alias.mjs \
               --sha "$SHA" --team "$VERCEL_ORG_ID" --result-file /tmp/recheck.json \
               --project "$PLATFORM_PROJECT_ID" --alias "$PLATFORM_ALIAS" \
               >/dev/null 2>&1 || true
@@ -242,6 +245,8 @@ jobs:
           # for ten minutes.
           deadline=$((SECONDS + 300))
           while [ "$SECONDS" -lt "$deadline" ]; do
+            remaining=$((deadline - SECONDS))
+            [ "$remaining" -le 0 ] && break
             state=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 10 "$HEALTH_URL" 2>/dev/null || true)
             state=${state:-000}
             if [ "$state" = "200" ]; then
@@ -265,7 +270,7 @@ jobs:
                 echo "Production health OK on $SHA"
                 exit 0
               fi
-              if [ "$verdict" = "superseded" ] && superseded; then
+              if [ "$verdict" = "superseded" ] && superseded "$remaining"; then
                 echo "Alias now serves a newer deployment; this run is superseded."
                 exit 0
               fi
