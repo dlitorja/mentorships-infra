@@ -87,29 +87,50 @@ export function sanitizeAlertContext(
   }
 }
 
+function hostOf(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw.startsWith("http") ? raw : `https://${raw}`).host;
+  } catch {
+    return null;
+  }
+}
+
+export type DeploymentTag = {
+  /** Custom environment name when Vercel sets one, else preview/production. */
+  environment: string;
+  /** Canonical app host when configured; otherwise the deployment host. */
+  host: string;
+  /** The immutable deployment host, when it differs from `host`. */
+  deploymentHost?: string;
+  /** Git branch, so a feature preview is distinguishable from staging. */
+  branch?: string;
+};
+
 /**
  * Which deployment raised this alert. Staging and production share the Discord
- * channel, and both run with `VERCEL_ENV=preview` for the staging custom
- * environment — the host is the discriminator an operator actually needs.
+ * channel; a branch-bound custom environment reports `VERCEL_ENV=preview`, so
+ * `VERCEL_TARGET_ENV` (the custom environment name) plus the canonical host and
+ * branch are what an operator actually needs. A feature preview that shares the
+ * Inngest app is identifiable instead of looking like staging.
  */
-export function deploymentTag(): { environment: string; host: string } {
+export function deploymentTag(): DeploymentTag {
   const environment =
-    process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? "unknown";
+    process.env.VERCEL_TARGET_ENV ||
+    process.env.VERCEL_ENV ||
+    process.env.NODE_ENV ||
+    "unknown";
   // `||`, not `??`: a blank preferred row must not hide a usable fallback.
-  const raw =
-    process.env.NEXT_PUBLIC_URL ||
-    process.env.APP_URL ||
-    process.env.VERCEL_URL ||
-    "";
-  let host = "unknown";
-  if (raw) {
-    try {
-      host = new URL(raw.startsWith("http") ? raw : `https://${raw}`).host;
-    } catch {
-      host = "unknown";
-    }
-  }
-  return { environment, host };
+  const canonical = process.env.NEXT_PUBLIC_URL || process.env.APP_URL || "";
+  const deploymentHost = hostOf(process.env.VERCEL_URL);
+  const host = hostOf(canonical) ?? deploymentHost ?? "unknown";
+  const branch = process.env.VERCEL_GIT_COMMIT_REF || undefined;
+  return {
+    environment,
+    host,
+    ...(deploymentHost && deploymentHost !== host ? { deploymentHost } : {}),
+    ...(branch ? { branch } : {}),
+  };
 }
 
 const SEVERITY_PREFIX: Record<OpsAlertSeverity, string> = {

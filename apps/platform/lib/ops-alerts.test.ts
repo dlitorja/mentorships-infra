@@ -82,6 +82,8 @@ describe("sendOpsAlert", () => {
   it("tags every alert with the deployment environment and host", async () => {
     const previousEnv = process.env.VERCEL_ENV;
     const previousUrl = process.env.NEXT_PUBLIC_URL;
+    const previousTarget = process.env.VERCEL_TARGET_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
     process.env.VERCEL_ENV = "preview";
     process.env.NEXT_PUBLIC_URL = "https://staging.example.com";
     convexServerCall
@@ -100,6 +102,8 @@ describe("sendOpsAlert", () => {
       else process.env.VERCEL_ENV = previousEnv;
       if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_URL;
       else process.env.NEXT_PUBLIC_URL = previousUrl;
+      if (previousTarget === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = previousTarget;
     }
 
     const record = convexServerCall.mock.calls[0][1] as { context: string };
@@ -251,13 +255,15 @@ describe("alert redaction and tagging", () => {
       app: process.env.APP_URL,
       vercel: process.env.VERCEL_URL,
       env: process.env.VERCEL_ENV,
+      target: process.env.VERCEL_TARGET_ENV,
     };
     process.env.NEXT_PUBLIC_URL = "";
     process.env.APP_URL = "https://prod.example.com";
     delete process.env.VERCEL_URL;
+    delete process.env.VERCEL_TARGET_ENV;
     process.env.VERCEL_ENV = "production";
     try {
-      expect(deploymentTag()).toEqual({
+      expect(deploymentTag()).toMatchObject({
         environment: "production",
         host: "prod.example.com",
       });
@@ -270,9 +276,46 @@ describe("alert redaction and tagging", () => {
               ? "APP_URL"
               : key === "vercel"
                 ? "VERCEL_URL"
-                : "VERCEL_ENV";
+                : key === "env"
+                  ? "VERCEL_ENV"
+                  : "VERCEL_TARGET_ENV";
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
+      }
+    }
+  });
+});
+
+
+describe("deploymentTag custom environments", () => {
+  it("prefers the custom environment name, canonical host and branch", () => {
+    const keys = [
+      "VERCEL_TARGET_ENV",
+      "VERCEL_ENV",
+      "NEXT_PUBLIC_URL",
+      "APP_URL",
+      "VERCEL_URL",
+      "VERCEL_GIT_COMMIT_REF",
+    ] as const;
+    const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    process.env.VERCEL_TARGET_ENV = "staging";
+    process.env.VERCEL_ENV = "preview";
+    process.env.NEXT_PUBLIC_URL = "https://staging.mentorships.huckleberry.art";
+    delete process.env.APP_URL;
+    process.env.VERCEL_URL = "mentorships-infra-platform-abc.vercel.app";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+
+    try {
+      expect(deploymentTag()).toEqual({
+        environment: "staging",
+        host: "staging.mentorships.huckleberry.art",
+        deploymentHost: "mentorships-infra-platform-abc.vercel.app",
+        branch: "staging",
+      });
+    } finally {
+      for (const key of keys) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key]!;
       }
     }
   });
