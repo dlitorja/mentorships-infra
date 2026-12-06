@@ -1344,6 +1344,40 @@ export const setUserClerkId = internalMutation({
   },
 });
 
+/**
+ * Resolves the recipient for a refund receipt without requiring the caller to
+ * be an admin and without assuming the order is attached to a Clerk user id:
+ * `userId` → `clerkId` → the guest `email:<address>` placeholder.
+ */
+export const getRefundRecipient = internalQuery({
+  args: { userId: v.string() },
+  handler: async (ctx, args) => {
+    const byUserId = await ctx.db
+      .query("users")
+      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .first();
+    const user =
+      byUserId ??
+      (await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", args.userId))
+        .first());
+
+    if (user?.email) {
+      return { email: user.email, firstName: user.firstName ?? null };
+    }
+
+    if (args.userId.startsWith("email:")) {
+      const email = args.userId.slice("email:".length).trim();
+      if (email.includes("@")) {
+        return { email, firstName: null };
+      }
+    }
+
+    return null;
+  },
+});
+
 export const getUserByClerkId = internalQuery({
   args: { userId: v.string() },
   handler: async (ctx, args) => {

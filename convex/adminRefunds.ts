@@ -1,7 +1,7 @@
 "use node";
 
 import { action } from "./_generated/server";
-import { internal, api } from "./_generated/api";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { ConvexError } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -317,6 +317,8 @@ export const processRefundForAdmin = action({
       customReason: string | null;
       providerRefundId: string | null;
       provider: "stripe" | "paypal";
+      /** Whether a full refund closed out the pack (null when no pack). */
+      packClosed: boolean | null;
     };
   }> => {
     const identity = await ctx.auth.getUserIdentity();
@@ -390,6 +392,15 @@ export const processRefundForAdmin = action({
     // each proceed as a separate provider operation.
     const idempotencyKey = `refund:${args.paymentId}:${args.refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}:${identity.subject}:${args.nonce}`;
 
+    // Read the entitlement before the provider call only for the receipt: a
+    // guest Stripe order stores `userId: "guest"`, so the pack's placeholder is
+    // the only address. Close-out re-reads after recording, because fulfilment
+    // can create the pack while the provider is responding.
+    const linkedPack = await ctx.runQuery(
+      internal.sessionPacks.getSessionPackByPaymentIdInternal,
+      { paymentId: args.paymentId }
+    );
+
     // Durable audit trail BEFORE the provider call so that, if the
     // post-call mutation fails (network drop, Convex outage, etc), an
     // operator has a recoverable record of the attempt and can reconcile
@@ -441,10 +452,36 @@ export const processRefundForAdmin = action({
       });
     }
 
-    await ctx.runMutation(internal.payments.adminProcessRefundInternal, {
-      paymentId: args.paymentId,
-      refundAmount: refundAmountStr,
-    });
+    const updatedPayment = await ctx.runMutation(
+      internal.payments.adminProcessRefundInternal,
+      {
+        paymentId: args.paymentId,
+        refundAmount: refundAmountStr,
+      }
+    );
+
+    // The platform refund route closes out the pack through
+    // `/session-packs/refund-closeout`; this legacy marketing entry point
+    // skipped it, leaving the seat held and the inventory unit consumed after a
+    // full refund. Run the same idempotent close-out here.
+    let packClosed: boolean | null = null;
+    if (updatedPayment?.status === "refunded") {
+      try {
+        const packForCloseOut = await ctx.runQuery(
+          internal.sessionPacks.getSessionPackByPaymentIdInternal,
+          { paymentId: args.paymentId }
+        );
+        if (packForCloseOut) {
+          const closeOut = await ctx.runMutation(
+            internal.sessionPacks.closeOutRefund,
+            { sessionPackId: packForCloseOut._id }
+          );
+          packClosed = Boolean(closeOut?.closed);
+        }
+      } catch (closeOutError) {
+        console.error("Refund recorded but booking close-out failed:", closeOutError);
+      }
+    }
 
     // Email is best-effort — log and continue on failure so a mail
     // outage doesn't block the admin from completing the refund.
@@ -453,9 +490,19 @@ export const processRefundForAdmin = action({
         id: payment.orderId as Id<"orders">,
       });
       if (order) {
-        const user = await ctx.runQuery(api.users.getUserByUserId, {
-          userId: order.userId,
-        });
+        const orderRecipient =
+          order.userId === "guest"
+            ? null
+            : await ctx.runQuery(internal.users.getRefundRecipient, {
+                userId: order.userId,
+              });
+        const user =
+          orderRecipient ??
+          (linkedPack
+            ? await ctx.runQuery(internal.users.getRefundRecipient, {
+                userId: linkedPack.userId,
+              })
+            : null);
         if (user?.email) {
           await sendRefundEmail({
             to: user.email,
@@ -486,6 +533,7 @@ export const processRefundForAdmin = action({
         customReason: args.customReason ?? null,
         providerRefundId,
         provider: payment.provider,
+        packClosed,
       },
     };
   },
