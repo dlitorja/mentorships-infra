@@ -270,9 +270,14 @@ jobs:
                 echo "Production health OK on $SHA"
                 exit 0
               fi
-              if [ "$verdict" = "superseded" ] && superseded "$remaining"; then
-                echo "Alias now serves a newer deployment; this run is superseded."
-                exit 0
+              if [ "$verdict" = "superseded" ]; then
+                # Recompute right before the recheck: the health request and
+                # parse above can consume most of the previous budget.
+                remaining=$((deadline - SECONDS))
+                if superseded "$remaining"; then
+                  echo "Alias now serves a newer deployment; this run is superseded."
+                  exit 0
+                fi
               fi
             fi
             remaining=$((deadline - SECONDS))
