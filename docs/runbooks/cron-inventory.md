@@ -20,7 +20,7 @@ Check `convex/crons.ts` and `apps/platform/inngest/functions/ops-stuck-fulfilmen
 
 | Cron | Interval | Purpose | Recommendation |
 | --- | --- | --- | --- |
-| `kajabi-inbox-sync` | 30 min | Poll Resend for Kajabi purchase emails; admin approves | Keep (slowed) |
+| `kajabi-inbox-sync` | 30 min | Poll Resend for Kajabi purchase emails; admin approves. Reads `RESEND_RECEIVING_API_KEY` from the **Vercel** server env (the Inngest function runs there), not the Convex env; Resend has no read-only receiving scope, so it is a Full-access key. | Keep (slowed) |
 | `onboarding-follow-ups` | hourly at :15 | 48h/5d student nudges, 7d admin check-in, 3d instructor review | Keep |
 | `onboarding-questionnaire-reminders` | hourly | Reminder for an unsubmitted questionnaire | Keep |
 | `admin-onboarding-stale-digest` | daily 09:00 | Stale invite digest | Keep |

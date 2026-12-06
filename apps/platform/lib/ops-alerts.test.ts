@@ -257,7 +257,7 @@ describe("alert redaction and tagging", () => {
     delete process.env.VERCEL_URL;
     process.env.VERCEL_ENV = "production";
     try {
-      expect(deploymentTag()).toEqual({
+      expect(deploymentTag()).toMatchObject({
         environment: "production",
         host: "prod.example.com",
       });
@@ -273,6 +273,41 @@ describe("alert redaction and tagging", () => {
                 : "VERCEL_ENV";
         if (value === undefined) delete process.env[name];
         else process.env[name] = value;
+      }
+    }
+  });
+});
+
+
+describe("deploymentTag custom environments", () => {
+  it("prefers the custom environment name, canonical host and branch", () => {
+    const keys = [
+      "VERCEL_TARGET_ENV",
+      "VERCEL_ENV",
+      "NEXT_PUBLIC_URL",
+      "APP_URL",
+      "VERCEL_URL",
+      "VERCEL_GIT_COMMIT_REF",
+    ] as const;
+    const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+    process.env.VERCEL_TARGET_ENV = "staging";
+    process.env.VERCEL_ENV = "preview";
+    process.env.NEXT_PUBLIC_URL = "https://staging.mentorships.huckleberry.art";
+    delete process.env.APP_URL;
+    process.env.VERCEL_URL = "mentorships-infra-platform-abc.vercel.app";
+    process.env.VERCEL_GIT_COMMIT_REF = "staging";
+
+    try {
+      expect(deploymentTag()).toEqual({
+        environment: "staging",
+        host: "staging.mentorships.huckleberry.art",
+        deploymentHost: "mentorships-infra-platform-abc.vercel.app",
+        branch: "staging",
+      });
+    } finally {
+      for (const key of keys) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key]!;
       }
     }
   });

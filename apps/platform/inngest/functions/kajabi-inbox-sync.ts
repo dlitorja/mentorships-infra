@@ -42,7 +42,8 @@ type ReceivedEmailDetail = {
 function resendKey(): string {
   // Receiving mail needs a full-access Resend key. The sending key may be
   // send-only (the current failure mode: 401 restricted_api_key), so allow a
-  // dedicated key without widening the send credential.
+  // dedicated key without widening the send credential. This runs in the
+  // Vercel/Next server env; setting the key only in Convex is not enough.
   // `??` would select an empty string; the documented blank row must fall
   // through to the send key.
   const key =
