@@ -392,6 +392,14 @@ export const processRefundForAdmin = action({
     // each proceed as a separate provider operation.
     const idempotencyKey = `refund:${args.paymentId}:${args.refundType}:${refundAmountStr}:${priorRefunded.toFixed(2)}:${identity.subject}:${args.nonce}`;
 
+    // Read the entitlement once: the close-out and the receipt both use it, and
+    // a guest Stripe order stores `userId: "guest"`, so the pack's placeholder
+    // is the only address for the receipt.
+    const linkedPack = await ctx.runQuery(
+      internal.sessionPacks.getSessionPackByPaymentIdInternal,
+      { paymentId: args.paymentId }
+    );
+
     // Durable audit trail BEFORE the provider call so that, if the
     // post-call mutation fails (network drop, Convex outage, etc), an
     // operator has a recoverable record of the attempt and can reconcile
@@ -458,14 +466,10 @@ export const processRefundForAdmin = action({
     let packClosed: boolean | null = null;
     if (updatedPayment?.status === "refunded") {
       try {
-        const pack = await ctx.runQuery(
-          internal.sessionPacks.getSessionPackByPaymentIdInternal,
-          { paymentId: args.paymentId }
-        );
-        if (pack) {
+        if (linkedPack) {
           const closeOut = await ctx.runMutation(
             internal.sessionPacks.closeOutRefund,
-            { sessionPackId: pack._id }
+            { sessionPackId: linkedPack._id }
           );
           packClosed = Boolean(closeOut?.closed);
         }
@@ -481,10 +485,19 @@ export const processRefundForAdmin = action({
         id: payment.orderId as Id<"orders">,
       });
       if (order) {
-        const user = await ctx.runQuery(
-          internal.users.getRefundRecipient,
-          { userId: order.userId }
-        );
+        const orderRecipient =
+          order.userId === "guest"
+            ? null
+            : await ctx.runQuery(internal.users.getRefundRecipient, {
+                userId: order.userId,
+              });
+        const user =
+          orderRecipient ??
+          (linkedPack
+            ? await ctx.runQuery(internal.users.getRefundRecipient, {
+                userId: linkedPack.userId,
+              })
+            : null);
         if (user?.email) {
           await sendRefundEmail({
             to: user.email,
