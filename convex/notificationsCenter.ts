@@ -23,7 +23,8 @@ const kindValidator = v.union(
   v.literal("renewal_due"),
   v.literal("seat_grace"),
   v.literal("seat_released"),
-  v.literal("fulfilment_problem")
+  v.literal("fulfilment_problem"),
+  v.literal("access_review")
 );
 
 export type NotificationKind =
@@ -32,7 +33,8 @@ export type NotificationKind =
   | "renewal_due"
   | "seat_grace"
   | "seat_released"
-  | "fulfilment_problem";
+  | "fulfilment_problem"
+  | "access_review";
 
 type CreateNotificationArgs = {
   userId: string;

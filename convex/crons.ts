@@ -292,4 +292,13 @@ crons.interval(
   {}
 );
 
+// W1c: one access-review notice per pack whose review date passed with
+// sessions left. Once per pack via `accessReviewNotifiedAt`.
+crons.interval(
+  "send-access-review-notices",
+  { hours: 24 },
+  internal.accessReviewNotices.sendAccessReviewNotices,
+  {}
+);
+
 export default crons;
