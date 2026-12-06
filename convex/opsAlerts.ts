@@ -28,10 +28,11 @@ const DEFAULT_DEDUPE_WINDOW_MS = 30 * 60 * 1000;
  * production, matching the app-side `deploymentTag`.
  */
 export function convexDeploymentTag(): { environment: string; host: string } {
+  // `||`, not `??`: a blank preferred row must not hide a usable fallback.
   const raw =
-    process.env.NEXT_PUBLIC_URL ??
-    process.env.APP_URL ??
-    process.env.CONVEX_SITE_URL ??
+    process.env.NEXT_PUBLIC_URL ||
+    process.env.APP_URL ||
+    process.env.CONVEX_SITE_URL ||
     "";
   let host = "unknown";
   if (raw) {
