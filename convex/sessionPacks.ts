@@ -6,6 +6,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
 import { releaseSeatCore } from "./lib/seatLifecycle";
 import { restoreInventoryForPack } from "./lib/inventory";
+import { migrateNotificationsForUser } from "./notificationsCenter";
 
 /** Returns a session pack by its ID, or null if not authenticated. */
 export const getSessionPackById = query({
@@ -734,8 +735,13 @@ export const linkSessionPacksByEmail = internalMutation({
     for (const pack of packsToLink) {
       await ctx.db.patch(pack._id, { userId: args.clerkUserId });
     }
+    const notificationsMoved = await migrateNotificationsForUser(
+      ctx,
+      placeholderUserId,
+      args.clerkUserId
+    );
 
-    return { linked: packsToLink.length };
+    return { linked: packsToLink.length, notificationsMoved };
   },
 });
 

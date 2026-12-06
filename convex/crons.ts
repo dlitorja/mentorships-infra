@@ -292,4 +292,15 @@ crons.interval(
   {}
 );
 
+// W1c: one access-review notice per pack whose review date passed with
+// sessions left. Once per pack via `accessReviewNotifiedAt`.
+// 15-minute cadence: a failed/interrupted send is retried inside Resend's
+// 24-hour idempotency window, so a retry dedupes instead of double-sending.
+crons.interval(
+  "send-access-review-notices",
+  { minutes: 15 },
+  internal.accessReviewNotices.sendAccessReviewNotices,
+  {}
+);
+
 export default crons;

@@ -9,6 +9,7 @@
  */
 
 import type * as _deleteUserTypeAssertion from "../_deleteUserTypeAssertion.js";
+import type * as accessReviewNotices from "../accessReviewNotices.js";
 import type * as actions_backfillDashboardRelevant from "../actions/backfillDashboardRelevant.js";
 import type * as actions_backfillVideoEditorStorageCounter from "../actions/backfillVideoEditorStorageCounter.js";
 import type * as actions_resendMetrics from "../actions/resendMetrics.js";
@@ -121,6 +122,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   _deleteUserTypeAssertion: typeof _deleteUserTypeAssertion;
+  accessReviewNotices: typeof accessReviewNotices;
   "actions/backfillDashboardRelevant": typeof actions_backfillDashboardRelevant;
   "actions/backfillVideoEditorStorageCounter": typeof actions_backfillVideoEditorStorageCounter;
   "actions/resendMetrics": typeof actions_resendMetrics;

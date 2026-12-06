@@ -1,0 +1,285 @@
+import { internalAction, internalMutation } from "./_generated/server";
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import { createNotification } from "./notificationsCenter";
+import type { Id } from "./_generated/dataModel";
+
+/**
+ * W1c: one access-review notice per pack.
+ *
+ * D-2: sessions never expire. When a pack's review date passes with sessions
+ * left, the student gets one email and one in-app item saying the sessions are
+ * still theirs.
+ *
+ * Delivery is two-phase so a crash cannot silently duplicate or drop the email:
+ *  1. `claimDueAccessReviewPacks` leases up to N due packs for 15 minutes and
+ *     rotates persistent failures behind unattempted packs.
+ *  2. The action sends with a pack-keyed Resend idempotency key, then marks the
+ *     pack notified (clearing the lease). A failed/interrupted attempt releases
+ *     the lease, and the next 15-minute run retries inside Resend's 24-hour
+ *     idempotency window, so the retry dedupes instead of double-sending.
+ */
+
+const MAX_PER_RUN = 200;
+const CLAIM_LEASE_MS = 15 * 60 * 1000;
+
+type ClaimedPack = {
+  packId: Id<"sessionPacks">;
+  userId: string;
+  /** Where the in-app notice belongs: the signed-in account when known. */
+  notifyUserId: string;
+  remainingSessions: number;
+  expiresAt: number | null;
+  email: string | null;
+  instructorName: string;
+};
+
+type SendResult = {
+  skipped: boolean;
+  claimed: number;
+  sent: number;
+  failed: number;
+  reason?: string;
+};
+
+export const claimDueAccessReviewPacks = internalMutation({
+  args: { now: v.optional(v.number()), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const now = args.now ?? Date.now();
+    const limit = Math.min(Math.max(args.limit ?? MAX_PER_RUN, 1), MAX_PER_RUN);
+    const claimable = now - CLAIM_LEASE_MS;
+
+    const packs = await ctx.db
+      .query("sessionPacks")
+      .withIndex("by_status", (q) => q.eq("status", "active"))
+      .collect();
+
+    const due = packs
+      .filter(
+        (pack) =>
+          pack.deletedAt === undefined &&
+          pack.remainingSessions > 0 &&
+          typeof pack.expiresAt === "number" &&
+          pack.expiresAt <= now &&
+          pack.accessReviewNotifiedAt === undefined &&
+          (pack.accessReviewNoticeClaimedAt === undefined ||
+            pack.accessReviewNoticeClaimedAt < claimable)
+      )
+      // Unattempted first, then longest-waiting; a failed pack cannot keep
+      // taking every slot while newer ones go unseen.
+      .sort((a, b) => {
+        const attempted =
+          (a.accessReviewNoticeLastAttemptAt ?? 0) -
+          (b.accessReviewNoticeLastAttemptAt ?? 0);
+        return attempted !== 0 ? attempted : (a.expiresAt ?? 0) - (b.expiresAt ?? 0);
+      })
+      .slice(0, limit);
+
+    const claimed: ClaimedPack[] = [];
+    for (const pack of due) {
+      await ctx.db.patch(pack._id, {
+        accessReviewNoticeClaimedAt: now,
+        accessReviewNoticeLastAttemptAt: now,
+      });
+
+      const [byUserId, instructor] = await Promise.all([
+        ctx.db
+          .query("users")
+          .withIndex("by_userId", (q) => q.eq("userId", pack.userId))
+          .first(),
+        ctx.db.get(pack.instructorId),
+      ]);
+      const placeholderEmail = pack.userId.startsWith("email:")
+        ? pack.userId.slice("email:".length).trim()
+        : null;
+      const byEmail = placeholderEmail
+        ? await ctx.db
+            .query("users")
+            .withIndex("by_email", (q) => q.eq("email", placeholderEmail))
+            .first()
+        : null;
+      const user =
+        byUserId ??
+        (await ctx.db
+          .query("users")
+          .withIndex("by_clerkId", (q) => q.eq("clerkId", pack.userId))
+          .first()) ??
+        byEmail;
+      const notifyUserId =
+        user?.userId?.startsWith("user_")
+          ? user.userId
+          : user?.clerkId?.startsWith("user_")
+            ? user.clerkId
+            : pack.userId;
+
+      claimed.push({
+        packId: pack._id,
+        userId: pack.userId,
+        notifyUserId,
+        remainingSessions: pack.remainingSessions,
+        expiresAt: pack.expiresAt ?? null,
+        email: user?.email ?? placeholderEmail ?? null,
+        instructorName: instructor?.name ?? "your instructor",
+      });
+    }
+
+    return claimed;
+  },
+});
+
+/** Records the notice after delivery; clears the lease. */
+export const markAccessReviewNotified = internalMutation({
+  args: {
+    packId: v.id("sessionPacks"),
+    userId: v.string(),
+    title: v.string(),
+    body: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await createNotification(ctx, {
+      userId: args.userId,
+      kind: "access_review",
+      title: args.title,
+      body: args.body,
+      href: "/dashboard",
+      dedupeKey: `access-review:${args.packId}`,
+    });
+    await ctx.db.patch(args.packId, {
+      accessReviewNotifiedAt: Date.now(),
+      accessReviewNoticeClaimedAt: undefined,
+    });
+  },
+});
+
+/** Failed or interrupted send: make the pack claimable again on the next run. */
+export const releaseAccessReviewClaim = internalMutation({
+  args: { packId: v.id("sessionPacks") },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.packId, { accessReviewNoticeClaimedAt: undefined });
+  },
+});
+
+function appBaseUrl(): string {
+  return (
+    process.env.APP_URL ??
+    process.env.NEXT_PUBLIC_APP_URL ??
+    process.env.NEXT_PUBLIC_URL ??
+    process.env.CONVEX_SITE_URL ??
+    "https://dev.mentorships.huckleberry.art"
+  ).replace(/\/+$/, "");
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+/**
+ * 15-minute sweep. Inert until `RESEND_API_KEY` and a sender are configured,
+ * and it does not lease packs when inert, so a config fix retries.
+ */
+export const sendAccessReviewNotices = internalAction({
+  args: { now: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<SendResult> => {
+    const apiKey = process.env.RESEND_API_KEY;
+    const from =
+      process.env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? null;
+    if (!apiKey || !from) {
+      return { skipped: true, claimed: 0, sent: 0, failed: 0, reason: "email_not_configured" };
+    }
+
+    const claimed: ClaimedPack[] = await ctx.runMutation(
+      internal.accessReviewNotices.claimDueAccessReviewPacks,
+      { now: args.now }
+    );
+
+    let sent = 0;
+    let failed = 0;
+
+    for (const pack of claimed) {
+      const sessions = `${pack.remainingSessions} session${
+        pack.remainingSessions === 1 ? "" : "s"
+      }`;
+      const instructor = escapeHtml(pack.instructorName);
+      const title = `${sessions} with ${pack.instructorName} are still yours`;
+      const body = `You still have ${sessions} with ${pack.instructorName}. They're yours — book whenever you're ready. Taking a break? Reply and we'll pause your seat.`;
+
+      if (pack.email) {
+        const url = `${appBaseUrl()}/dashboard`;
+        const html = `
+          <div style="font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;max-width:640px;margin:0 auto;padding:24px;color:#111827">
+            <div style="font-size:18px;font-weight:700;margin-bottom:12px">Huckleberry Mentorships</div>
+            <div style="padding:16px;border:1px solid #E5E7EB;border-radius:12px">
+              <div style="font-weight:700;margin-bottom:6px">Your ${sessions} are still yours</div>
+              <div style="color:#374151;line-height:1.6;margin-bottom:16px">
+                You still have ${sessions} with ${instructor}. They're yours — book whenever you're ready.
+                Taking a break? Reply and we'll pause your seat.
+              </div>
+              <a href="${url}" style="display:inline-block;background:#111827;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none;font-weight:600">Open my dashboard</a>
+            </div>
+            <div style="color:#6B7280;font-size:12px;margin-top:12px">No deadline — sessions are not forfeited.</div>
+          </div>`;
+        const text = `${title}\n\n${body}\n\n${url}`;
+
+        try {
+          const response = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              "Idempotency-Key": `access-review:${pack.packId}`,
+            },
+            body: JSON.stringify({
+              from,
+              to: pack.email,
+              subject: title,
+              html,
+              text,
+              headers: { "X-Email-Type": "access_review" },
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!response.ok) {
+            const summary = await response.text().catch(() => "");
+            console.error("Access-review notice failed", {
+              packId: pack.packId,
+              status: response.status,
+              summary: summary.slice(0, 200),
+            });
+            failed += 1;
+            await ctx.runMutation(
+              internal.accessReviewNotices.releaseAccessReviewClaim,
+              { packId: pack.packId }
+            );
+            continue;
+          }
+        } catch (error) {
+          console.error("Access-review notice failed", {
+            packId: pack.packId,
+            summary: error instanceof Error ? error.name : "network_error",
+          });
+          failed += 1;
+          await ctx.runMutation(
+            internal.accessReviewNotices.releaseAccessReviewClaim,
+            { packId: pack.packId }
+          );
+          continue;
+        }
+      }
+
+      await ctx.runMutation(internal.accessReviewNotices.markAccessReviewNotified, {
+        packId: pack.packId,
+        userId: pack.notifyUserId,
+        title,
+        body,
+      });
+      sent += 1;
+    }
+
+    return { skipped: false, claimed: claimed.length, sent, failed };
+  },
+});
