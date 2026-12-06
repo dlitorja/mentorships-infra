@@ -96,6 +96,31 @@ test("sends one notice and records it once", async () => {
   expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+test("uses the signed-in account id when one is already known", async () => {
+  const t = convexTest(schema, modules);
+  // Pack still under the guest placeholder, but a users row exists for the
+  // address: the bell reads the Clerk id, so that is where the notice goes.
+  await seedDuePack(t, { userId: "email:buyer@example.com" }, "email:buyer@example.com");
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_buyer",
+      clerkId: "user_buyer",
+      email: "buyer@example.com",
+      role: "student",
+    });
+  });
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  await t.action(internal.accessReviewNotices.sendAccessReviewNotices, {});
+
+  const notifications = await t.run((ctx) =>
+    ctx.db.query("notifications").collect()
+  );
+  expect(notifications).toHaveLength(1);
+  expect(notifications[0].userId).toBe("user_buyer");
+});
+
 test("is inert without email config and does not lease or mark packs", async () => {
   delete process.env.RESEND_API_KEY;
   const t = convexTest(schema, modules);

@@ -26,6 +26,8 @@ const CLAIM_LEASE_MS = 15 * 60 * 1000;
 type ClaimedPack = {
   packId: Id<"sessionPacks">;
   userId: string;
+  /** Where the in-app notice belongs: the signed-in account when known. */
+  notifyUserId: string;
   remainingSessions: number;
   expiresAt: number | null;
   email: string | null;
@@ -87,20 +89,33 @@ export const claimDueAccessReviewPacks = internalMutation({
           .first(),
         ctx.db.get(pack.instructorId),
       ]);
+      const placeholderEmail = pack.userId.startsWith("email:")
+        ? pack.userId.slice("email:".length).trim()
+        : null;
+      const byEmail = placeholderEmail
+        ? await ctx.db
+            .query("users")
+            .withIndex("by_email", (q) => q.eq("email", placeholderEmail))
+            .first()
+        : null;
       const user =
         byUserId ??
         (await ctx.db
           .query("users")
           .withIndex("by_clerkId", (q) => q.eq("clerkId", pack.userId))
-          .first());
-
-      const placeholderEmail = pack.userId.startsWith("email:")
-        ? pack.userId.slice("email:".length).trim()
-        : null;
+          .first()) ??
+        byEmail;
+      const notifyUserId =
+        user?.userId?.startsWith("user_")
+          ? user.userId
+          : user?.clerkId?.startsWith("user_")
+            ? user.clerkId
+            : pack.userId;
 
       claimed.push({
         packId: pack._id,
         userId: pack.userId,
+        notifyUserId,
         remainingSessions: pack.remainingSessions,
         expiresAt: pack.expiresAt ?? null,
         email: user?.email ?? placeholderEmail ?? null,
@@ -258,7 +273,7 @@ export const sendAccessReviewNotices = internalAction({
 
       await ctx.runMutation(internal.accessReviewNotices.markAccessReviewNotified, {
         packId: pack.packId,
-        userId: pack.userId,
+        userId: pack.notifyUserId,
         title,
         body,
       });
