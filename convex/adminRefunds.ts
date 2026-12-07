@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { ConvexError } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import { buildRefundEmail } from "./lib/refundEmail";
 
 const REFUND_REASONS = [
   "Duplicate",
@@ -150,14 +151,6 @@ async function paypalRefund(args: {
   return data.id ?? "";
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
 
 async function sendRefundEmail(args: {
   to: string;
@@ -169,6 +162,12 @@ async function sendRefundEmail(args: {
   customReason: string | null;
   provider: "stripe" | "paypal";
   providerReference: string | null;
+  orderId: string | null;
+  refundType: "full" | "partial";
+  originalAmount: string | null;
+  refundedTotal: string | null;
+  remainingRefundable: string | null;
+  packClosed: boolean | null;
 }): Promise<void> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
@@ -181,52 +180,33 @@ async function sendRefundEmail(args: {
     return;
   }
 
-  const fromEnv = process.env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? "noreply@huckleberry.art";
+  const fromEnv =
+    process.env.EMAIL_FROM_TRANSACTIONAL ??
+    process.env.EMAIL_FROM ??
+    "noreply@huckleberry.art";
   const dashboardUrl = process.env.NEXT_PUBLIC_URL
     ? `${process.env.NEXT_PUBLIC_URL}/dashboard`
     : "https://huckleberry.art/dashboard";
 
-  const formattedAmount = new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: args.currency.toUpperCase(),
-  }).format(parseFloat(args.refundAmount));
-
-  const reasonText = args.reason === "Other" && args.customReason ? args.customReason : args.reason;
-  const providerName = args.provider === "stripe" ? "Stripe" : "PayPal";
-  const providerReferenceText = args.providerReference ? ` (Reference: ${args.providerReference})` : "";
-  const greetingName = args.studentName?.trim() ? args.studentName.trim() : "there";
-
-  const subject = `Refund processed — ${escapeHtml(args.instructorName)} mentorship`;
-  const text = [
-    `Hi ${greetingName},`,
-    "",
-    `Your payment of ${formattedAmount} for mentorship with ${args.instructorName} has been refunded.`,
-    "",
-    `Reason: ${reasonText}`,
-    "",
-    `The refund has been processed to your original payment method.`,
-    `Please allow 5-10 business days for the refund to appear in your account.`,
-    "",
-    `If you have any questions, reply to this email or contact support@huckleberry.art.`,
-    `Dashboard: ${dashboardUrl}`,
-  ].join("\n");
-
-  const html = `<!doctype html><html><body style="font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;max-width:640px;margin:0 auto;padding:24px;color:#111827">
-    <div style="font-size:18px;font-weight:700;margin-bottom:12px">Huckleberry Mentorships</div>
-    <div style="padding:16px;border:1px solid #E5E7EB;border-radius:12px">
-      <div style="font-weight:700;margin-bottom:6px">Refund Processed</div>
-      <p style="color:#374151;line-height:1.6">Your payment of <strong>${formattedAmount}</strong> for mentorship with <strong>${escapeHtml(args.instructorName)}</strong> has been refunded.</p>
-      <ul style="margin:0;padding-left:18px;line-height:1.7">
-        <li><strong>Amount:</strong> ${formattedAmount}</li>
-        <li><strong>Reason:</strong> ${escapeHtml(reasonText)}</li>
-        <li><strong>Payment Method:</strong> ${escapeHtml(providerName)}${providerReferenceText ? ` (Reference: ${escapeHtml(providerReferenceText)})` : ""}</li>
-      </ul>
-      <div style="padding:12px;border:1px solid #FEF3C7;border-radius:10px;background:#FFFBEB;margin-top:12px">
-        <strong>Refund Timeline</strong>
-        <p style="color:#374151;line-height:1.6;margin:0">Please allow 5-10 business days for the refund to appear in your account.</p>
-      </div>
-    </div>
-  </body></html>`;
+  // One template for the platform route and this legacy action.
+  const content = buildRefundEmail({
+    studentName: args.studentName,
+    instructorName: args.instructorName,
+    refundAmount: args.refundAmount,
+    currency: args.currency,
+    reason: args.reason,
+    customReason: args.customReason,
+    dashboardUrl,
+    provider: args.provider,
+    providerReference: args.providerReference,
+    orderId: args.orderId,
+    refundType: args.refundType,
+    originalAmount: args.originalAmount,
+    refundedTotal: args.refundedTotal,
+    remainingRefundable: args.remainingRefundable,
+    packClosed: args.packClosed,
+    workspaceEnded: null,
+  });
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -237,10 +217,10 @@ async function sendRefundEmail(args: {
     body: JSON.stringify({
       from: fromEnv,
       to: [args.to],
-      subject,
-      html,
-      text,
-      headers: { "X-Email-Type": "refund" },
+      subject: content.subject,
+      html: content.html,
+      text: content.text,
+      headers: content.headers,
     }),
   });
   if (!res.ok) {
@@ -509,6 +489,12 @@ export const processRefundForAdmin = action({
               })
             : null);
         if (user?.email) {
+          const refundedTotal =
+            updatedPayment?.refundedAmount ?? refundAmountStr;
+          const original = Number(payment.amount);
+          const remaining = Number.isFinite(original)
+            ? Math.max(0, original - Number(refundedTotal)).toFixed(2)
+            : null;
           await sendRefundEmail({
             to: user.email,
             studentName: user.firstName ?? user.email,
@@ -519,6 +505,13 @@ export const processRefundForAdmin = action({
             customReason: args.customReason ?? null,
             provider: payment.provider,
             providerReference: providerRefundId,
+            orderId: payment.orderId,
+            refundType:
+              updatedPayment?.status === "refunded" ? "full" : "partial",
+            originalAmount: payment.amount,
+            refundedTotal,
+            remainingRefundable: remaining,
+            packClosed,
           });
         }
       }

@@ -27,7 +27,7 @@ describe("buildRefundEmail", () => {
 
     expect(email.text).toContain("3–5 business days");
     expect(email.text).toContain("partial refund of $1.00");
-    expect(email.text).toContain("session pack, seat, and workspace stay active");
+    expect(email.text).toContain("existing access is unchanged by this refund");
     expect(email.text).toContain("Still refundable: $4.00");
     expect(email.text).toContain("Original payment: $5.00 via PayPal");
     expect(email.text).toContain("Reference: 7RH52828TP211620S");
