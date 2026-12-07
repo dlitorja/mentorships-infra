@@ -1,7 +1,9 @@
 # Environment cutover — staging, production, and the domain move
 
-**Status:** draft runbook for approval. No changes made.
-**Date:** 2026-12-01
+**Status:** Phase 0 partially executed — the `staging` environment is provisioned and
+serving; the domain move, the redirect, and the Clerk/Stripe/PayPal credential split are
+not. Re-verified 2026-12-07; see §0.
+**Date:** 2026-12-01 (re-verified 2026-12-07)
 **Goal:** stop `apps/platform` from being simultaneously the development environment and the site real customers use, without a big-bang cutover and without a window where test credentials can reach a customer.
 
 **Verified facts (2026-12-01):**
@@ -17,10 +19,47 @@
 | Clerk production instance | 39 users; registered domain **only** `mentorships.huckleberry.art` (primary, not satellite) |
 | Clerk development instance | 3 users (test) |
 | Current Clerk session lifetime | 7 days (604800 s) |
-| Staging branch | does not exist |
-| Non-production Convex deployment | does not exist (noted in `.github/workflows/ci.yml`) |
+| Staging branch | **exists** (`origin/staging`), with a CI gate and `deploy-on-staging.yml` — see §0 |
+| Non-production Convex deployment | **exists** — staging points at a different Convex deployment than production — see §0 |
 
 **What this means:** the 39 real accounts are already in the **production** Clerk instance, and the app on `dev.` is using live Clerk keys. The cutover therefore does **not** migrate users. It moves the domain, splits the environments, and creates a real QA surface for the first time.
+
+---
+
+## 0. Status re-verified 2026-12-07
+
+The table above was written 2026-12-01, when neither the staging branch nor a non-production
+Convex deployment existed. Both are now in place. This section records exactly what was
+measured, so the remaining rows of the runbook are not re-litigated from stale facts.
+
+| Fact | Value |
+|---|---|
+| `staging` custom environment | Exists (`env_WtL7dPveQ92aL3B6XI85urCVWymo`), type `preview`, branch matcher `equals: staging` |
+| `staging.mentorships.huckleberry.art` | Verified domain on that environment; serves HTTP 200 |
+| Deployed commit at check time | `85696832` — same as `origin/main` |
+| Staging Convex deployment | `hardy-alligator-227.convex.cloud` |
+| Production Convex deployment | `fine-bulldog-260.convex.cloud` (also referenced by root `.env.local`) |
+| Isolation | **Separate deployments, separate data.** Previews no longer write production rows. |
+
+Two properties of this setup that are easy to misread:
+
+1. **Staging inherits the `preview` variable scope.** `NEXT_PUBLIC_CONVEX_URL` has no
+   staging-scoped override, so staging and **every preview branch** share
+   `hardy-alligator-227`. That is one shared non-prod backend, not a per-branch sandbox: a
+   preview booking and a staging booking meet in the same data.
+2. **`GET /api/health` reports `"environment": "production"` on staging.** That field maps
+   `process.env.NODE_ENV`, which is `production` for any built Next app
+   (`apps/platform/app/api/health/route.ts:16`). It says nothing about the Vercel
+   environment. Do not use it to decide which environment you are looking at.
+
+**Still unverified — do not assume:** that staging is wired to the Clerk *development*
+instance, Stripe **test** keys, and the PayPal **sandbox** (§1's target table). Separately,
+whether the GitHub secret `CONVEX_DEPLOY_KEY_STAGING` is set cannot be confirmed from a
+repository checkout; `deploy-on-staging.yml` degrades to a warning when it is absent, so its
+presence in the workflow is not evidence that staging deploys Convex.
+
+**Diagram correction:** §1's target end state already matches what was built, so it needs no
+edit. What changed is that it is now the *current* state for staging, not the goal.
 
 ---
 
@@ -44,11 +83,16 @@
 
 Nothing here touches `dev.` or the marketing domain.
 
-1. **Create a staging Convex deployment.** This is the gating item — without it, staging writes to production data. A separate Convex project (e.g. `mentorships-staging`) with its own `CONVEX_DEPLOY_KEY` is the clean isolation. *(Owner: operator; see §5 Q2.)*
-2. **Create the `staging` branch** from current `main`.
-3. **Create the Vercel custom environment `staging`** bound to branch `staging`; add `staging.mentorships.huckleberry.art` (CNAME to `cname.vercel-dns.com`).
+> **Progress 2026-12-07:** items 1, 2, 3, and 5 are **done** and re-verified (§0). Item 4 is
+> partly done — the Convex URL is present but inherited from the `preview` scope rather than
+> scoped to `staging`; whether `NEXT_PUBLIC_URL` is set correctly for staging is **not
+> verified**. Items 6 and 7 are **not verified** from a checkout.
+
+1. ~~**Create a staging Convex deployment.**~~ **Done 2026-12-07** — a separate Convex project exists and staging points at it (§0). This was the gating item: without it, staging would write to production data.
+2. ~~**Create the `staging` branch** from current `main`.~~ **Done** (`origin/staging`).
+3. ~~**Create the Vercel custom environment `staging`** bound to branch `staging`; add `staging.mentorships.huckleberry.art` (CNAME to `cname.vercel-dns.com`).~~ **Done** — environment exists, domain verified, serving 200 (§0).
 4. **Set the staging variable set** (§3). Critically `NEXT_PUBLIC_URL=https://staging.mentorships.huckleberry.art` — otherwise every email from staging links to production.
-5. **Add `deploy-on-staging.yml`:** deploy `convex/` to the staging deployment, then build/deploy the app to the `staging` environment. Production's `deploy-on-main.yml` is unchanged.
+5. ~~**Add `deploy-on-staging.yml`:** deploy `convex/` to the staging deployment, then build/deploy the app to the `staging` environment. Production's `deploy-on-main.yml` is unchanged.~~ **Done** (#1107, hardened in #1114/#1133).
 6. **Seed staging:** one admin user (Clerk dev instance → `/api/admin/convex/seed-role`, with the email in `ADMIN_EMAILS` for the automatic insert-time bootstrap), one instructor, one product with a Stripe **test** price. Verify a $5 test purchase end to end. The Clerk dev instance also needs the `convex` JWT template and the staging webhook endpoint before the first sign-in; seeded instructors need a linked Clerk user before onboarding emails resolve. See [`deploy-promotion.md`](./deploy-promotion.md#fresh-staging-bootstrap-one-time-after-the-project-exists) for the full bootstrap checklist.
 7. **Branch protection:** `main` requires a PR, CI green, and a fast-forward from `staging`; direct pushes blocked. `staging` requires CI green.
 
