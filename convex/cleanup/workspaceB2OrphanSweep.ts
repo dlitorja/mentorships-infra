@@ -153,14 +153,16 @@ export const markB2OrphanTrashed = internalMutation({
  * B2 DELETE for cancelled-but-not-cleaned `fileUploads` rows.
  */
 export const cleanupOrphanB2Objects = internalAction({
-  args: {},
-  handler: async (ctx): Promise<{
+  // `batchSize` is a test/ops seam; the cron passes no args.
+  args: { batchSize: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{
     scanned: number;
     deletedObjects: number;
     skippedLiveRefs: number;
     skippedAlreadyDeleted: number;
     errors: string[];
   }> => {
+    const batchSize = Math.min(Math.max(args.batchSize ?? BATCH_SIZE, 1), 100);
     let totalScanned = 0;
     let totalDeletedObjects = 0;
     let totalSkippedLiveRefs = 0;
@@ -178,7 +180,7 @@ export const cleanupOrphanB2Objects = internalAction({
         cursor: string | null;
       } = await ctx.runQuery(
         internal.cleanup.workspaceB2OrphanSweep.listOrphanCandidates,
-        { limit: BATCH_SIZE, cursor }
+        { limit: batchSize, cursor }
       );
       batchesProcessed++;
       totalScanned += page.rows.length;
