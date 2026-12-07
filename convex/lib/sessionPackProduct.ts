@@ -19,16 +19,47 @@ export function toPackMentorshipType(
   return mentorshipType === "group" ? "group" : "oneOnOne";
 }
 
+type PackLike = {
+  instructorId: Id<"instructors">;
+  totalSessions: number;
+  productId?: Id<"products">;
+  paymentId?: Id<"payments">;
+};
+
+/**
+ * Resolve the product from the purchase record: payment → order →
+ * `order.productId`.
+ *
+ * This is authoritative, unlike a size match: an instructor can sell a
+ * group and a one-on-one pack of the same size, so `sessionsPerPack`
+ * alone cannot say which one the student bought. Orders snapshot the
+ * product at checkout (see the `productId` comment in `schema.ts`).
+ */
+async function findPurchasedProduct(
+  ctx: GenericMutationCtx<DataModel>,
+  paymentId: Id<"payments"> | undefined,
+): Promise<Doc<"products"> | null> {
+  if (!paymentId) return null;
+
+  const payment = await ctx.db.get(paymentId);
+  if (!payment) return null;
+
+  const order = await ctx.db.get(payment.orderId);
+  if (!order?.productId) return null;
+
+  return await ctx.db.get(order.productId);
+}
+
 /**
  * Find the product a session pack was purchased from by matching the
  * pack's *current* size to the product's `sessionsPerPack`.
  *
- * This match is only valid before a grant grows `totalSessions`. Refund
- * handlers used to run it at refund time (`sessionsPerPack ===
- * pack.totalSessions`), so a pack that grew from 4 to 5 could no longer
- * find its product and defaulted to one-on-one inventory even when the
- * student bought a group pack. Growth paths resolve the product first
- * and persist it on the pack (see `packProductFields`).
+ * This fallback is only meaningful when the purchase record is missing
+ * (legacy packs) AND the instructor sells exactly one product of that
+ * size. If two products share the size — e.g. a group 4-pack and a
+ * one-on-one 4-pack — the match is ambiguous and this returns null rather
+ * than guessing, because a wrong guess would be persisted as purchase
+ * history and would misdirect a later refund.
  */
 export async function findPackProductBySize(
   ctx: GenericMutationCtx<DataModel>,
@@ -47,28 +78,25 @@ export async function findPackProductBySize(
       product.sessionsPerPack === pack.totalSessions,
   );
 
-  // Prefer an active product so a retired duplicate with the same size
-  // does not win, but fall back to any live match so a refund still
-  // resolves after the purchased product was deactivated.
-  return matches.find((product) => product.active) ?? matches[0] ?? null;
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /**
- * Resolve the purchased product for a pack: the stored `productId` when
- * present, otherwise a size match against the instructor's products.
+ * Resolve the purchased product for a pack: the stored `productId`, then
+ * the purchase record, then an unambiguous size match.
  */
 export async function resolvePackProduct(
   ctx: GenericMutationCtx<DataModel>,
-  pack: {
-    instructorId: Id<"instructors">;
-    totalSessions: number;
-    productId?: Id<"products">;
-  },
+  pack: PackLike,
 ): Promise<Doc<"products"> | null> {
   if (pack.productId) {
     const stored = await ctx.db.get(pack.productId);
     if (stored) return stored;
   }
+
+  const purchased = await findPurchasedProduct(ctx, pack.paymentId);
+  if (purchased) return purchased;
+
   return findPackProductBySize(ctx, pack);
 }
 
@@ -76,17 +104,13 @@ export async function resolvePackProduct(
  * Product fields to persist on a pack before its size grows.
  *
  * Returns an empty object when the pack already records its mentorship
- * type (nothing to protect) or when no product matches the pack size.
- * Callers merge the result into the same patch that grows `totalSessions`.
+ * type (nothing to protect), when no product can be resolved, or when the
+ * size fallback is ambiguous. Callers merge the result into the same
+ * patch that grows `totalSessions`.
  */
 export async function packProductFields(
   ctx: GenericMutationCtx<DataModel>,
-  pack: {
-    instructorId: Id<"instructors">;
-    totalSessions: number;
-    productId?: Id<"products">;
-    mentorshipType?: PackMentorshipType;
-  },
+  pack: PackLike & { mentorshipType?: PackMentorshipType },
 ): Promise<{
   productId?: Id<"products">;
   mentorshipType?: PackMentorshipType;
