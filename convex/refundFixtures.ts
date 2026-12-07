@@ -425,6 +425,9 @@ export const resetAccessReviewPackFixture = internalMutation({
     });
 
     const instructor = await ctx.db.get(pack.instructorId);
+    const calendarConnected = Boolean(
+      instructor?.googleCalendarId && instructor?.googleRefreshToken
+    );
     return {
       packId: pack._id,
       seatId: seat._id,
@@ -432,10 +435,10 @@ export const resetAccessReviewPackFixture = internalMutation({
       userId: pack.userId,
       instructorId: pack.instructorId,
       instructorName: instructor?.name ?? null,
-      calendarConnected: Boolean(
-        instructor?.googleCalendarId && instructor?.googleRefreshToken
-      ),
-      warning: null,
+      calendarConnected,
+      warning: calendarConnected
+        ? null
+        : "Instructor has no Google Calendar connected, so the calendar will show no bookable slots; the label/state checks still work.",
       sessions,
       remainingSessions: sessions,
       expiresAt,
