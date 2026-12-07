@@ -179,7 +179,7 @@ test("a final partial refund also closes the pack", async () => {
     amount: "10.00",
     priorRefunded: "9.50",
   });
-  mockProviders();
+  const { fetchMock } = mockProviders();
   const payment = await t.run((ctx) =>
     ctx.db
       .query("payments")
@@ -195,6 +195,15 @@ test("a final partial refund also closes the pack", async () => {
   expect((await t.run((ctx) => ctx.db.get(seed.packId)))?.status).toBe(
     "refunded"
   );
+
+  // A final partial closes the pack, so the receipt must describe a full
+  // refund rather than saying the pack stays active.
+  const resend = fetchMock.mock.calls.find(([url]) =>
+    String(url).includes("api.resend.com")
+  );
+  const body = JSON.parse((resend![1] as RequestInit).body as string);
+  expect(body.html).toContain("This was a full refund");
+  expect(body.html).not.toContain("This is a partial refund");
 });
 
 test("an ordinary partial refund leaves the pack open but still sends a receipt", async () => {
@@ -226,4 +235,5 @@ test("an ordinary partial refund leaves the pack open but still sends a receipt"
   expect(resend).toBeTruthy();
   const body = JSON.parse((resend![1] as RequestInit).body as string);
   expect(body.to).toEqual(["guest@example.com"]);
+  expect(body.html).toContain("This is a partial refund");
 });

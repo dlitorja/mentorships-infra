@@ -506,7 +506,8 @@ export const processRefundForAdmin = action({
             provider: payment.provider,
             providerReference: providerRefundId,
             orderId: payment.orderId,
-            refundType: args.refundType,
+            refundType:
+              updatedPayment?.status === "refunded" ? "full" : "partial",
             originalAmount: payment.amount,
             refundedTotal,
             remainingRefundable: remaining,
