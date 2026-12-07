@@ -75,6 +75,18 @@ describe("sendRefundNotification", () => {
     expect(arg.idempotencyKey).toContain(":v2026-12-07");
   });
 
+  it("still alerts for a different idempotency-key rejection", async () => {
+    sendEmail.mockResolvedValue({
+      ok: false,
+      error: "Invalid idempotency key",
+    });
+
+    const result = await sendRefundNotification(input);
+
+    expect(result).toEqual({ sent: false });
+    expect(sendOpsAlert).toHaveBeenCalledTimes(1);
+  });
+
   it("treats a reused idempotency key as an already-delivered receipt", async () => {
     sendEmail.mockResolvedValue({
       ok: false,

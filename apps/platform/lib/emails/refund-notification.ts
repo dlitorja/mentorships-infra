@@ -188,7 +188,12 @@ export async function sendRefundNotification({
     });
 
     const failureText = "error" in result ? result.error : "";
-    if (!result.ok && /idempotency key/i.test(failureText)) {
+    const isBodyMismatch =
+      /idempotency key has been used/i.test(failureText) &&
+      /(request body was modified|doesn't match the original request)/i.test(
+        failureText
+      );
+    if (!result.ok && isBodyMismatch) {
       // The provider already accepted this exact key/body within 24h. That is
       // a successful delivery, not a failure; clear any earlier alert.
       await convexServerCall("/ops-alerts/resolve", {
