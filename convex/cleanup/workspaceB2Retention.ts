@@ -185,8 +185,9 @@ export const markRetentionDeleted = internalMutation({
  * stamps the ledger.
  */
 export const cleanupExpiredWorkspaceB2Uploads = internalAction({
-  args: {},
-  handler: async (ctx): Promise<{
+  // `batchSize` is a test/ops seam; the cron passes no args.
+  args: { batchSize: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{
     scanned: number;
     deletedObjects: number;
     skippedLiveRefs: number;
@@ -194,6 +195,7 @@ export const cleanupExpiredWorkspaceB2Uploads = internalAction({
     errors: string[];
   }> => {
     const threshold = Date.now() - WORKSPACE_RETENTION_MS;
+    const batchSize = Math.min(Math.max(args.batchSize ?? BATCH_SIZE, 1), 100);
 
     let totalScanned = 0;
     let totalDeletedObjects = 0;
@@ -212,7 +214,7 @@ export const cleanupExpiredWorkspaceB2Uploads = internalAction({
         cursor: string | null;
       } = await ctx.runQuery(
         internal.cleanup.workspaceB2Retention.listRetentionCandidates,
-        { threshold, limit: BATCH_SIZE, cursor }
+        { threshold, limit: batchSize, cursor }
       );
       batchesProcessed++;
       totalScanned += page.rows.length;
@@ -260,7 +262,7 @@ export const cleanupExpiredWorkspaceB2Uploads = internalAction({
         }
       }
 
-      if (cursor === page.cursor) {
+      if (page.cursor === null || cursor === page.cursor) {
         // Defensive: paginate() should advance, but if a stale
         // snapshot returns the same cursor twice we break the
         // loop instead of spinning.
