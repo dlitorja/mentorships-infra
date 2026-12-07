@@ -81,7 +81,7 @@ export const listRetentionCandidates = internalQuery({
             .eq("retentionDeletedAt", undefined)
             .gt("completedAt", 0)
       )
-      .paginate({ numItems: args.limit, cursor: args.cursor ?? "" });
+      .paginate({ numItems: args.limit, cursor: args.cursor });
     const filtered = page.page.filter(
       (row) =>
         row.completedAt !== undefined &&
