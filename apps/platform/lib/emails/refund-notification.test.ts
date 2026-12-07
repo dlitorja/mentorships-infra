@@ -66,6 +66,43 @@ describe("sendRefundNotification", () => {
     );
   });
 
+  it("versions the provider idempotency key with the template version", async () => {
+    sendEmail.mockResolvedValue({ ok: true, id: "email_1" });
+
+    await sendRefundNotification(input);
+
+    const arg = sendEmail.mock.calls[0]![0] as { idempotencyKey: string };
+    expect(arg.idempotencyKey).toContain(":v2026-12-07");
+  });
+
+  it("still alerts for a different idempotency-key rejection", async () => {
+    sendEmail.mockResolvedValue({
+      ok: false,
+      error: "Invalid idempotency key",
+    });
+
+    const result = await sendRefundNotification(input);
+
+    expect(result).toEqual({ sent: false });
+    expect(sendOpsAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a reused idempotency key as an already-delivered receipt", async () => {
+    sendEmail.mockResolvedValue({
+      ok: false,
+      error:
+        "This idempotency key has been used with this HTTP method and endpoint within the last 24 hours, but the request body was modified and doesn't match the original request.",
+    });
+
+    const result = await sendRefundNotification(input);
+
+    expect(result).toEqual({ sent: true, deduped: true });
+    expect(sendOpsAlert).not.toHaveBeenCalled();
+    expect(convexServerCall).toHaveBeenCalledWith("/ops-alerts/resolve", {
+      dedupeKey: "email.refund.failed:payments_1:REF-1",
+    });
+  });
+
   it("does not alert when the receipt is delivered", async () => {
     sendEmail.mockResolvedValue({ ok: true, id: "email_1" });
 

@@ -145,7 +145,7 @@ export const listCleanupCandidates = internalQuery({
             .eq("convexStorageBlobsDeletedAt", undefined)
             .gt("migratedAt", 0)
       )
-      .paginate({ numItems: args.limit, cursor: args.cursor ?? "" });
+      .paginate({ numItems: args.limit, cursor: args.cursor });
     const filtered = page.page.filter(
       (row) =>
         row.migratedAt !== undefined &&
