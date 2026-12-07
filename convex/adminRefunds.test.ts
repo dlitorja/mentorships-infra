@@ -166,6 +166,11 @@ test("a full refund closes the pack and emails the guest via the pack", async ()
   );
   const body = JSON.parse((resend![1] as RequestInit).body as string);
   expect(body.to).toEqual(["guest@example.com"]);
+  // The legacy action now uses the shared platform receipt template.
+  expect(body.subject).toBe("Refund processed — Your Instructor mentorship");
+  expect(body.html).toContain("Refund Processed");
+  expect(body.html).toContain("Refund details");
+  expect(body.headers["X-Email-Type"]).toBe("refund");
 });
 
 test("a final partial refund also closes the pack", async () => {
