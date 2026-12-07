@@ -8,6 +8,8 @@ const ORIGINAL_FROM_TX = process.env.EMAIL_FROM_TRANSACTIONAL;
 const ORIGINAL_FROM_MKT = process.env.EMAIL_FROM_MARKETING;
 const ORIGINAL_FROM_STG = process.env.EMAIL_FROM_STAGING;
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
+const ORIGINAL_VERCEL_ENV = process.env.VERCEL_ENV;
+const ORIGINAL_VERCEL_TARGET_ENV = process.env.VERCEL_TARGET_ENV;
 
 function clearEmailEnv() {
   delete process.env.RESEND_API_KEY;
@@ -15,6 +17,10 @@ function clearEmailEnv() {
   delete process.env.EMAIL_FROM_TRANSACTIONAL;
   delete process.env.EMAIL_FROM_MARKETING;
   delete process.env.EMAIL_FROM_STAGING;
+  // resolveFrom reads the deployment env directly; a shell with these set
+  // would otherwise make the sender tests order- and environment-dependent.
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
 }
 
 beforeEach(() => {
@@ -34,6 +40,11 @@ afterEach(() => {
   else process.env.EMAIL_FROM_STAGING = ORIGINAL_FROM_STG;
   if (ORIGINAL_NODE_ENV === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = ORIGINAL_NODE_ENV;
+  if (ORIGINAL_VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = ORIGINAL_VERCEL_ENV;
+  if (ORIGINAL_VERCEL_TARGET_ENV === undefined)
+    delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = ORIGINAL_VERCEL_TARGET_ENV;
 });
 
 describe("sendEmail skip-on-missing-key behavior", () => {
@@ -158,31 +169,39 @@ describe("resolveFrom sender selection", () => {
 
 describe("defaultEmailKind sender selection", () => {
   it("uses the staging sender on a staging custom environment", () => {
+    // A custom environment reports VERCEL_ENV=preview; the name is in
+    // VERCEL_TARGET_ENV.
+    expect(
+      defaultEmailKind({
+        VERCEL_ENV: "preview",
+        VERCEL_TARGET_ENV: "staging",
+      })
+    ).toBe("staging");
+  });
+
+  it("still recognizes a legacy VERCEL_ENV=staging value", () => {
     expect(defaultEmailKind({ VERCEL_ENV: "staging" })).toBe("staging");
   });
 
   it("uses the transactional sender everywhere else", () => {
-    expect(defaultEmailKind({ VERCEL_ENV: "production" })).toBe(
-      "transactional"
-    );
+    expect(
+      defaultEmailKind({
+        VERCEL_ENV: "production",
+        VERCEL_TARGET_ENV: "production",
+      })
+    ).toBe("transactional");
     expect(defaultEmailKind({ VERCEL_ENV: "preview" })).toBe("transactional");
     expect(defaultEmailKind({})).toBe("transactional");
   });
 });
 
 describe("staging environment sender override", () => {
-  const originalVercelEnv = process.env.VERCEL_ENV;
-
-  afterEach(() => {
-    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
-    else process.env.VERCEL_ENV = originalVercelEnv;
-  });
-
   it("forces EMAIL_FROM_STAGING even when a caller pins transactional or marketing", () => {
     process.env.EMAIL_FROM_STAGING = "stg@stg.example";
     process.env.EMAIL_FROM_TRANSACTIONAL = "tx@tx.example";
     process.env.EMAIL_FROM_MARKETING = "mkt@mkt.example";
-    process.env.VERCEL_ENV = "staging";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "staging";
 
     expect(resolveFrom("transactional")).toBe("stg@stg.example");
     expect(resolveFrom("marketing")).toBe("stg@stg.example");
@@ -190,7 +209,8 @@ describe("staging environment sender override", () => {
 
   it("falls back to EMAIL_FROM when the staging sender is unset", () => {
     process.env.EMAIL_FROM = "legacy@legacy.example";
-    process.env.VERCEL_ENV = "staging";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "staging";
 
     expect(resolveFrom("transactional")).toBe("legacy@legacy.example");
   });
