@@ -260,7 +260,7 @@ export const cleanupExpiredWorkspaceB2Uploads = internalAction({
         }
       }
 
-      if (cursor === page.cursor) {
+      if (page.cursor === null || cursor === page.cursor) {
         // Defensive: paginate() should advance, but if a stale
         // snapshot returns the same cursor twice we break the
         // loop instead of spinning.
