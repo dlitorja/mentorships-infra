@@ -8,6 +8,8 @@ const ORIGINAL_FROM_TX = process.env.EMAIL_FROM_TRANSACTIONAL;
 const ORIGINAL_FROM_MKT = process.env.EMAIL_FROM_MARKETING;
 const ORIGINAL_FROM_STG = process.env.EMAIL_FROM_STAGING;
 const ORIGINAL_NODE_ENV = process.env.NODE_ENV;
+const ORIGINAL_VERCEL_ENV = process.env.VERCEL_ENV;
+const ORIGINAL_VERCEL_TARGET_ENV = process.env.VERCEL_TARGET_ENV;
 
 function clearEmailEnv() {
   delete process.env.RESEND_API_KEY;
@@ -15,6 +17,10 @@ function clearEmailEnv() {
   delete process.env.EMAIL_FROM_TRANSACTIONAL;
   delete process.env.EMAIL_FROM_MARKETING;
   delete process.env.EMAIL_FROM_STAGING;
+  // resolveFrom reads the deployment env directly; a shell with these set
+  // would otherwise make the sender tests order- and environment-dependent.
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
 }
 
 beforeEach(() => {
@@ -34,6 +40,11 @@ afterEach(() => {
   else process.env.EMAIL_FROM_STAGING = ORIGINAL_FROM_STG;
   if (ORIGINAL_NODE_ENV === undefined) delete process.env.NODE_ENV;
   else process.env.NODE_ENV = ORIGINAL_NODE_ENV;
+  if (ORIGINAL_VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = ORIGINAL_VERCEL_ENV;
+  if (ORIGINAL_VERCEL_TARGET_ENV === undefined)
+    delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = ORIGINAL_VERCEL_TARGET_ENV;
 });
 
 describe("sendEmail skip-on-missing-key behavior", () => {
@@ -185,17 +196,6 @@ describe("defaultEmailKind sender selection", () => {
 });
 
 describe("staging environment sender override", () => {
-  const originalVercelEnv = process.env.VERCEL_ENV;
-  const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
-
-  afterEach(() => {
-    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
-    else process.env.VERCEL_ENV = originalVercelEnv;
-    if (originalVercelTargetEnv === undefined)
-      delete process.env.VERCEL_TARGET_ENV;
-    else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
-  });
-
   it("forces EMAIL_FROM_STAGING even when a caller pins transactional or marketing", () => {
     process.env.EMAIL_FROM_STAGING = "stg@stg.example";
     process.env.EMAIL_FROM_TRANSACTIONAL = "tx@tx.example";
