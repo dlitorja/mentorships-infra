@@ -158,13 +158,27 @@ describe("resolveFrom sender selection", () => {
 
 describe("defaultEmailKind sender selection", () => {
   it("uses the staging sender on a staging custom environment", () => {
+    // A custom environment reports VERCEL_ENV=preview; the name is in
+    // VERCEL_TARGET_ENV.
+    expect(
+      defaultEmailKind({
+        VERCEL_ENV: "preview",
+        VERCEL_TARGET_ENV: "staging",
+      })
+    ).toBe("staging");
+  });
+
+  it("still recognizes a legacy VERCEL_ENV=staging value", () => {
     expect(defaultEmailKind({ VERCEL_ENV: "staging" })).toBe("staging");
   });
 
   it("uses the transactional sender everywhere else", () => {
-    expect(defaultEmailKind({ VERCEL_ENV: "production" })).toBe(
-      "transactional"
-    );
+    expect(
+      defaultEmailKind({
+        VERCEL_ENV: "production",
+        VERCEL_TARGET_ENV: "production",
+      })
+    ).toBe("transactional");
     expect(defaultEmailKind({ VERCEL_ENV: "preview" })).toBe("transactional");
     expect(defaultEmailKind({})).toBe("transactional");
   });
@@ -172,17 +186,22 @@ describe("defaultEmailKind sender selection", () => {
 
 describe("staging environment sender override", () => {
   const originalVercelEnv = process.env.VERCEL_ENV;
+  const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
 
   afterEach(() => {
     if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
     else process.env.VERCEL_ENV = originalVercelEnv;
+    if (originalVercelTargetEnv === undefined)
+      delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
   });
 
   it("forces EMAIL_FROM_STAGING even when a caller pins transactional or marketing", () => {
     process.env.EMAIL_FROM_STAGING = "stg@stg.example";
     process.env.EMAIL_FROM_TRANSACTIONAL = "tx@tx.example";
     process.env.EMAIL_FROM_MARKETING = "mkt@mkt.example";
-    process.env.VERCEL_ENV = "staging";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "staging";
 
     expect(resolveFrom("transactional")).toBe("stg@stg.example");
     expect(resolveFrom("marketing")).toBe("stg@stg.example");
@@ -190,7 +209,8 @@ describe("staging environment sender override", () => {
 
   it("falls back to EMAIL_FROM when the staging sender is unset", () => {
     process.env.EMAIL_FROM = "legacy@legacy.example";
-    process.env.VERCEL_ENV = "staging";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "staging";
 
     expect(resolveFrom("transactional")).toBe("legacy@legacy.example");
   });

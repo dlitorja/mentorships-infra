@@ -119,7 +119,7 @@ Names only. Values come from the owning dashboard; never commit a value.
 | `PAYPAL_WEBHOOK_ID` | live webhook id | sandbox webhook id | P0-4 verifies the live id. |
 | `RESEND_API_KEY` | live | live (or a restricted key) | Sending identity is what separates the environments. |
 | `EMAIL_FROM_TRANSACTIONAL` | set (currently missing) | set | |
-| `EMAIL_FROM_STAGING` | — | set | **Code gap:** `kind: "staging"` has zero callers. Add a selector keyed on `VERCEL_ENV` in the email envelope. |
+| `EMAIL_FROM_STAGING` | — | set | Selected by `defaultEmailKind`/`resolveFrom` on `VERCEL_TARGET_ENV === "staging"` (falling back to `VERCEL_ENV`); `send.ts` uses it as the kind default. |
 | `TEST_WEBHOOK_BYPASS` / `_KEY` | **absent / false** | `true` + a key | W3 makes it inert in production regardless. |
 | `ALERT_WEBHOOK_URL` | production Discord channel | staging channel (or `[staging]` prefix) | See §4. |
 | `UPSTASH_REDIS_REST_URL` / `_TOKEN` | prod | **separate** Redis or DB index | Shared Redis would let staging throttle production users. |
@@ -164,7 +164,7 @@ Already landed and verified:
 
 - `deploy-on-staging.yml` — convex deploy + alias/commit verification on `staging` (green on the staging head).
 - `fast-forward-guard.yml` and the staging CI gate.
-- The `EMAIL_FROM_STAGING` selector keyed on `VERCEL_ENV` (`packages/emails/src/envelope.ts`).
+- The `EMAIL_FROM_STAGING` selector keyed on `VERCEL_TARGET_ENV` (falling back to `VERCEL_ENV`) in `packages/emails/src/envelope.ts`.
 - The production-deploy guard `apps/platform/scripts/check-build-env.mjs` (fails when `NEXT_PUBLIC_URL` is missing or not absolute https).
 - The `docs/runbooks/deploy-promotion.md` operator card (merge, rollback, hotfix).
 
