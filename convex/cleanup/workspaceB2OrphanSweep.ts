@@ -70,7 +70,7 @@ export const listOrphanCandidates = internalQuery({
             .eq("trashedAt", undefined)
             .gt("cancelledAt", 0)
       )
-      .paginate({ numItems: args.limit, cursor: args.cursor ?? "" });
+      .paginate({ numItems: args.limit, cursor: args.cursor });
     const filtered = page.page.filter(
       (row) =>
         row.cancelledAt !== undefined &&

@@ -16,7 +16,6 @@ import { onboardingQuestionnaireReminders } from "@/inngest/functions/onboarding
 import { onboardingQuestionnaireSubmittedNotification } from "@/inngest/functions/onboarding-questionnaire-submitted-notification";
 import { kajabiInboxSync } from "@/inngest/functions/kajabi-inbox-sync";
 import { onboardingFollowUps } from "@/inngest/functions/onboarding-follow-ups";
-import { opsStuckFulfilmentCheck } from "@/inngest/functions/ops-stuck-fulfilment";
 
 // Export all functions for Inngest to serve
 export const { GET, POST, PUT } = serve({
@@ -45,8 +44,6 @@ export const { GET, POST, PUT } = serve({
     // Onboarding follow-ups: 48h/5d student nudges, 7d admin check-in,
     // 3d instructor review reminder.
     onboardingFollowUps,
-    // W6: paid orders stuck in fulfilment for >10 minutes, alerted once a day.
-    opsStuckFulfilmentCheck,
     // Inventory sync from Stripe products to Convex (Convex HTTP endpoint)
     syncInstructorInventoryToConvex,
     // Clerk user linking - links guest purchases to Clerk user after signup

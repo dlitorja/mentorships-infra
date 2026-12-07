@@ -77,6 +77,13 @@ export function refundEmailAlertKey(input: {
   return `email.refund.failed:${input.paymentId}:${refundIdentity}`;
 }
 
+/**
+ * Bump when the receipt body changes. Resend caches an idempotency key for
+ * 24h and rejects a reused key with a different body; without a version a
+ * template deploy makes every receipt for a recent refund fail with a 409.
+ */
+const RECEIPT_TEMPLATE_VERSION = "2026-12-07";
+
 export async function sendRefundNotification({
   source,
   provider,
@@ -93,7 +100,11 @@ export async function sendRefundNotification({
   providerReference,
   refundId,
   idempotencyKey,
-}: RefundNotificationInput): Promise<{ sent: boolean; skipped?: string }> {
+}: RefundNotificationInput): Promise<{
+  sent: boolean;
+  skipped?: string;
+  deduped?: boolean;
+}> {
   const alertKey = refundEmailAlertKey({
     paymentId: payment._id,
     refundId,
@@ -170,10 +181,21 @@ export async function sendRefundNotification({
       text: content.text,
       headers: content.headers,
       kind: "transactional",
-      idempotencyKey:
+      idempotencyKey: `${
         idempotencyKey ??
-        `refund-email:${payment._id}:${payment.refundedAmount}`,
+        `refund-email:${payment._id}:${payment.refundedAmount}`
+      }:v${RECEIPT_TEMPLATE_VERSION}`,
     });
+
+    const failureText = "error" in result ? result.error : "";
+    if (!result.ok && /idempotency key/i.test(failureText)) {
+      // The provider already accepted this exact key/body within 24h. That is
+      // a successful delivery, not a failure; clear any earlier alert.
+      await convexServerCall("/ops-alerts/resolve", {
+        dedupeKey: alertKey,
+      }).catch(() => undefined);
+      return { sent: true, deduped: true };
+    }
 
     if (!result.ok) {
       await reportError({
