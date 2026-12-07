@@ -10,6 +10,7 @@ const keys = [
   "VERCEL_GIT_COMMIT_SHA",
   "VERCEL_TARGET_ENV",
   "VERCEL_ENV",
+  "CONVEX_URL",
   "NEXT_PUBLIC_CONVEX_URL",
 ] as const;
 const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
@@ -88,6 +89,8 @@ describe("GET /api/health", () => {
       // is what makes staging distinguishable.
       expect(body.data.environment).toBe("staging");
       expect(body.data.convexDeployment).toBe("hardy-alligator-227");
+      expect(body.data.convexClientDeployment).toBe("hardy-alligator-227");
+      expect(body.data.convexDeploymentMismatch).toBe(false);
     });
 
     it("reports the production environment and production Convex deployment", async () => {
@@ -102,6 +105,8 @@ describe("GET /api/health", () => {
 
       expect(body.data.environment).toBe("production");
       expect(body.data.convexDeployment).toBe("fine-bulldog-260");
+      expect(body.data.convexClientDeployment).toBe("fine-bulldog-260");
+      expect(body.data.convexDeploymentMismatch).toBe(false);
     });
 
     it("falls back to VERCEL_ENV when VERCEL_TARGET_ENV is unset", async () => {
@@ -122,6 +127,46 @@ describe("GET /api/health", () => {
       expect(body.data.environment).toBe(process.env.NODE_ENV);
     });
 
+    it("prefers CONVEX_URL for the server slug and flags a client mismatch", async () => {
+      setEnv({
+        // lib/convex-server-call.ts prefers CONVEX_URL; lib/convex.ts (the
+        // client path) reads only NEXT_PUBLIC_CONVEX_URL.
+        CONVEX_URL: "https://fine-bulldog-260.convex.cloud",
+        NEXT_PUBLIC_CONVEX_URL: "https://hardy-alligator-227.convex.cloud",
+      });
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.convexDeployment).toBe("fine-bulldog-260");
+      expect(body.data.convexClientDeployment).toBe("hardy-alligator-227");
+      expect(body.data.convexDeploymentMismatch).toBe(true);
+    });
+
+    it("falls back to NEXT_PUBLIC_CONVEX_URL when CONVEX_URL is unset", async () => {
+      setEnv({
+        NEXT_PUBLIC_CONVEX_URL: "https://hardy-alligator-227.convex.cloud",
+      });
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.convexDeployment).toBe("hardy-alligator-227");
+      expect(body.data.convexClientDeployment).toBe("hardy-alligator-227");
+      expect(body.data.convexDeploymentMismatch).toBe(false);
+    });
+
+    it("reports null for both slugs when neither variable is set", async () => {
+      setEnv({});
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.convexDeployment).toBeNull();
+      expect(body.data.convexClientDeployment).toBeNull();
+      expect(body.data.convexDeploymentMismatch).toBe(false);
+    });
+
     it("returns null for a missing or malformed Convex URL", async () => {
       setEnv({ NEXT_PUBLIC_CONVEX_URL: "not a url" });
 
@@ -129,6 +174,8 @@ describe("GET /api/health", () => {
       const body = await res.json();
 
       expect(body.data.convexDeployment).toBeNull();
+      expect(body.data.convexClientDeployment).toBeNull();
+      expect(body.data.convexDeploymentMismatch).toBe(false);
     });
   });
 });

@@ -20,16 +20,15 @@ function getDeploymentEnvironment(): string {
 }
 
 /**
- * The Convex deployment slug this build talks to, e.g. `fine-bulldog-260` for
+ * Convex deployment slug from a deployment URL, e.g. `fine-bulldog-260` for
  * production and `hardy-alligator-227` for staging.
  *
- * `NEXT_PUBLIC_CONVEX_URL` is inlined into the server bundle at build time, so
- * the slug is the deployment identity the *server* code actually uses — the
- * check that server routes point at staging and not at production data.
- * Returns only the slug, never the URL.
+ * Returns only the slug, never the URL. Returns null when the URL is missing or
+ * malformed.
  */
-function getConvexDeploymentName(): string | null {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+function getConvexDeploymentName(
+  convexUrl: string | undefined
+): string | null {
   if (!convexUrl) return null;
   try {
     const { hostname } = new URL(convexUrl);
@@ -46,15 +45,35 @@ function getConvexDeploymentName(): string | null {
  */
 export async function GET() {
   try {
+    // Mirror the two server paths, which do not read the same variable:
+    // `lib/convex-server-call.ts` prefers CONVEX_URL and falls back to
+    // NEXT_PUBLIC_CONVEX_URL, while `lib/convex.ts` (getConvexClient) reads
+    // only NEXT_PUBLIC_CONVEX_URL (inlined into the client bundle too).
+    const serverConvexDeployment = getConvexDeploymentName(
+      process.env.CONVEX_URL ?? process.env.NEXT_PUBLIC_CONVEX_URL
+    );
+    const clientConvexDeployment = getConvexDeploymentName(
+      process.env.NEXT_PUBLIC_CONVEX_URL
+    );
+
     const status = {
       status: "healthy",
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
       version: process.env.npm_package_version || "1.0.0",
       environment: getDeploymentEnvironment(),
-      // Convex deployment identity, so staging and production are
+      // Server-side Convex deployment identity, so staging and production are
       // distinguishable even when both report `environment: "production"`.
-      convexDeployment: getConvexDeploymentName(),
+      convexDeployment: serverConvexDeployment,
+      // Client-bundle Convex deployment identity (NEXT_PUBLIC_CONVEX_URL).
+      convexClientDeployment: clientConvexDeployment,
+      // Surfaces the two server paths disagreeing instead of hiding it. Only
+      // meaningful when both slugs are known; an unset URL is reported as null
+      // above rather than as a mismatch.
+      convexDeploymentMismatch:
+        serverConvexDeployment !== null &&
+        clientConvexDeployment !== null &&
+        serverConvexDeployment !== clientConvexDeployment,
       // Vercel's deployed commit; lets the staging workflow prove the alias is
       // serving the SHA it built instead of any healthy deployment.
       commit: process.env.VERCEL_GIT_COMMIT_SHA ?? null,
