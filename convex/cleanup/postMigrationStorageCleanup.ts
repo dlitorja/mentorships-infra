@@ -145,7 +145,10 @@ export const listCleanupCandidates = internalQuery({
             .eq("convexStorageBlobsDeletedAt", undefined)
             .gt("migratedAt", 0)
       )
-      .paginate({ numItems: args.limit, cursor: args.cursor ?? "" });
+      // `null` is the only valid "start from the beginning"
+      // cursor. Coercing it to `""` made every tick throw
+      // "Failed to parse cursor" on its first page (HUC-54).
+      .paginate({ numItems: args.limit, cursor: args.cursor });
     const filtered = page.page.filter(
       (row) =>
         row.migratedAt !== undefined &&

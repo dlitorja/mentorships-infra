@@ -81,7 +81,10 @@ export const listRetentionCandidates = internalQuery({
             .eq("retentionDeletedAt", undefined)
             .gt("completedAt", 0)
       )
-      .paginate({ numItems: args.limit, cursor: args.cursor ?? "" });
+      // `null` is the only valid "start from the beginning"
+      // cursor. Coercing it to `""` made every tick throw
+      // "Failed to parse cursor" on its first page (HUC-54).
+      .paginate({ numItems: args.limit, cursor: args.cursor });
     const filtered = page.page.filter(
       (row) =>
         row.completedAt !== undefined &&
