@@ -109,8 +109,16 @@ npx convex run internal.refundFixtures.createAccessReviewPackFixture \
 
 - The helper **refuses** an email with no `users` row — it will not invent a
   customer. Use an existing staging test buyer.
-- Call it again to reset the same pack/seat/workspace (the workspace name
-  `HUC-194 access-review fixture` is the marker); it does not add rows.
+- `create` always adds a new pack. To re-run in place, call
+  `resetAccessReviewPackFixture` with the returned `packId`; it restores the
+  same pack/seat/workspace and **refuses a purchased pack** (one with a
+  `paymentId`) or a pack that no longer links to the `HUC-194 access-review
+  fixture` workspace, so a later purchase can never be overwritten.
+- Booking slots come from Google Calendar. With no `instructorId` the helper
+  picks an instructor with a connected calendar and fails if none is
+  connected. Pass an explicit `instructorId` for a label-only fixture; the
+  result then carries `calendarConnected: false` and a warning, and the
+  calendar will show no slots.
 - Pass `"markNotified": false` to leave the pack unnotified and exercise the
   notice path on the next cron tick.
 - Returns `packId`, `seatId`, `workspaceId`, the buyer identity and

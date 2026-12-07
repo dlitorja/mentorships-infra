@@ -294,8 +294,8 @@ test("access-review fixture builds an active, backdated, bookable pack", async (
     { email: "buyer@example.com", instructorId, sessions: 4, daysPastReview: 3 }
   );
 
-  expect(fixture.reused).toBe(false);
   expect(fixture.instructorId).toBe(instructorId);
+  expect(fixture.calendarConnected).toBe(false);
   expect(fixture.sessions).toBe(4);
   expect(fixture.expiresAt).toBeLessThan(before);
 
@@ -331,7 +331,7 @@ test("access-review fixture builds an active, backdated, bookable pack", async (
   expect(workspaces[0].endedAt).toBeUndefined();
 });
 
-test("access-review fixture is reusable without adding rows", async () => {
+test("access-review fixture reset restores the same rows without adding more", async () => {
   process.env.TEST_FIXTURES_ENABLED = "true";
   const t = convexTest(schema, modules);
   const instructorId = await seedInstructor(t, 3);
@@ -353,11 +353,10 @@ test("access-review fixture is reusable without adding rows", async () => {
   });
 
   const second = await t.mutation(
-    internal.refundFixtures.createAccessReviewPackFixture,
-    { email: "buyer@example.com", instructorId, sessions: 4 }
+    internal.refundFixtures.resetAccessReviewPackFixture,
+    { packId: first.packId!, sessions: 4 }
   );
 
-  expect(second.reused).toBe(true);
   expect(second.packId).toBe(first.packId);
   expect(second.seatId).toBe(first.seatId);
   expect(second.workspaceId).toBe(first.workspaceId);
@@ -381,6 +380,99 @@ test("access-review fixture is reusable without adding rows", async () => {
     workspaces: (await ctx.db.query("workspaces").collect()).length,
   }));
   expect(counts).toEqual({ packs: 1, seats: 1, workspaces: 1 });
+});
+
+test("reset refuses a purchased pack", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const purchasedPackId = await t.run(async (ctx) => {
+    const orderId = await ctx.db.insert("orders", {
+      userId: "user_fixture",
+      status: "paid",
+      provider: "stripe",
+      totalAmount: "5.00",
+      currency: "usd",
+    });
+    const paymentId = await ctx.db.insert("payments", {
+      orderId,
+      provider: "stripe",
+      providerPaymentId: "pi_purchased",
+      amount: "5.00",
+      currency: "usd",
+      status: "completed",
+    });
+    return await ctx.db.insert("sessionPacks", {
+      userId: "user_fixture",
+      instructorId,
+      totalSessions: 1,
+      remainingSessions: 1,
+      purchasedAt: Date.now(),
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      status: "active",
+      paymentId,
+    });
+  });
+
+  await expect(
+    t.mutation(internal.refundFixtures.resetAccessReviewPackFixture, {
+      packId: purchasedPackId,
+    })
+  ).rejects.toThrow(/purchased pack/);
+});
+
+test("reset refuses a pack that no longer links to the fixture workspace", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const fixture = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com", instructorId }
+  );
+  // A later purchase can keep the workspace and rename it.
+  await t.run(async (ctx) =>
+    ctx.db.patch(fixture.workspaceId!, { name: "Mentorship Workspace" })
+  );
+
+  await expect(
+    t.mutation(internal.refundFixtures.resetAccessReviewPackFixture, {
+      packId: fixture.packId!,
+    })
+  ).rejects.toThrow(/fixture workspace/);
+});
+
+test("access-review fixture prefers an instructor with a connected calendar", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  await seedUser(t);
+
+  // Only an unconnected instructor exists -> no explicit instructor fails.
+  await seedInstructor(t, 1);
+  await expect(
+    t.mutation(internal.refundFixtures.createAccessReviewPackFixture, {
+      email: "buyer@example.com",
+    })
+  ).rejects.toThrow(/connected Google Calendar/);
+
+  const connectedId = await t.run(async (ctx) =>
+    ctx.db.insert("instructors", {
+      name: "Connected Instructor",
+      googleCalendarId: "primary",
+      googleRefreshToken: "encrypted-token",
+      oneOnOneInventory: 1,
+    })
+  );
+  const fixture = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com" }
+  );
+  expect(fixture.instructorId).toBe(connectedId);
+  expect(fixture.calendarConnected).toBe(true);
+  expect(fixture.warning).toBeNull();
 });
 
 test("access-review fixture marks the pack notified by default and can skip it", async () => {
