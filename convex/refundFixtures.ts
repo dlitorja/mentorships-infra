@@ -1,4 +1,5 @@
 import { internalMutation, internalQuery } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 
 /**
@@ -21,9 +22,20 @@ import { v } from "convex/values";
  *
  * Internal (CLI/deploy-key only) and inert unless `TEST_FIXTURES_ENABLED` is
  * `"true"` in that Convex deployment. See `docs/runbooks/refund-fixture.md`.
+ *
+ * HUC-194 adds `createAccessReviewPackFixture`, which builds the *other*
+ * shape the UI must handle: an **active pack past its access-review date with
+ * sessions remaining**. Unlike the HUC-188 helpers it does not need a
+ * purchase — there is no refund to run — so it creates the pack, the active
+ * seat and the mentorship workspace directly for an existing staging test
+ * buyer. Call it twice to reset the same fixture (the workspace name is the
+ * marker).
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Marker for the HUC-194 fixture workspace so repeat runs reset it. */
+const ACCESS_REVIEW_FIXTURE_WORKSPACE_NAME = "HUC-194 access-review fixture";
 
 function assertFixturesEnabled(): void {
   if (process.env.TEST_FIXTURES_ENABLED !== "true") {
@@ -198,5 +210,175 @@ export const getRefundFixtureState = internalQuery({
       oneOnOneInventory: instructor?.oneOnOneInventory ?? 0,
       groupInventory: instructor?.groupInventory ?? 0,
     };
+  },
+});
+
+/**
+ * HUC-194 fixture — a staging pack past its access-review date with sessions
+ * left (the HUC-195 shape), for verifying the student-facing labels/copy and
+ * that the pack stays bookable.
+ *
+ * - `expiresAt` is moved `daysPastReview` days into the past, but the pack
+ *   stays `active` with `sessions` remaining (4/4 by default), so no "Expired"
+ *   label and no dead forfeiting mutation should fire.
+ * - `markNotified: true` (default) stamps `accessReviewNotifiedAt` so the
+ *   15-minute access-review cron does not email the test buyer while the
+ *   fixture is being checked. Pass `false` to exercise the notice path.
+ * - Creates exactly one `seatReservations` row and one `workspaces` row so the
+ *   pack is bookable (`resolveWorkspaceForNewSession` resolves through the
+ *   seat).
+ * - Repeat runs reset the same pack/seat/workspace rather than adding rows.
+ *
+ * Requires `TEST_FIXTURES_ENABLED=true` in the target deployment. Staging only.
+ */
+export const createAccessReviewPackFixture = internalMutation({
+  args: {
+    /** Existing staging test buyer (users.email). Never a real customer. */
+    email: v.string(),
+    instructorId: v.optional(v.id("instructors")),
+    sessions: v.optional(v.number()),
+    daysPastReview: v.optional(v.number()),
+    markNotified: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    assertFixturesEnabled();
+
+    const email = args.email.trim().toLowerCase();
+    if (!email.includes("@")) {
+      throw new Error("Pass the staging test buyer's email address");
+    }
+
+    const user = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", email))
+      .first();
+    if (!user || user.deletedAt !== undefined) {
+      throw new Error(
+        `No active users row for ${email}; use an existing staging test buyer (the fixture will not invent a customer)`
+      );
+    }
+
+    const sessions = Math.max(1, Math.floor(args.sessions ?? 4));
+    const daysPastReview = Math.max(1, Math.floor(args.daysPastReview ?? 3));
+    const markNotified = args.markNotified ?? true;
+    const now = Date.now();
+    const expiresAt = now - daysPastReview * DAY_MS;
+    const purchasedAt = now - 30 * DAY_MS;
+
+    let instructorId = args.instructorId;
+    if (!instructorId) {
+      const instructor = await ctx.db
+        .query("instructors")
+        .filter((q) => q.eq(q.field("deletedAt"), undefined))
+        .first();
+      if (!instructor) throw new Error("No active instructor available");
+      instructorId = instructor._id;
+    }
+    const instructor = await ctx.db.get(instructorId);
+    if (!instructor || instructor.deletedAt !== undefined) {
+      throw new Error("Instructor not found");
+    }
+
+    const base = {
+      packId: null as null | Id<"sessionPacks">,
+      seatId: null as null | Id<"seatReservations">,
+      workspaceId: null as null | Id<"workspaces">,
+      userId: user.userId,
+      clerkId: user.clerkId,
+      email: user.email,
+      instructorId,
+      instructorName: instructor.name ?? null,
+      sessions,
+      remainingSessions: sessions,
+      expiresAt,
+      daysPastReview,
+      markNotified,
+      reused: false,
+    };
+
+    // Reuse the fixture workspace if a prior run created one for this pair.
+    const pairWorkspaces = await ctx.db
+      .query("workspaces")
+      .withIndex("by_instructorId_ownerId", (q) =>
+        q.eq("instructorId", instructorId).eq("ownerId", user.userId)
+      )
+      .collect();
+    const fixtureWorkspace = pairWorkspaces.find(
+      (workspace) =>
+        workspace.name === ACCESS_REVIEW_FIXTURE_WORKSPACE_NAME &&
+        workspace.deletedAt === undefined
+    );
+
+    if (fixtureWorkspace?.seatReservationId) {
+      const seat = await ctx.db.get(fixtureWorkspace.seatReservationId);
+      const pack = seat ? await ctx.db.get(seat.sessionPackId) : null;
+      if (seat && pack) {
+        await ctx.db.patch(pack._id, {
+          totalSessions: sessions,
+          remainingSessions: sessions,
+          purchasedAt,
+          expiresAt,
+          status: "active",
+          refundClosedAt: undefined,
+          deletedAt: undefined,
+          accessReviewNotifiedAt: markNotified ? now : undefined,
+          accessReviewNoticeClaimedAt: undefined,
+          accessReviewNoticeLastAttemptAt: markNotified ? now : undefined,
+          lastSessionAt: undefined,
+        });
+        await ctx.db.patch(seat._id, {
+          status: "active",
+          seatExpiresAt: expiresAt,
+          gracePeriodEndsAt: undefined,
+          finalWarningNotificationSentAt: undefined,
+        });
+        await ctx.db.patch(fixtureWorkspace._id, {
+          endedAt: undefined,
+          deletedAt: undefined,
+          archivedAt: undefined,
+          archivedBy: undefined,
+          type: "mentorship",
+          instructorId,
+        });
+        return {
+          ...base,
+          packId: pack._id,
+          seatId: seat._id,
+          workspaceId: fixtureWorkspace._id,
+          reused: true,
+        };
+      }
+    }
+
+    const packId = await ctx.db.insert("sessionPacks", {
+      userId: user.userId,
+      instructorId,
+      totalSessions: sessions,
+      remainingSessions: sessions,
+      purchasedAt,
+      expiresAt,
+      status: "active",
+      accessReviewNotifiedAt: markNotified ? now : undefined,
+      accessReviewNoticeLastAttemptAt: markNotified ? now : undefined,
+    });
+    const seatId = await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: user.userId,
+      sessionPackId: packId,
+      seatExpiresAt: expiresAt,
+      status: "active",
+    });
+    const workspaceId = await ctx.db.insert("workspaces", {
+      name: ACCESS_REVIEW_FIXTURE_WORKSPACE_NAME,
+      ownerId: user.userId,
+      instructorId,
+      seatReservationId: seatId,
+      isPublic: false,
+      type: "mentorship",
+      studentImageCount: 0,
+      instructorImageCount: 0,
+    });
+
+    return { ...base, packId, seatId, workspaceId };
   },
 });
