@@ -156,7 +156,7 @@ describe("GET /api/health", () => {
       expect(body.data.convexDeploymentMismatch).toBe(false);
     });
 
-    it("reports null for both slugs when neither variable is set", async () => {
+    it("returns null for a missing Convex URL", async () => {
       setEnv({});
 
       const res = await GET();
