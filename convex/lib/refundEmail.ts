@@ -76,7 +76,7 @@ export function buildRefundEmail(args: RefundEmailArgs): RefundEmail {
   // failed close-out must not be described as carried sessions.
   const accessLine =
     refundType === "partial"
-      ? "This is a partial refund. Your session pack, seat, and workspace stay active."
+      ? "This is a partial refund. Your existing access is unchanged by this refund."
       : args.packClosed === true && args.workspaceEnded === true
         ? "This was a full refund. Your session pack has been closed, the seat released, and the workspace ended."
         : args.packClosed === true && args.workspaceEnded === false
