@@ -226,7 +226,7 @@ export const cleanupOrphanB2Objects = internalAction({
         }
       }
 
-      if (cursor === page.cursor) {
+      if (page.cursor === null || cursor === page.cursor) {
         break;
       }
       cursor = page.cursor;
