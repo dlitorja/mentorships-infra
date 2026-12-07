@@ -55,6 +55,7 @@ import type * as lib_authorDisplay from "../lib/authorDisplay.js";
 import type * as lib_b2WorkspaceUpload from "../lib/b2WorkspaceUpload.js";
 import type * as lib_inventory from "../lib/inventory.js";
 import type * as lib_onboardingReminderEligibility from "../lib/onboardingReminderEligibility.js";
+import type * as lib_refundEmail from "../lib/refundEmail.js";
 import type * as lib_seatLifecycle from "../lib/seatLifecycle.js";
 import type * as lib_serviceAuth from "../lib/serviceAuth.js";
 import type * as lib_sessionWorkspace from "../lib/sessionWorkspace.js";
@@ -168,6 +169,7 @@ declare const fullApi: ApiFromModules<{
   "lib/b2WorkspaceUpload": typeof lib_b2WorkspaceUpload;
   "lib/inventory": typeof lib_inventory;
   "lib/onboardingReminderEligibility": typeof lib_onboardingReminderEligibility;
+  "lib/refundEmail": typeof lib_refundEmail;
   "lib/seatLifecycle": typeof lib_seatLifecycle;
   "lib/serviceAuth": typeof lib_serviceAuth;
   "lib/sessionWorkspace": typeof lib_sessionWorkspace;
