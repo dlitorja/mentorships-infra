@@ -58,6 +58,11 @@ test("fixtures are inert unless TEST_FIXTURES_ENABLED is true", async () => {
   await expect(
     t.mutation(internal.refundFixtures.backdatePackExpiry, { packId })
   ).rejects.toThrow(/TEST_FIXTURES_ENABLED/);
+  await expect(
+    t.mutation(internal.refundFixtures.createAccessReviewPackFixture, {
+      email: "buyer@example.com",
+    })
+  ).rejects.toThrow(/TEST_FIXTURES_ENABLED/);
 });
 
 test("deplete + backdate build the pre-sweep expired state", async () => {
@@ -262,4 +267,248 @@ test("fixtures refuse an already refunded pack", async () => {
   await expect(
     t.mutation(internal.refundFixtures.backdatePackExpiry, { packId })
   ).rejects.toThrow(/already refunded/);
+});
+
+async function seedUser(
+  t: ReturnType<typeof convexTest>,
+  email = "buyer@example.com"
+) {
+  return await t.run(async (ctx) =>
+    ctx.db.insert("users", {
+      userId: "user_fixture",
+      email,
+      clerkId: "user_fixture",
+    })
+  );
+}
+
+test("access-review fixture builds an active, backdated, bookable pack", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const before = Date.now();
+  const fixture = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com", instructorId, sessions: 4, daysPastReview: 3 }
+  );
+
+  expect(fixture.instructorId).toBe(instructorId);
+  expect(fixture.calendarConnected).toBe(false);
+  expect(fixture.sessions).toBe(4);
+  expect(fixture.expiresAt).toBeLessThan(before);
+
+  const state = await t.query(internal.refundFixtures.getRefundFixtureState, {
+    packId: fixture.packId!,
+  });
+  expect(state).toMatchObject({
+    pack: { status: "active", remainingSessions: 4, totalSessions: 4 },
+    seat: { status: "active" },
+    workspaceCount: 1,
+    activeWorkspaceCount: 1,
+  });
+  expect(state?.pack.expiresAt).toBeLessThan(before);
+
+  // Bookable: exactly one seat resolves to exactly one active mentorship
+  // workspace for the pack's student + instructor.
+  const seat = await t.run(async (ctx) => ctx.db.get(fixture.seatId!));
+  const workspaces = await t.run(async (ctx) =>
+    ctx.db
+      .query("workspaces")
+      .withIndex("by_seatReservationId", (q) =>
+        q.eq("seatReservationId", fixture.seatId!)
+      )
+      .collect()
+  );
+  expect(seat?.sessionPackId).toBe(fixture.packId);
+  expect(workspaces).toHaveLength(1);
+  expect(workspaces[0]).toMatchObject({
+    ownerId: "user_fixture",
+    instructorId,
+    type: "mentorship",
+  });
+  expect(workspaces[0].endedAt).toBeUndefined();
+});
+
+test("access-review fixture reset restores the same rows without adding more", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const first = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com", instructorId }
+  );
+  // Simulate the operator having used the pack: one session left, ended
+  // workspace, refund closed-out.
+  await t.run(async (ctx) => {
+    await ctx.db.patch(first.packId!, {
+      remainingSessions: 1,
+      status: "depleted",
+      refundClosedAt: Date.now(),
+    });
+    await ctx.db.patch(first.workspaceId!, { endedAt: Date.now() });
+  });
+
+  const second = await t.mutation(
+    internal.refundFixtures.resetAccessReviewPackFixture,
+    { packId: first.packId!, sessions: 4 }
+  );
+
+  expect(second.packId).toBe(first.packId);
+  expect(second.seatId).toBe(first.seatId);
+  expect(second.workspaceId).toBe(first.workspaceId);
+
+  const state = await t.query(internal.refundFixtures.getRefundFixtureState, {
+    packId: first.packId!,
+  });
+  expect(state).toMatchObject({
+    pack: {
+      status: "active",
+      remainingSessions: 4,
+      refundClosedAt: null,
+    },
+    seat: { status: "active" },
+    activeWorkspaceCount: 1,
+  });
+
+  const counts = await t.run(async (ctx) => ({
+    packs: (await ctx.db.query("sessionPacks").collect()).length,
+    seats: (await ctx.db.query("seatReservations").collect()).length,
+    workspaces: (await ctx.db.query("workspaces").collect()).length,
+  }));
+  expect(counts).toEqual({ packs: 1, seats: 1, workspaces: 1 });
+});
+
+test("reset refuses a purchased pack", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const purchasedPackId = await t.run(async (ctx) => {
+    const orderId = await ctx.db.insert("orders", {
+      userId: "user_fixture",
+      status: "paid",
+      provider: "stripe",
+      totalAmount: "5.00",
+      currency: "usd",
+    });
+    const paymentId = await ctx.db.insert("payments", {
+      orderId,
+      provider: "stripe",
+      providerPaymentId: "pi_purchased",
+      amount: "5.00",
+      currency: "usd",
+      status: "completed",
+    });
+    return await ctx.db.insert("sessionPacks", {
+      userId: "user_fixture",
+      instructorId,
+      totalSessions: 1,
+      remainingSessions: 1,
+      purchasedAt: Date.now(),
+      expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      status: "active",
+      paymentId,
+    });
+  });
+
+  await expect(
+    t.mutation(internal.refundFixtures.resetAccessReviewPackFixture, {
+      packId: purchasedPackId,
+    })
+  ).rejects.toThrow(/purchased pack/);
+});
+
+test("reset refuses a pack that no longer links to the fixture workspace", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const fixture = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com", instructorId }
+  );
+  // A later purchase can keep the workspace and rename it.
+  await t.run(async (ctx) =>
+    ctx.db.patch(fixture.workspaceId!, { name: "Mentorship Workspace" })
+  );
+
+  await expect(
+    t.mutation(internal.refundFixtures.resetAccessReviewPackFixture, {
+      packId: fixture.packId!,
+    })
+  ).rejects.toThrow(/fixture workspace/);
+});
+
+test("access-review fixture prefers an instructor with a connected calendar", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  await seedUser(t);
+
+  // Only an unconnected instructor exists -> no explicit instructor fails.
+  await seedInstructor(t, 1);
+  await expect(
+    t.mutation(internal.refundFixtures.createAccessReviewPackFixture, {
+      email: "buyer@example.com",
+    })
+  ).rejects.toThrow(/connected Google Calendar/);
+
+  const connectedId = await t.run(async (ctx) =>
+    ctx.db.insert("instructors", {
+      name: "Connected Instructor",
+      googleCalendarId: "primary",
+      googleRefreshToken: "encrypted-token",
+      oneOnOneInventory: 1,
+    })
+  );
+  const fixture = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com" }
+  );
+  expect(fixture.instructorId).toBe(connectedId);
+  expect(fixture.calendarConnected).toBe(true);
+  expect(fixture.warning).toBeNull();
+});
+
+test("access-review fixture marks the pack notified by default and can skip it", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  const instructorId = await seedInstructor(t, 3);
+  await seedUser(t);
+
+  const notified = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com", instructorId }
+  );
+  const notifiedPack = await t.run(async (ctx) =>
+    ctx.db.get(notified.packId!)
+  );
+  expect(notifiedPack?.accessReviewNotifiedAt).toBeTypeOf("number");
+
+  const unnotified = await t.mutation(
+    internal.refundFixtures.createAccessReviewPackFixture,
+    { email: "buyer@example.com", instructorId, markNotified: false }
+  );
+  const unnotifiedPack = await t.run(async (ctx) =>
+    ctx.db.get(unnotified.packId!)
+  );
+  expect(unnotifiedPack?.accessReviewNotifiedAt).toBeUndefined();
+  expect(unnotifiedPack?.accessReviewNoticeClaimedAt).toBeUndefined();
+});
+
+test("access-review fixture refuses a buyer that does not exist", async () => {
+  process.env.TEST_FIXTURES_ENABLED = "true";
+  const t = convexTest(schema, modules);
+  await seedInstructor(t, 1);
+
+  await expect(
+    t.mutation(internal.refundFixtures.createAccessReviewPackFixture, {
+      email: "nobody@example.com",
+    })
+  ).rejects.toThrow(/No active users row/);
 });
