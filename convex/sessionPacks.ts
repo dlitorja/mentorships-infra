@@ -6,6 +6,7 @@ import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
 import { releaseSeatCore } from "./lib/seatLifecycle";
 import { restoreInventoryForPack } from "./lib/inventory";
+import { packProductFields } from "./lib/sessionPackProduct";
 import { migrateNotificationsForUser } from "./notificationsCenter";
 
 /** Returns a session pack by its ID, or null if not authenticated. */
@@ -455,10 +456,17 @@ export const addSessionsToPack = mutation({
     const pack = await assertCanModifySessionPack(ctx, args.id, user.subject);
 
     const newRemaining = pack.remainingSessions + args.amount;
+    // Growing the pack changes `totalSessions`, which refund lookups used to
+    // match against `products.sessionsPerPack`. Capture the purchased
+    // product/inventory type first so a later refund restores the correct
+    // pool. (No-op when the pack already records it.)
+    const productFields =
+      args.amount > 0 ? await packProductFields(ctx, pack) : {};
     await ctx.db.patch(args.id, {
       totalSessions: pack.totalSessions + args.amount,
       remainingSessions: newRemaining,
       status: pack.status === "depleted" && newRemaining > 0 ? "active" : pack.status,
+      ...productFields,
     });
 
     return await ctx.db.get(args.id);

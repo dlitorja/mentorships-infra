@@ -137,6 +137,18 @@ test("repairSessionPackOverCapacity raises totalSessions to the recorded balance
   const t = convexTest(schema, modules);
   migrationsTest.register(t);
   const { instructorId } = await seedWorkspacePair(t);
+  const productId = await t.run(async (ctx) => {
+    return await ctx.db.insert("products", {
+      instructorId,
+      title: "Group 4-pack",
+      price: "100.00",
+      currency: "usd",
+      sessionsPerPack: 4,
+      validityDays: 60,
+      mentorshipType: "group",
+      active: true,
+    });
+  });
   const overCapacityId = await t.run(async (ctx) => {
     return await ctx.db.insert("sessionPacks", {
       userId: "user_student_migrations",
@@ -165,11 +177,17 @@ test("repairSessionPackOverCapacity raises totalSessions to the recorded balance
   const repaired = await t.run(async (ctx) => await ctx.db.get(overCapacityId));
   expect(repaired?.remainingSessions).toBe(5);
   expect(repaired?.totalSessions).toBe(5);
+  // The purchased product/type is captured before the size grows, so a later
+  // refund still restores group inventory instead of defaulting to one-on-one.
+  expect(repaired?.productId).toBe(productId);
+  expect(repaired?.mentorshipType).toBe("group");
 
   // In-invariant rows are untouched.
   const untouched = await t.run(async (ctx) => await ctx.db.get(healthyId));
   expect(untouched?.remainingSessions).toBe(3);
   expect(untouched?.totalSessions).toBe(4);
+  expect(untouched?.productId).toBeUndefined();
+  expect(untouched?.mentorshipType).toBeUndefined();
 
   // Re-run is a no-op.
   await t.mutation(internal.migrations.runRepairSessionPackOverCapacity, {});
