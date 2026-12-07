@@ -8,6 +8,9 @@ const keys = [
   "UPSTASH_REDIS_REST_TOKEN",
   "ALERT_WEBHOOK_URL",
   "VERCEL_GIT_COMMIT_SHA",
+  "VERCEL_TARGET_ENV",
+  "VERCEL_ENV",
+  "NEXT_PUBLIC_CONVEX_URL",
 ] as const;
 const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
 
@@ -66,5 +69,66 @@ describe("GET /api/health", () => {
     expect(body.data.observability).toEqual({ axiomConfigured: false });
     expect(body.data.ratelimit).toEqual({ configured: false });
     expect(body.data.alerts).toEqual({ webhookConfigured: false });
+  });
+
+  describe("deployment identity", () => {
+    it("reports the staging environment and staging Convex deployment", async () => {
+      setEnv({
+        // Real shape on a custom environment: VERCEL_ENV stays "preview",
+        // VERCEL_TARGET_ENV carries the custom environment name.
+        VERCEL_ENV: "preview",
+        VERCEL_TARGET_ENV: "staging",
+        NEXT_PUBLIC_CONVEX_URL: "https://hardy-alligator-227.convex.cloud",
+      });
+
+      const res = await GET();
+      const body = await res.json();
+
+      // NODE_ENV is "production" on every Vercel deployment; VERCEL_TARGET_ENV
+      // is what makes staging distinguishable.
+      expect(body.data.environment).toBe("staging");
+      expect(body.data.convexDeployment).toBe("hardy-alligator-227");
+    });
+
+    it("reports the production environment and production Convex deployment", async () => {
+      setEnv({
+        VERCEL_ENV: "production",
+        VERCEL_TARGET_ENV: "production",
+        NEXT_PUBLIC_CONVEX_URL: "https://fine-bulldog-260.convex.cloud",
+      });
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.environment).toBe("production");
+      expect(body.data.convexDeployment).toBe("fine-bulldog-260");
+    });
+
+    it("falls back to VERCEL_ENV when VERCEL_TARGET_ENV is unset", async () => {
+      setEnv({ VERCEL_ENV: "preview" });
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.environment).toBe("preview");
+    });
+
+    it("falls back to NODE_ENV when no Vercel variables are set", async () => {
+      setEnv({});
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.environment).toBe(process.env.NODE_ENV);
+    });
+
+    it("returns null for a missing or malformed Convex URL", async () => {
+      setEnv({ NEXT_PUBLIC_CONVEX_URL: "not a url" });
+
+      const res = await GET();
+      const body = await res.json();
+
+      expect(body.data.convexDeployment).toBeNull();
+    });
   });
 });
