@@ -2,6 +2,7 @@
 
 import { useEffect, type ReactNode } from "react";
 import { reportError } from "@/lib/observability";
+import { captureClientException } from "@/lib/posthog-client";
 
 export default function GlobalError({
   error,
@@ -12,6 +13,7 @@ export default function GlobalError({
 }): ReactNode {
   useEffect(() => {
     if (error) {
+      captureClientException(error);
       reportError({
         source: "global-error",
         error,

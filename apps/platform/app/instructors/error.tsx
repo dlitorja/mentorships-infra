@@ -1,6 +1,8 @@
 "use client";
 
+import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
+import { captureClientException } from "@/lib/posthog-client";
 
 export default function InstructorsError({
   error,
@@ -9,6 +11,10 @@ export default function InstructorsError({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  useEffect(() => {
+    captureClientException(error);
+  }, [error]);
+
   return (
     <div className="min-h-screen bg-background">
       <div className="container mx-auto px-4 py-16">
