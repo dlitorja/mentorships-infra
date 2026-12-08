@@ -2,6 +2,7 @@ import { Migrations } from "@convex-dev/migrations";
 import { MutationCtx, internalMutation } from "./_generated/server";
 import { components, internal } from "./_generated/api";
 import { resolveSessionWorkspace } from "./lib/sessionWorkspace";
+import { packProductFields } from "./lib/sessionPackProduct";
 
 // Central migrations controller. Define individual migrations under `internal.migrations.*`
 // and invoke them via the runner below. See @convex-dev/migrations docs for patterns
@@ -335,14 +336,23 @@ export const runBackfillNotificationPreferences = migrations.runner(
  */
 export const repairSessionPackOverCapacity = migrations.define({
   table: "sessionPacks",
-  migrateOne: async (
-    _ctx,
-    pack: { totalSessions: number; remainingSessions: number },
-  ): Promise<Partial<typeof pack> | undefined> => {
+  migrateOne: async (ctx, pack) => {
     if (pack.remainingSessions <= pack.totalSessions) {
       return undefined;
     }
-    return { totalSessions: pack.remainingSessions };
+
+    // Resolve the purchased product / inventory type BEFORE raising
+    // `totalSessions`. Refund close-out prefers the pack's stored
+    // `mentorshipType`; packs created before native payments may not have
+    // it, and once the size grows it no longer matches the product's
+    // `sessionsPerPack`, so the refund would fall back to one-on-one
+    // inventory.
+    const productFields = await packProductFields(ctx, pack);
+
+    return {
+      totalSessions: pack.remainingSessions,
+      ...productFields,
+    };
   },
 });
 

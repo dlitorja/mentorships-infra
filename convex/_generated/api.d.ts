@@ -58,6 +58,7 @@ import type * as lib_onboardingReminderEligibility from "../lib/onboardingRemind
 import type * as lib_refundEmail from "../lib/refundEmail.js";
 import type * as lib_seatLifecycle from "../lib/seatLifecycle.js";
 import type * as lib_serviceAuth from "../lib/serviceAuth.js";
+import type * as lib_sessionPackProduct from "../lib/sessionPackProduct.js";
 import type * as lib_sessionWorkspace from "../lib/sessionWorkspace.js";
 import type * as lib_workspaceImageSet from "../lib/workspaceImageSet.js";
 import type * as lib_workspaceLinkSet from "../lib/workspaceLinkSet.js";
@@ -172,6 +173,7 @@ declare const fullApi: ApiFromModules<{
   "lib/refundEmail": typeof lib_refundEmail;
   "lib/seatLifecycle": typeof lib_seatLifecycle;
   "lib/serviceAuth": typeof lib_serviceAuth;
+  "lib/sessionPackProduct": typeof lib_sessionPackProduct;
   "lib/sessionWorkspace": typeof lib_sessionWorkspace;
   "lib/workspaceImageSet": typeof lib_workspaceImageSet;
   "lib/workspaceLinkSet": typeof lib_workspaceLinkSet;
