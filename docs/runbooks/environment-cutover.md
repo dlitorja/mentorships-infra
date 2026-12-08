@@ -113,7 +113,7 @@ Names only. Values come from the owning dashboard; never commit a value.
 | `NEXT_PUBLIC_CONVEX_URL` | prod Convex | **staging** Convex | Never share. |
 | `CONVEX_DEPLOY_KEY` (CI) | prod | **staging** | Separate secret per environment. |
 | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` | production instance (`pk_live_`/`sk_live_`) | **development** instance (`pk_test_`/`sk_test_`) | Verified: 39 real users already live in the production instance. |
-| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | live | test | Two Stripe endpoints: live → production, test → staging. |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | live | test key in the **Huckleberry Art Inc. sandbox** account (`acct_1SbMRJA4l1a5LDm7`) | Two Stripe endpoints: live → production, sandbox test → staging. The platform account's test mode (`acct_1SbMQzPDfvNtCoOW`) is **not** staging; endpoints or keys created there do not affect staging. |
 | `PAYPAL_MODE` | `live` | `sandbox` | |
 | `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET` | live app | sandbox app | |
 | `PAYPAL_WEBHOOK_ID` | live webhook id | sandbox webhook id | P0-4 verifies the live id. |
@@ -168,7 +168,7 @@ Already landed and verified:
 - The production-deploy guard `apps/platform/scripts/check-build-env.mjs` (fails when `NEXT_PUBLIC_URL` is missing or not absolute https).
 - The `docs/runbooks/deploy-promotion.md` operator card (merge, rollback, hotfix).
 
-Also landed (read-only; not yet run against staging):
+Also landed (read-only):
 
 - `scripts/verify-webhook-targets.ts` compares the Stripe and PayPal webhook
   targets with `NEXT_PUBLIC_URL` and fails when the expected endpoint is
@@ -180,17 +180,22 @@ Also landed (read-only; not yet run against staging):
   and credentials disagree (for example a live Stripe key while checking
   staging).
 
-  Run it with the target's credentials in the shell — never commit them:
+  Run it with the target's credentials in the shell — never commit them. For
+  staging, use the test key from the **Huckleberry Art Inc. sandbox** account
+  (`acct_1SbMRJA4l1a5LDm7`), not the platform account's test mode
+  (`acct_1SbMQzPDfvNtCoOW`):
   ```bash
   NEXT_PUBLIC_URL=https://staging.mentorships.huckleberry.art \
-  STRIPE_SECRET_KEY=<staging Stripe test key, sk_test_...> \
+  STRIPE_SECRET_KEY=<sandbox account test key, sk_test_...> \
   PAYPAL_MODE=sandbox \
   PAYPAL_CLIENT_ID=<staging PayPal sandbox app client id> \
   PAYPAL_CLIENT_SECRET=<staging PayPal sandbox app secret> \
-  PAYPAL_WEBHOOK_ID_SANDBOX=<staging PayPal sandbox webhook id> \
+  PAYPAL_WEBHOOK_ID_SANDBOX=7NV57473GR9267804 \
   pnpm tsx scripts/verify-webhook-targets.ts --env staging
   ```
   The staging values live in the Vercel `staging` environment (and the PayPal
-  webhook id in Convex staging), not in this repository. Production uses the
-  `--env production` variant with `sk_live_...`, `PAYPAL_MODE=live`, and
-  `PAYPAL_WEBHOOK_ID_LIVE`.
+  webhook id above is the sandbox webhook the app verifies), not in this
+  repository. The endpoint `we_1UkFv0PDfvNtCoOW61jQOujm` created in the platform
+  account's test mode is **not** the staging endpoint; ignore it (or delete it)
+  and verify the sandbox account instead. Production uses the `--env production`
+  variant with `sk_live_...`, `PAYPAL_MODE=live`, and `PAYPAL_WEBHOOK_ID_LIVE`.
