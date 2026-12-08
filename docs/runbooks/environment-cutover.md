@@ -168,6 +168,29 @@ Already landed and verified:
 - The production-deploy guard `apps/platform/scripts/check-build-env.mjs` (fails when `NEXT_PUBLIC_URL` is missing or not absolute https).
 - The `docs/runbooks/deploy-promotion.md` operator card (merge, rollback, hotfix).
 
-Still open:
+Also landed (read-only; not yet run against staging):
 
-- The webhook-target verification script (compare the configured Stripe/PayPal endpoint with `NEXT_PUBLIC_URL`, fail loudly on mismatch).
+- `scripts/verify-webhook-targets.ts` compares the Stripe and PayPal webhook
+  targets with `NEXT_PUBLIC_URL` and fails when the expected endpoint is
+  missing or the other environment's endpoint is enabled. It lists every
+  PayPal webhook on the app (an old production webhook left alongside the
+  staging one fails) and checks the same mode-specific webhook id the app
+  verifies (`PAYPAL_WEBHOOK_ID_SANDBOX` / `_LIVE`, falling back to the legacy
+  `PAYPAL_WEBHOOK_ID`). It refuses to run before any network call if the target
+  and credentials disagree (for example a live Stripe key while checking
+  staging).
+
+  Run it with the target's credentials in the shell — never commit them:
+  ```bash
+  NEXT_PUBLIC_URL=https://staging.mentorships.huckleberry.art \
+  STRIPE_SECRET_KEY=<staging Stripe test key, sk_test_...> \
+  PAYPAL_MODE=sandbox \
+  PAYPAL_CLIENT_ID=<staging PayPal sandbox app client id> \
+  PAYPAL_CLIENT_SECRET=<staging PayPal sandbox app secret> \
+  PAYPAL_WEBHOOK_ID_SANDBOX=<staging PayPal sandbox webhook id> \
+  pnpm tsx scripts/verify-webhook-targets.ts --env staging
+  ```
+  The staging values live in the Vercel `staging` environment (and the PayPal
+  webhook id in Convex staging), not in this repository. Production uses the
+  `--env production` variant with `sk_live_...`, `PAYPAL_MODE=live`, and
+  `PAYPAL_WEBHOOK_ID_LIVE`.
