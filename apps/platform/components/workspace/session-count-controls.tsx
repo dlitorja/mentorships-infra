@@ -151,12 +151,24 @@ export function SessionCountControls({
     // Echo of our own PATCH: clear the optimistic override and leave
     // the snapshot pinned to pre-PATCH state so the user can still
     // Reset to undo their local action.
+    //
+    // Exception: when the pinned snapshot is itself over capacity, it
+    // cannot be restored (the PATCH route rejects `remaining > total`),
+    // so keeping it pinned would leave Reset disabled forever after the
+    // instructor repairs the pack. Promote the repaired value to the new
+    // baseline instead, so later valid edits still have something to
+    // reset to.
     if (
       optimisticCount !== null &&
       optimisticCount.remainingSessions === incoming.remainingSessions &&
       optimisticCount.totalSessions === incoming.totalSessions
     ) {
       setOptimisticCount(null);
+      setPageLoadSnapshot((current) =>
+        current !== null && current.remainingSessions > current.totalSessions
+          ? incoming
+          : current
+      );
       return;
     }
     // External update: roll the snapshot forward so Reset never

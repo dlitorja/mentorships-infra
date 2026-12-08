@@ -3,6 +3,7 @@ import type { QueryCtx, MutationCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import type { Id } from "./_generated/dataModel";
+import { packProductFields } from "./lib/sessionPackProduct";
 
 export async function isAdminUser(ctx: QueryCtx, userId: string): Promise<boolean> {
   const userByUserId = await ctx.db
@@ -889,6 +890,15 @@ export const incrementRemainingSessions = mutation({
     // pack's refund math (`remainingSessions / totalSessions`) also
     // assumes the invariant.
     const newTotal = Math.max(pack.totalSessions, newRemaining);
+    // Record the purchased product / inventory type BEFORE the pack size
+    // grows. Refunds historically matched the product by
+    // `sessionsPerPack === pack.totalSessions`; once a grant raises the
+    // size (4 → 5) that match no longer finds the product and a group
+    // purchase can restore one-on-one inventory. The shared refund
+    // close-out now prefers the pack's stored `mentorshipType`, so fill it
+    // in for packs created before native payments started storing it.
+    const productFields =
+      newRemaining > pack.totalSessions ? await packProductFields(ctx, pack) : {};
     // Atomic flip from "depleted" → "active" when recharging a depleted
     // pack back to a positive balance. Mirrors the Drizzle
     // `incrementRemainingSessions` behavior.
@@ -897,6 +907,7 @@ export const incrementRemainingSessions = mutation({
       remainingSessions: newRemaining,
       totalSessions: newTotal,
       status: newStatus,
+      ...productFields,
     });
     return { remainingSessions: newRemaining, totalSessions: newTotal, status: newStatus };
   },
