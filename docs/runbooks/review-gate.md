@@ -32,16 +32,18 @@ Model: `claude-sonnet-5-5`
 Cost controls: `--max-turns 8`, `--max-budget-usd 0.50` per review.
 Scope: review-only. The job has read-only repo permissions and is restricted to read/search tools and PR comments; it cannot approve, edit, commit, push, or merge.
 
-### Required secret
+### Required setup
 
-The fallback needs an Anthropic Console **pay-as-you-go** API key:
+The fallback needs both of these:
 
-- **Secret name:** `ANTHROPIC_API_KEY`
-- **Where:** GitHub → repository → **Settings → Secrets and variables → Actions → Repository secrets → New repository secret**
-- It must be a repository secret, not an environment secret: PR workflows cannot read environment secrets without an environment approval, and the fallback must run on ordinary PRs.
-- Do not commit the key, put it in `.env`, or create a Claude subscription token for this workflow.
+1. **Claude GitHub App installed on the repository** — https://github.com/apps/claude. The action fails with `Claude Code is not installed on this repository` without it. A repository admin installs it for `dlitorja/mentorships-infra`.
+2. **Anthropic Console pay-as-you-go API key:**
+   - **Secret name:** `ANTHROPIC_API_KEY`
+   - **Where:** GitHub → repository → **Settings → Secrets and variables → Actions → Repository secrets → New repository secret**
+   - It must be a repository secret, not an environment secret: PR workflows cannot read environment secrets without an environment approval, and the fallback must run on ordinary PRs.
+   - Do not commit the key, put it in `.env`, or create a Claude subscription token for this workflow.
 
-Without the secret the Claude job fails and does not satisfy the gate; Greptile remains the primary path.
+Until both are present, `Claude Review` fails and does not satisfy the gate; Greptile remains the primary path. The failure is expected setup noise, not a merge blocker when Greptile is green.
 
 ## Emergency bypass — both reviewers unavailable
 
