@@ -35,8 +35,7 @@ export type WebhookTargetConfig = {
   baseUrl: string;
   expectedStripeUrl: string;
   expectedPayPalUrl: string;
-  forbiddenStripeUrls: string[];
-  forbiddenPayPalUrls: string[];
+  forbiddenHosts: string[];
 };
 
 export type StripeEndpoint = {
@@ -140,12 +139,22 @@ export function buildTargetConfig(
     );
   }
 
-  for (const key of [
-    "PAYPAL_CLIENT_ID",
-    "PAYPAL_CLIENT_SECRET",
-    "PAYPAL_WEBHOOK_ID",
-  ] as const) {
+  for (const key of ["PAYPAL_CLIENT_ID", "PAYPAL_CLIENT_SECRET"] as const) {
     if (!env[key]) throw new Error(`${key} is required`);
+  }
+
+  // Mirror `getWebhookId()` in packages/payments: the mode-specific id wins
+  // over the legacy single id, so the script checks the same webhook the app
+  // verifies signatures against.
+  const modeSpecificWebhookId =
+    paypalMode === "live"
+      ? env.PAYPAL_WEBHOOK_ID_LIVE
+      : env.PAYPAL_WEBHOOK_ID_SANDBOX;
+  const paypalWebhookId = modeSpecificWebhookId || env.PAYPAL_WEBHOOK_ID;
+  if (!paypalWebhookId) {
+    throw new Error(
+      `PAYPAL_WEBHOOK_ID_${paypalMode === "live" ? "LIVE" : "SANDBOX"} (or PAYPAL_WEBHOOK_ID) is required`
+    );
   }
 
   const other: TargetEnvironment =
@@ -157,17 +166,12 @@ export function buildTargetConfig(
     baseUrl: origin,
     expectedStripeUrl: `${origin}/api/webhooks/stripe`,
     expectedPayPalUrl: `${origin}/api/webhooks/paypal`,
-    forbiddenStripeUrls: HOSTS[other].map(
-      (host) => `https://${host}/api/webhooks/stripe`
-    ),
-    forbiddenPayPalUrls: HOSTS[other].map(
-      (host) => `https://${host}/api/webhooks/paypal`
-    ),
+    forbiddenHosts: HOSTS[other],
     stripeKey: stripeKey as string,
     paypalMode,
     paypalClientId: env.PAYPAL_CLIENT_ID as string,
     paypalClientSecret: env.PAYPAL_CLIENT_SECRET as string,
-    paypalWebhookId: env.PAYPAL_WEBHOOK_ID as string,
+    paypalWebhookId,
   };
 }
 
@@ -179,28 +183,55 @@ export type EndpointEvaluation = {
   reason?: string;
 };
 
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pure evaluation so the matching rules are testable without network access.
  * `endpoints` may include disabled rows; only enabled rows count as matches.
+ *
+ * `requiredId` pins the match to one provider object (the PayPal webhook id the
+ * app verifies), so another webhook with the right URL cannot mask a
+ * misconfigured id. Forbidden targets are matched by host, not full URL, so a
+ * query string or extra path cannot sneak a production target past the check.
  */
 export function evaluateEndpoints(
   endpoints: StripeEndpoint[],
   expectedUrl: string,
-  forbiddenUrls: string[]
+  forbiddenHosts: string[],
+  options: { requiredId?: string } = {}
 ): EndpointEvaluation {
   const enabled = endpoints.filter((endpoint) => endpoint.status !== "disabled");
-  const matches = enabled.filter((endpoint) => endpoint.url === expectedUrl);
-  const forbidden = enabled.filter((endpoint) =>
-    forbiddenUrls.includes(endpoint.url)
+  const matches = enabled.filter(
+    (endpoint) =>
+      endpoint.url === expectedUrl &&
+      (!options.requiredId || endpoint.id === options.requiredId)
   );
+  const forbidden = enabled.filter((endpoint) => {
+    const host = hostOf(endpoint.url);
+    return host !== null && forbiddenHosts.includes(host);
+  });
 
   if (matches.length === 0) {
+    const required = options.requiredId
+      ? enabled.find((endpoint) => endpoint.id === options.requiredId)
+      : undefined;
+    const reason = required
+      ? `configured webhook ${options.requiredId} points at ${required.url}, not ${expectedUrl}`
+      : options.requiredId
+        ? `configured webhook ${options.requiredId} was not returned by the provider`
+        : `no enabled endpoint points at ${expectedUrl}`;
     return {
       ok: false,
       matchCount: 0,
       foundUrls: enabled.map((endpoint) => endpoint.url),
       forbiddenUrls: forbidden.map((endpoint) => endpoint.url),
-      reason: `no enabled endpoint points at ${expectedUrl}`,
+      reason,
     };
   }
   if (forbidden.length > 0) {
@@ -239,7 +270,7 @@ async function checkStripe(
   return evaluateEndpoints(
     body.data ?? [],
     config.expectedStripeUrl,
-    config.forbiddenStripeUrls
+    config.forbiddenHosts
   );
 }
 
@@ -268,23 +299,24 @@ async function checkPayPal(
     throw new Error("PayPal OAuth response did not include an access token");
   }
 
-  const hookResponse = await fetchImpl(
-    `${api}/v1/notifications/webhooks/${encodeURIComponent(config.paypalWebhookId)}`,
-    {
-      headers: { Authorization: `Bearer ${tokenBody.access_token}` },
-    }
-  );
+  // List every webhook on the app, not just the configured one: an old
+  // production webhook left alongside the staging one must fail the check.
+  const hookResponse = await fetchImpl(`${api}/v1/notifications/webhooks`, {
+    headers: { Authorization: `Bearer ${tokenBody.access_token}` },
+  });
   if (!hookResponse.ok) {
-    throw new Error(`PayPal webhook lookup returned HTTP ${hookResponse.status}`);
+    throw new Error(`PayPal webhook list returned HTTP ${hookResponse.status}`);
   }
-  const hook = (await hookResponse.json()) as { url?: string };
-  if (!hook.url) {
-    throw new Error("PayPal webhook response did not include a url");
-  }
+  const hookBody = (await hookResponse.json()) as {
+    webhooks?: Array<{ id?: string; url?: string }>;
+  };
   return evaluateEndpoints(
-    [{ url: hook.url }],
+    (hookBody.webhooks ?? []).filter(
+      (hook): hook is { id?: string; url: string } => Boolean(hook.url)
+    ),
     config.expectedPayPalUrl,
-    config.forbiddenPayPalUrls
+    config.forbiddenHosts,
+    { requiredId: config.paypalWebhookId }
   );
 }
 
