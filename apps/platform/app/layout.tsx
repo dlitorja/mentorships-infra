@@ -10,7 +10,7 @@ import { Header } from "@/components/navigation/header";
 import { HeaderErrorBoundary } from "@/components/navigation/header-error-boundary";
 import { QueryProvider } from "@/lib/providers/query-provider";
 import ConvexClientProvider from "@/components/convex-client-provider";
-import { PostHogIdentity } from "@/components/posthog/posthog-identity";
+import { PostHogProvider } from "@/components/posthog/posthog-provider";
 import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"] });
@@ -68,18 +68,19 @@ export default function RootLayout({
           publishableKey={clerkPublishableKey}
           {...(domainUrl && { domainUrl })}
         >
-          <ConvexClientProvider>
-            <PostHogIdentity />
-            <QueryProvider>
-              <HeaderErrorBoundary>
-                <Header hasClerk={hasValidClerkKey} />
-              </HeaderErrorBoundary>
-              {children}
-              <Toaster />
-              <Analytics />
-              <SpeedInsights />
-            </QueryProvider>
-          </ConvexClientProvider>
+          <PostHogProvider>
+            <ConvexClientProvider>
+              <QueryProvider>
+                <HeaderErrorBoundary>
+                  <Header hasClerk={hasValidClerkKey} />
+                </HeaderErrorBoundary>
+                {children}
+                <Toaster />
+                <Analytics />
+                <SpeedInsights />
+              </QueryProvider>
+            </ConvexClientProvider>
+          </PostHogProvider>
         </ClerkProvider>
       </body>
     </html>

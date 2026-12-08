@@ -1,14 +1,7 @@
-import posthog from "posthog-js";
+import { initPostHog } from "./lib/posthog/client";
 
-const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
-const host = process.env.NEXT_PUBLIC_POSTHOG_HOST;
-
-if (key && host) {
-  posthog.init(key, {
-    api_host: host,
-    capture_exceptions: true,
-    autocapture: false,
-    capture_pageview: true,
-    person_profiles: "identified_only",
-  });
-}
+/**
+ * The single initialization entry point for the browser client. The React
+ * provider and every PostHog hook share the instance this creates.
+ */
+initPostHog();
