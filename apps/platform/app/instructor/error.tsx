@@ -1,6 +1,8 @@
 "use client";
 
+import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
+import { captureClientException } from "@/lib/posthog-client";
 
 /**
  * Route-level error boundary for the instructor area.
@@ -41,6 +43,10 @@ export default function InstructorError({
 }) {
   const attemptRecovery = retry ?? reset;
   const digest = digestOf(error);
+
+  useEffect(() => {
+    captureClientException(error);
+  }, [error]);
 
   return (
     <div className="flex min-h-[60vh] items-center justify-center p-4">

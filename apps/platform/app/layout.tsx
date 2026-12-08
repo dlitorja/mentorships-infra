@@ -10,6 +10,7 @@ import { Header } from "@/components/navigation/header";
 import { HeaderErrorBoundary } from "@/components/navigation/header-error-boundary";
 import { QueryProvider } from "@/lib/providers/query-provider";
 import ConvexClientProvider from "@/components/convex-client-provider";
+import { PostHogIdentity } from "@/components/posthog/posthog-identity";
 import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"] });
@@ -68,6 +69,7 @@ export default function RootLayout({
           {...(domainUrl && { domainUrl })}
         >
           <ConvexClientProvider>
+            <PostHogIdentity />
             <QueryProvider>
               <HeaderErrorBoundary>
                 <Header hasClerk={hasValidClerkKey} />

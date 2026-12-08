@@ -11,6 +11,7 @@ import { useEffect, useRef } from "react";
 import { syncDiscordRole } from "@/lib/queries/api-client";
 import { useStudentOnboardingGateForCurrentUser } from "@/lib/queries/convex/use-onboarding-views";
 import { OnboardingWelcomeCard } from "@/components/onboarding/onboarding-gate-banner";
+import { DashboardInstructorHint } from "@/components/posthog/dashboard-instructor-hint";
 import { Id } from "@/convex/_generated/dataModel";
 
 interface SessionPackData {
@@ -182,6 +183,7 @@ export function DashboardContent({ isTestWebhookBypass = false }: { isTestWebhoo
       <Card>
         <CardHeader>
           <CardTitle>Your Instructors</CardTitle>
+          <DashboardInstructorHint />
         </CardHeader>
         <CardContent>
           {isLoading ? (
