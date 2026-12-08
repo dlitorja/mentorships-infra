@@ -18,6 +18,7 @@ import { NotificationBell } from "@/components/notifications/notification-bell";
 import { IncomingCallToast } from "@/components/notifications/incoming-call-toast";
 import { OnboardingGateBanner } from "@/components/onboarding/onboarding-gate-banner";
 import type { StudentOnboardingGateEnvelope } from "@/components/onboarding/onboarding-gate-banner";
+import { shouldShowOnboardingBanner } from "./onboarding-banner-visibility";
 
 interface NavItem {
   href: string;
@@ -257,8 +258,15 @@ export async function ProtectedLayout({ children, currentPath }: ProtectedLayout
            * still keeps the banner quiet — without it, a student
            * inside the funnel would re-trigger the same message
            * they're already answering on the form.
+           *
+           * HUC-199 — `/dashboard` also suppresses the global banner:
+           * `DashboardContent` renders `OnboardingWelcomeCard` for the
+           * same gate, so showing both duplicates the prompt. The
+           * suppression list (including `/instructors`) lives in
+           * `onboarding-banner-visibility.ts` and is unit-tested; every
+           * other protected path keeps the banner.
            */}
-          {!currentPath?.startsWith("/onboarding") && (
+          {shouldShowOnboardingBanner(currentPath) && (
             <OnboardingGateBanner gate={gate} />
           )}
           {children}
