@@ -35,10 +35,43 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
   }, [client]);
 
   useEffect(() => {
-    if (!isLoaded) return;
+    if (!isLoaded) {
+      setReady(false);
+      return;
+    }
 
     const posthog = client ?? getPostHogClient();
     if (!posthog) return;
+
+    let settled = false;
+    let reloadStarted = false;
+    let unsubscribeFlags = () => {};
+    let unsubscribeReloading = () => {};
+
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      unsubscribeFlags();
+      unsubscribeReloading();
+      setReady(true);
+    };
+
+    // Close the gate while the identity (and therefore the flag evaluation)
+    // changes. It only reopens after a reload started below completes.
+    setReady(false);
+
+    // `onFeatureFlags` also fires immediately with the current cached flags.
+    // Ignore that first call until a reload has actually started, so the gate
+    // cannot open on the previous user's evaluation.
+    unsubscribeFlags = posthog.onFeatureFlags(
+      (_flags, _variants, context) => {
+        if (!reloadStarted || context?.errorsLoading) return;
+        settle();
+      }
+    );
+    unsubscribeReloading = posthog.on("featureFlagsReloading", () => {
+      reloadStarted = true;
+    });
 
     try {
       if (userId) {
@@ -56,10 +89,19 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
       // identity is settled so mounted flag consumers get a final evaluation.
       posthog.reloadFeatureFlags();
     } catch {
-      // Analytics must never break authentication or rendering.
+      // Analytics must never break authentication or rendering. No reload
+      // started, so leave the gate closed rather than showing a stale value.
+      settled = true;
+      unsubscribeFlags();
+      unsubscribeReloading();
+      return;
     }
 
-    setReady(true);
+    return () => {
+      settled = true;
+      unsubscribeFlags();
+      unsubscribeReloading();
+    };
   }, [client, isLoaded, userId]);
 
   if (!client) {
