@@ -39,7 +39,6 @@ export async function handlePayPalWebhook(
   options: PayPalWebhookOptions = {}
 ): Promise<Response> {
   const source = options.mode === "sandbox" ? "webhooks/paypal/sandbox" : "webhooks/paypal";
-  const mode = options.mode ?? getPayPalMode(env);
 
   const body = await request.text();
   const headers: Record<string, string | string[] | undefined> = {};
@@ -48,6 +47,7 @@ export async function handlePayPalWebhook(
   });
 
   try {
+    const mode = options.mode ?? getPayPalMode(env);
     const webhookId = getPayPalWebhookId(env, mode);
 
     let isValid: boolean;

@@ -101,6 +101,23 @@ describe("handlePayPalWebhook sandbox route", () => {
     expect(mocks.send).not.toHaveBeenCalled();
   });
 
+  it("returns 400 when signature verification throws on missing headers", async () => {
+    mocks.verify.mockRejectedValue(
+      new Error("Missing required PayPal webhook headers")
+    );
+
+    const response = await handlePayPalWebhook(
+      webhookRequest("/webhooks/paypal/sandbox"),
+      liveDeploymentEnv,
+      { mode: "sandbox" }
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "Invalid signature" });
+    expect(mocks.getOrder).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
+
   it("does not fall back to live credentials on a live deployment", async () => {
     const liveOnlyEnv = {
       ...liveDeploymentEnv,
