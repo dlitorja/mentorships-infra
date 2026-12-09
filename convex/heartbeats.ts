@@ -48,7 +48,7 @@ export const emit = internalAction({
 
     const timestamp = new Date().toISOString();
     try {
-      await fetch(
+      const response = await fetch(
         `${baseUrl.replace(/\/$/, "")}/v1/ingest/${encodeURIComponent(dataset)}`,
         {
           method: "POST",
@@ -76,6 +76,13 @@ export const emit = internalAction({
           signal: AbortSignal.timeout(3000),
         }
       );
+      if (!response.ok) {
+        return {
+          sent: false,
+          reason: "http_error" as const,
+          status: response.status,
+        };
+      }
       return { sent: true };
     } catch {
       return { sent: false, reason: "fetch_failed" as const };

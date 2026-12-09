@@ -4904,11 +4904,6 @@ export const releaseInventoryHold = internalMutation({
 export const releaseExpiredHolds = internalMutation({
   args: {},
   handler: async (ctx) => {
-    await scheduleCronHeartbeat(ctx, {
-      cron: "expire-inventory-holds",
-      expectedEveryMinutes: 5,
-    });
-
     const now = Date.now();
     const expired = await ctx.db
       .query("inventoryHolds")
@@ -4926,6 +4921,22 @@ export const releaseExpiredHolds = internalMutation({
     }
 
     return { expired: expired.length, released };
+  },
+});
+
+/**
+ * Heartbeat wrapper for the scheduled inventory-hold sweep. The heartbeat is
+ * scheduled by an action before the mutation runs, so a mutation that rolls
+ * back after hitting a Convex limit cannot erase the heartbeat.
+ */
+export const releaseExpiredHoldsWithHeartbeat = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ expired: number; released: number }> => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "expire-inventory-holds",
+      expectedEveryMinutes: 5,
+    });
+    return await ctx.runMutation(internal.instructors.releaseExpiredHolds, {});
   },
 });
 

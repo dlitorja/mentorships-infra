@@ -172,7 +172,7 @@ crons.interval(
 crons.interval(
   "expire-inventory-holds",
   { minutes: 5 },
-  internal.instructors.releaseExpiredHolds,
+  internal.instructors.releaseExpiredHoldsWithHeartbeat,
   {}
 );
 

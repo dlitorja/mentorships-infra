@@ -13,7 +13,7 @@ export async function emitInngestCronHeartbeat(args: {
 
   const timestamp = new Date().toISOString();
   try {
-    await fetch(
+    const response = await fetch(
       `${baseUrl.replace(/\/$/, "")}/v1/ingest/${encodeURIComponent(dataset)}`,
       {
         method: "POST",
@@ -40,6 +40,7 @@ export async function emitInngestCronHeartbeat(args: {
         signal: AbortSignal.timeout(3000),
       }
     );
+    if (!response.ok) return;
   } catch {
     // Heartbeats must never break the cron.
   }

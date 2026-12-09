@@ -43,11 +43,15 @@ export const adminOnboardingStaleDigestFlow = inngest.createFunction(
     retries: 0,
     triggers: [{ cron: "0 9 * * *" }],
   },
-  async ({ step }) => {
-    await emitInngestCronHeartbeat({
-      cron: "admin-onboarding-stale-digest",
-      expectedEveryMinutes: 24 * 60,
-    });
+  async ({ event, step }) => {
+    if (event.name === "inngest/scheduled.timer") {
+      await step.run("cron-heartbeat", () =>
+        emitInngestCronHeartbeat({
+          cron: "admin-onboarding-stale-digest",
+          expectedEveryMinutes: 24 * 60,
+        })
+      );
+    }
 
     const baseUrl = getBaseUrl();
 

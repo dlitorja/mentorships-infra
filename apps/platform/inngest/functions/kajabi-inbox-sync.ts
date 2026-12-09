@@ -94,11 +94,15 @@ export const kajabiInboxSync = inngest.createFunction(
       { event: "kajabi/inbox.sync" },
     ],
   },
-  async ({ step }) => {
-    await emitInngestCronHeartbeat({
-      cron: "kajabi-inbox-sync",
-      expectedEveryMinutes: 30,
-    });
+  async ({ event, step }) => {
+    if (event.name === "inngest/scheduled.timer") {
+      await step.run("cron-heartbeat", () =>
+        emitInngestCronHeartbeat({
+          cron: "kajabi-inbox-sync",
+          expectedEveryMinutes: 30,
+        })
+      );
+    }
 
     const receivingAddress = process.env.KAJABI_INBOX_RECEIVING_ADDRESS;
 

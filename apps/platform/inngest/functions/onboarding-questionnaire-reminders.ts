@@ -66,11 +66,15 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
       { cron: "0 * * * *" }, // top of every hour
     ],
   },
-  async ({ step }) => {
-    await emitInngestCronHeartbeat({
-      cron: "onboarding-questionnaire-reminders",
-      expectedEveryMinutes: 60,
-    });
+  async ({ event, step }) => {
+    if (event.name === "inngest/scheduled.timer") {
+      await step.run("cron-heartbeat", () =>
+        emitInngestCronHeartbeat({
+          cron: "onboarding-questionnaire-reminders",
+          expectedEveryMinutes: 60,
+        })
+      );
+    }
 
     const drafts = await step.run("scan", async () => {
       // Greptile P1 follow-up: return the result from step.run so
