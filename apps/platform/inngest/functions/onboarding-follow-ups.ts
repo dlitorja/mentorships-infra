@@ -7,6 +7,7 @@ import { buildInviteReminderEmail } from "@/lib/emails/invite-reminder";
 import { buildInstructorReviewReminderEmail } from "@/lib/emails/instructor-review-reminder";
 import { buildAdminStale7dDigestEmail } from "@/lib/emails/admin-stale-7d-digest";
 import { buildReminderSendSummaryEmail } from "@/lib/emails/reminder-send-summary";
+import { emitInngestCronHeartbeat } from "../heartbeat";
 
 /**
  * Hourly follow-up nudges:
@@ -163,6 +164,11 @@ export const onboardingFollowUps = inngest.createFunction(
     ],
   },
   async ({ step }) => {
+    await emitInngestCronHeartbeat({
+      cron: "onboarding-follow-ups",
+      expectedEveryMinutes: 60,
+    });
+
     const baseUrl = appBaseUrl();
 
     const scanned = await step.run("scan", async () => {

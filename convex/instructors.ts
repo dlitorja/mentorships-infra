@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
 import { writeAuditLog } from "./auditLog";
+import { scheduleCronHeartbeat } from "./heartbeats";
 import {
   consumeHoldForOrder,
   inventoryField,
@@ -4903,6 +4904,11 @@ export const releaseInventoryHold = internalMutation({
 export const releaseExpiredHolds = internalMutation({
   args: {},
   handler: async (ctx) => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "expire-inventory-holds",
+      expectedEveryMinutes: 5,
+    });
+
     const now = Date.now();
     const expired = await ctx.db
       .query("inventoryHolds")
@@ -4991,6 +4997,11 @@ export const getInventoryDrift = internalQuery({
 export const auditInventoryDrift = internalAction({
   args: {},
   handler: async (ctx): Promise<{ drift: number }> => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "audit-inventory-drift",
+      expectedEveryMinutes: 24 * 60,
+    });
+
     const drift: InventoryDriftRow[] = await ctx.runQuery(
       internal.instructors.getInventoryDrift,
       {}

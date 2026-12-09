@@ -6,6 +6,7 @@ import {
 import { parseKajabiPurchaseEmail } from "@/lib/kajabi/parse-purchase-email";
 import { reportError } from "@/lib/observability";
 import { sendOpsAlert } from "@/lib/ops-alerts";
+import { emitInngestCronHeartbeat } from "../heartbeat";
 
 /**
  * Polls Resend for Kajabi purchase confirmations addressed to the support
@@ -94,6 +95,11 @@ export const kajabiInboxSync = inngest.createFunction(
     ],
   },
   async ({ step }) => {
+    await emitInngestCronHeartbeat({
+      cron: "kajabi-inbox-sync",
+      expectedEveryMinutes: 30,
+    });
+
     const receivingAddress = process.env.KAJABI_INBOX_RECEIVING_ADDRESS;
 
     // Page through the whole receiving list, not a fixed window. The inbox

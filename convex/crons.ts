@@ -2,6 +2,7 @@ import { cronJobs } from "convex/server";
 import { internalAction, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import { scheduleCronHeartbeat } from "./heartbeats";
 
 /**
  * Scheduled cron jobs for background processing.
@@ -264,6 +265,11 @@ crons.cron(
 export const retryStuckDeletions = internalAction({
   args: {},
   handler: async (ctx) => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "retry-pending-deletions",
+      expectedEveryMinutes: 60,
+    });
+
     const stuckUploads = await ctx.runQuery(
       internal.crons.getStuckDeletions,
       { olderThan: Date.now() - 2 * 3600_000 }

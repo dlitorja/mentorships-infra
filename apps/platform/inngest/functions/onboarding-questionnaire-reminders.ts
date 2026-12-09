@@ -10,6 +10,7 @@ import {
   ONBOARDING_REMINDER_MIN_GAP_MS,
 } from "@/lib/workspace-constants";
 import { buildOnboardingReminderEmail } from "@/lib/emails/onboarding-reminder-email";
+import { emitInngestCronHeartbeat } from "../heartbeat";
 
 /**
  * PR 12 PR 4b — hourly cron that nudges students with stale
@@ -66,6 +67,11 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
     ],
   },
   async ({ step }) => {
+    await emitInngestCronHeartbeat({
+      cron: "onboarding-questionnaire-reminders",
+      expectedEveryMinutes: 60,
+    });
+
     const drafts = await step.run("scan", async () => {
       // Greptile P1 follow-up: return the result from step.run so
       // Inngest can restore it across a resume. Without a return

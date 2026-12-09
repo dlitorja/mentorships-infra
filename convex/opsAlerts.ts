@@ -3,6 +3,7 @@ import type { QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { isAdminUser } from "./admin";
 import { internal } from "./_generated/api";
+import { scheduleCronHeartbeat } from "./heartbeats";
 
 /**
  * Operational alerts.
@@ -241,6 +242,12 @@ export async function collectUnfinishedPaidOrders(
 export const runStuckFulfilmentAlert = internalAction({
   args: {},
   handler: async (ctx) => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "ops-stuck-fulfilment",
+      expectedEveryMinutes: 10,
+      enabled: process.env.OPS_STUCK_CRON_ENABLED === "true",
+    });
+
     if (process.env.OPS_STUCK_CRON_ENABLED !== "true") {
       return { skipped: true, checked: 0, alerted: 0 };
     }
