@@ -2,24 +2,44 @@ import type { Env } from "../../lib/env";
 import { createInngestClient } from "../../lib/inngest";
 import { logError, logInfo } from "../../lib/observability";
 import {
+  getPayPalCredentials,
+  getPayPalMode,
   getPayPalOrder,
   getPayPalWebhookId,
   parsePayPalWebhookEvent,
   paymentResourceSchema,
   verifyPayPalWebhookSignature,
+  type PayPalMode,
   type PayPalWebhookEnvelope,
 } from "../../lib/paypal";
 
+export interface PayPalWebhookOptions {
+  /**
+   * Force a mode instead of using the deployment's `PAYPAL_MODE`. The sandbox
+   * route passes `"sandbox"` so it uses sandbox credentials and the sandbox
+   * webhook id even on a live deployment.
+   */
+  mode?: PayPalMode;
+}
+
 /**
- * POST /webhooks/paypal
+ * POST /webhooks/paypal       — live route (deployment `PAYPAL_MODE`)
+ * POST /webhooks/paypal/sandbox — sandbox route, verify + acknowledge only
+ *
  * Worker-side port of apps/platform/app/api/webhooks/paypal/route.ts.
- * Verifies PayPal webhook signature and forwards capture/refund events to Inngest.
+ * Verifies PayPal webhook signatures and forwards live capture/refund events
+ * to Inngest. Sandbox events are deliberately never forwarded to the
+ * production Inngest/Convex downstream: a valid sandbox capture could
+ * otherwise fulfil a real order. The staging app's own PayPal webhook is the
+ * fulfilment path for sandbox payments.
  */
 export async function handlePayPalWebhook(
   request: Request,
-  env: Env
+  env: Env,
+  options: PayPalWebhookOptions = {}
 ): Promise<Response> {
-  const source = "webhooks/paypal";
+  const source = options.mode === "sandbox" ? "webhooks/paypal/sandbox" : "webhooks/paypal";
+  const mode = options.mode ?? getPayPalMode(env);
 
   const body = await request.text();
   const headers: Record<string, string | string[] | undefined> = {};
@@ -28,11 +48,25 @@ export async function handlePayPalWebhook(
   });
 
   try {
-    const webhookId = getPayPalWebhookId(env);
-    const isValid = await verifyPayPalWebhookSignature(body, headers, webhookId);
+    const webhookId = getPayPalWebhookId(env, mode);
+
+    let isValid: boolean;
+    try {
+      isValid = await verifyPayPalWebhookSignature(body, headers, webhookId);
+    } catch (verificationError) {
+      // Missing/malformed PayPal headers are a client error, not a Worker
+      // failure. Returning 500 made a misconfigured sender look like an
+      // outage and triggered provider retries.
+      logError(source, verificationError, "PayPal webhook signature verification error", {
+        mode,
+      });
+      return json({ error: "Invalid signature" }, 400);
+    }
 
     if (!isValid) {
-      logError(source, new Error("PayPal webhook signature verification failed"), "PayPal webhook signature verification failed");
+      logError(source, new Error("PayPal webhook signature verification failed"), "PayPal webhook signature verification failed", {
+        mode,
+      });
       return json({ error: "Invalid signature" }, 400);
     }
 
@@ -51,6 +85,25 @@ export async function handlePayPalWebhook(
     }
 
     const parsedEvent = parsePayPalWebhookEvent(envelopeResult);
+
+    if (mode === "sandbox") {
+      // Fail closed when the sandbox pair is missing, even though signature
+      // verification itself only needs the webhook id. This keeps a live
+      // deployment from silently inheriting the live credentials.
+      getPayPalCredentials(env, "sandbox");
+
+      // Verify and acknowledge only. Do not look up the order or touch
+      // Inngest/Convex: the production downstream must not fulfil sandbox
+      // payments. Staging fulfilment uses its own PayPal webhook.
+      logInfo(source, "Verified sandbox PayPal webhook (acknowledgement only)", {
+        eventType: parsedEvent.eventType,
+        eventId: parsedEvent.id,
+        resourceType: parsedEvent.resourceType,
+        summary: parsedEvent.summary,
+      });
+      return json({ received: true, eventId: parsedEvent.id, mode: "sandbox" });
+    }
+
     const inngest = createInngestClient(env);
 
     switch (parsedEvent.eventType) {
@@ -87,7 +140,7 @@ export async function handlePayPalWebhook(
         let packId: string | undefined;
 
         try {
-          paypalOrder = await getPayPalOrder(paypalOrderId, env);
+          paypalOrder = await getPayPalOrder(paypalOrderId, env, mode);
           const purchaseUnits = paypalOrder.purchase_units;
           if (purchaseUnits && purchaseUnits.length > 0) {
             const customId = purchaseUnits[0]!.custom_id;

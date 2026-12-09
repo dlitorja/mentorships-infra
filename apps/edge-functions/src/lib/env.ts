@@ -14,6 +14,12 @@ export interface Env {
   PAYPAL_WEBHOOK_ID_SANDBOX?: string;
   PAYPAL_MODE?: string; // "live" or "sandbox"; defaults to "sandbox"
 
+  // Sandbox-only route credentials. A production deployment (PAYPAL_MODE=live)
+  // must set these explicitly so /webhooks/paypal/sandbox can never fall back
+  // to the live client id/secret.
+  PAYPAL_CLIENT_ID_SANDBOX?: string;
+  PAYPAL_CLIENT_SECRET_SANDBOX?: string;
+
   // Convex HTTP action invocation for Daily.co recording webhooks and share links
   CONVEX_URL: string;
 
