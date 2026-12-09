@@ -44,6 +44,7 @@ import type * as firstContactSla from "../firstContactSla.js";
 import type * as hdIdentityRepair from "../hdIdentityRepair.js";
 import type * as hdInvitations from "../hdInvitations.js";
 import type * as hdShareLinks from "../hdShareLinks.js";
+import type * as heartbeats from "../heartbeats.js";
 import type * as http from "../http.js";
 import type * as inCallNotifications from "../inCallNotifications.js";
 import type * as instructorResources from "../instructorResources.js";
@@ -160,6 +161,7 @@ declare const fullApi: ApiFromModules<{
   hdIdentityRepair: typeof hdIdentityRepair;
   hdInvitations: typeof hdInvitations;
   hdShareLinks: typeof hdShareLinks;
+  heartbeats: typeof heartbeats;
   http: typeof http;
   inCallNotifications: typeof inCallNotifications;
   instructorResources: typeof instructorResources;

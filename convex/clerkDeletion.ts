@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
+import { scheduleCronHeartbeat } from "./heartbeats";
 
 async function deleteClerkUser(clerkUserId: string): Promise<void> {
   const clerkSecretKey = process.env.CLERK_SECRET_KEY;
@@ -121,6 +122,11 @@ export const markClerkDeletionFailed = internalMutation({
 export const processPendingClerkDeletions = internalAction({
   args: {},
   handler: async (ctx) => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "process-pending-clerk-deletions",
+      expectedEveryMinutes: 5,
+    });
+
     const claimed = await ctx.runMutation(internal.clerkDeletion.claimPendingClerkDeletions, {
       limit: 25,
       lockTtlMs: 10 * 60 * 1000,

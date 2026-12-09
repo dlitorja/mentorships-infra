@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { resolveActiveWorkspaceForPair } from "./workspaces";
 import { writeAuditLog } from "./auditLog";
+import { scheduleCronHeartbeat } from "./heartbeats";
 import {
   consumeHoldForOrder,
   inventoryField,
@@ -4924,6 +4925,22 @@ export const releaseExpiredHolds = internalMutation({
 });
 
 /**
+ * Heartbeat wrapper for the scheduled inventory-hold sweep. The heartbeat is
+ * scheduled by an action before the mutation runs, so a mutation that rolls
+ * back after hitting a Convex limit cannot erase the heartbeat.
+ */
+export const releaseExpiredHoldsWithHeartbeat = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ expired: number; released: number }> => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "expire-inventory-holds",
+      expectedEveryMinutes: 5,
+    });
+    return await ctx.runMutation(internal.instructors.releaseExpiredHolds, {});
+  },
+});
+
+/**
  * Compares each instructor's stored inventory with the latest ledger value.
  * A mismatch means a path moved the number without logging it (or vice
  * versa). Intended for the nightly audit, not a hot path.
@@ -4991,6 +5008,11 @@ export const getInventoryDrift = internalQuery({
 export const auditInventoryDrift = internalAction({
   args: {},
   handler: async (ctx): Promise<{ drift: number }> => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "audit-inventory-drift",
+      expectedEveryMinutes: 24 * 60,
+    });
+
     const drift: InventoryDriftRow[] = await ctx.runQuery(
       internal.instructors.getInventoryDrift,
       {}
