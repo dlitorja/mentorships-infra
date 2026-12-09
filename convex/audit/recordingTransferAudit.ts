@@ -1,6 +1,7 @@
 import { internalAction, internalQuery } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
+import { scheduleCronHeartbeat } from "../heartbeats";
 
 type StuckRow = {
   sessionId: Id<"sessions">;
@@ -161,6 +162,11 @@ type DriftMonitorResult = {
 export const auditRecordingTransferDriftMonitor = internalAction({
   args: {},
   handler: async (ctx): Promise<DriftMonitorResult> => {
+    await scheduleCronHeartbeat(ctx, {
+      cron: "audit-recording-transfer-drift",
+      expectedEveryMinutes: 60,
+    });
+
     const ranAt = Date.now();
     try {
       const result = await ctx.runQuery(
