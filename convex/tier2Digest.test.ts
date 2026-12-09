@@ -246,7 +246,7 @@ test("a missing webhook records the failure without throwing", async () => {
   );
 });
 
-test("the message stays inside Discord's content limit", () => {
+test("reserves footer space when many events would overflow", () => {
   const tier2 = Array.from({ length: 40 }, (_, index) => ({
     event: `event.${index}.with.a.long.name`,
     count: 100 - index,
@@ -268,6 +268,41 @@ test("the message stays inside Discord's content limit", () => {
   });
 
   expect(content.length).toBeLessThanOrEqual(1900);
-  expect(content).toContain("+25 more event(s)");
+  expect(content).toMatch(/\+\d+ more event\(s\)/);
+  // The footer must survive a busy incident.
   expect(content).toContain("Owner: Dee");
+  expect(content).toContain("env: convex · example.convex.cloud");
+  expect(content).toContain("lower bound");
+});
+
+test("a truncated scan posts a lower-bound notice instead of skipping", async () => {
+  const t = convexTest(schema, modules);
+  // The newest row is resolved, so a one-row scan finds no warnings. The scan
+  // being truncated means older unresolved rows may exist: the digest must
+  // still post rather than report "no Tier 2".
+  await seedAlert(t, {
+    event: "email.refund.failed",
+    createdAt: NOW - 60 * 1000,
+    resolvedAt: NOW - 30 * 1000,
+  });
+  await seedAlert(t, {
+    event: "email.kajabi_inbox.auth",
+    createdAt: NOW - 2 * 60 * 1000,
+  });
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+  global.fetch = fetchMock as unknown as typeof fetch;
+
+  const result = await t.action(internal.tier2Digest.runTier2Digest, {
+    now: NOW,
+    maxRows: 1,
+  });
+
+  expect(result).toMatchObject({
+    skipped: false,
+    totalWarnings: 0,
+    delivered: true,
+  });
+  const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+  expect(body.content).toContain("lower bound");
+  expect(body.content).toContain("Owner: Dee");
 });

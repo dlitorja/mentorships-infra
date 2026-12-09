@@ -210,7 +210,7 @@ Tier 1 counts for context: <count> (already paged immediately)
 - Convex crons are UTC-only, so the cron is hourly and the action gates on the 09:00 America/Chicago hour. That keeps 09:00 local across the DST transition instead of drifting an hour twice a year.
 - The digest reads unresolved `warning` rows from `opsAlerts` in the last 24h, plus the unresolved `critical` count for context. Any warning event in the window is included, not just the six above, so new non-Axiom `opsAlerts` signals appear without a code change.
 - Delivery uses the same `ALERT_WEBHOOK_URL` Discord path as Tier 1. A `tier2.digest:<local-day>` dedupe key makes a second run in the same day a no-op, and `allowed_mentions.parse: []` keeps the digest mention-free (no Discord user id for the owner is established in the repo).
-- A day with no unresolved Tier 2 warnings posts nothing. `TIER2_DIGEST_ENABLED=false` in the Convex environment disables the cron without a code change.
+- A complete scan with no unresolved Tier 2 warnings posts nothing. If the 24h scan hits its row bound, the digest still posts and marks counts as a lower bound, because unresolved warnings may be outside the scanned slice. `TIER2_DIGEST_ENABLED=false` in the Convex environment disables the cron without a code change.
 
 ---
 

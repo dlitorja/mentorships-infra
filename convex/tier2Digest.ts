@@ -42,7 +42,6 @@ export const TIER2_KNOWN_EVENTS = [
 ] as const;
 
 const MAX_DIGEST_ROWS = 5000;
-const MAX_GROUP_LINES = 15;
 
 export type Tier2DigestGroup = {
   event: string;
@@ -103,43 +102,65 @@ export function buildTier2DigestMessage(input: {
   deployment: { environment: string; host: string };
 }): string {
   const { summary } = input;
-  const lines = [
+  const headerLines = [
     `📋 TIER 2 DIGEST · ${input.day} · ${TIER2_DIGEST_TIME_ZONE}`,
     "Last 24h ops alerts (unresolved)",
-    `Tier 2 warnings: ${summary.totalWarnings}`,
+    summary.truncated
+      ? `Tier 2 warnings: ${summary.totalWarnings} (lower bound — scan truncated)`
+      : `Tier 2 warnings: ${summary.totalWarnings}`,
   ];
-
-  const shown = summary.tier2.slice(0, MAX_GROUP_LINES);
-  for (const group of shown) {
-    const delivery = group.lastDelivered
-      ? "delivered"
-      : `delivery failed${group.lastDeliveryError ? ` (${group.lastDeliveryError})` : ""}`;
-    lines.push(
-      `- ${group.event}: ${group.count}× · oldest ${formatStamp(
-        group.oldestAt
-      )} · newest ${formatStamp(group.newestAt)} · last ${delivery}`
-    );
-  }
-  if (summary.tier2.length > shown.length) {
-    lines.push(
-      `- +${summary.tier2.length - shown.length} more event(s) — open Admin → Ops alerts`
-    );
-  }
-
-  lines.push(
+  const footerLines = [
     `Tier 1 counts for context: ${summary.tier1Count} (already paged immediately)`,
     `Owner: ${TIER2_DIGEST_OWNER}`,
     summary.truncated
-      ? "Window truncated — counts are a lower bound; open Admin → Ops alerts."
+      ? "Window truncated — unresolved warnings may be missing; open Admin → Ops alerts."
       : "Open Admin → Ops alerts for the full rows.",
-    `env: ${input.deployment.environment} · ${input.deployment.host}`
-  );
+    `env: ${input.deployment.environment} · ${input.deployment.host}`,
+  ];
 
-  let content = lines.join("\n");
+  const compose = (eventLines: string[], omitted: number) => {
+    const lines = [...headerLines, ...eventLines];
+    if (omitted > 0) {
+      lines.push(
+        `- +${omitted} more event(s) — open Admin → Ops alerts`
+      );
+    }
+    lines.push(...footerLines);
+    return lines.join("\n");
+  };
+
+  // Footer is reserved first: a long event list must never evict the owner,
+  // the truncation warning, or the deployment tag. Add event lines only while
+  // the composed message still fits.
+  const eventLines: string[] = [];
+  for (const group of summary.tier2) {
+    const line = formatGroupLine(group);
+    const candidate = [...eventLines, line];
+    const omittedIfStop = summary.tier2.length - candidate.length;
+    if (compose(candidate, omittedIfStop).length > MAX_CONTENT_CHARS) break;
+    eventLines.push(line);
+  }
+
+  let content = compose(
+    eventLines,
+    summary.tier2.length - eventLines.length
+  );
+  // Only reachable if the header/footer alone exceed the cap.
   if (content.length > MAX_CONTENT_CHARS) {
     content = `${content.slice(0, MAX_CONTENT_CHARS - 1)}…`;
   }
   return content;
+}
+
+function formatGroupLine(group: Tier2DigestGroup): string {
+  const delivery = group.lastDelivered
+    ? "delivered"
+    : `delivery failed${
+        group.lastDeliveryError ? ` (${group.lastDeliveryError})` : ""
+      }`;
+  return `- ${group.event}: ${group.count}× · oldest ${formatStamp(
+    group.oldestAt
+  )} · newest ${formatStamp(group.newestAt)} · last ${delivery}`;
 }
 
 /**
@@ -232,7 +253,12 @@ export type Tier2DigestResult = {
  * and `now` are test seams — the cron passes no args.
  */
 export const runTier2Digest = internalAction({
-  args: { now: v.optional(v.number()), force: v.optional(v.boolean()) },
+  args: {
+    now: v.optional(v.number()),
+    force: v.optional(v.boolean()),
+    /** Test seam for the scan bound; the cron passes no args. */
+    maxRows: v.optional(v.number()),
+  },
   handler: async (ctx, args): Promise<Tier2DigestResult> => {
     if (process.env.TIER2_DIGEST_ENABLED === "false") {
       return {
@@ -258,12 +284,14 @@ export const runTier2Digest = internalAction({
 
     const summary = await ctx.runQuery(
       internal.tier2Digest.collectTier2Digest,
-      { now }
+      { now, maxRows: args.maxRows }
     );
 
     // A zero-signal day has nothing to digest; a daily "0 warnings" ping is
-    // noise that trains operators to ignore the channel.
-    if (summary.totalWarnings === 0) {
+    // noise that trains operators to ignore the channel. A truncated scan is
+    // different: zero *found* warnings may hide unresolved ones, so it must
+    // still post the lower-bound notice.
+    if (summary.totalWarnings === 0 && !summary.truncated) {
       return {
         skipped: true,
         reason: "no_tier2",
