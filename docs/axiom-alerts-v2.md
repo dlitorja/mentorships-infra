@@ -157,8 +157,8 @@ Every scheduled job found in the repo:
 | Tier | Route | Source of truth | Current state |
 |---|---|---|---|
 | **Tier 1 — immediate** | Discord `ALERT_WEBHOOK_URL` via `sendOpsAlert` or the Convex direct path | Convex `opsAlerts` row + Discord message | Already implemented in code; destination is configured in the staging Vercel env and required in prod/Convex |
-| **Tier 2 — digest** | One Discord digest of warning-class events | `opsAlerts` table (durable), not Axiom | **Not implemented.** Cadence and channel remain Dee decisions |
-| **Tier 3 — Axiom native** | Axiom monitor → Discord webhook (same ops destination) | Axiom logs | **Not provisioned.** Axiom API token is not available; local token is rejected 401 |
+| **Tier 2 — digest** | One Discord digest of warning-class events | `opsAlerts` table (durable), not Axiom | **Implemented.** Daily 09:00 America/Chicago, owner Dee, via `convex/tier2Digest.ts` |
+| **Tier 3 — Axiom native** | Axiom monitor → Discord webhook (same ops destination) | Axiom logs | Monitors exist on `mentorships-web-errors`; **Discord notifier not attached** — the API token can read/write monitors but is denied `notifiers` create/read (`403`) |
 
 Tier 1/2 events are emitted by code and are not duplicated into Axiom. Do not write Axiom queries that claim to see `opsAlerts`; Axiom cannot query Convex tables.
 
@@ -181,7 +181,7 @@ Destination: `ALERT_WEBHOOK_URL`. No channel name is in code.
 
 ---
 
-## 4. Tier 2 — Discord digest (not yet scheduled)
+## 4. Tier 2 — Discord digest (daily, 09:00 America/Chicago)
 
 Digest source should be the **Convex `opsAlerts` table**, because these warnings are recorded before Discord delivery and survive a failed webhook. Axiom logs are not the source of truth for them.
 
@@ -205,7 +205,12 @@ Tier 2 warnings: <count>
 Tier 1 counts for context: <count> (already paged immediately)
 ```
 
-**Open:** cadence (hourly / daily / weekdays only), timezone, whether Tier 1 events are repeated in the digest, and who owns follow-up. Do not implement a schedule until Dee decides.
+**Decided:** daily at 09:00 America/Chicago, owner Dee. Tier 1 events are not repeated in the digest — they page immediately; the digest only carries the unresolved count for context. Implemented in `convex/tier2Digest.ts` and scheduled by the `tier2-digest` entry in `convex/crons.ts`:
+
+- Convex crons are UTC-only, so the cron is hourly and the action gates on the 09:00 America/Chicago hour. That keeps 09:00 local across the DST transition instead of drifting an hour twice a year.
+- The digest reads unresolved `warning` rows from `opsAlerts` in the last 24h, plus the unresolved `critical` count for context. Any warning event in the window is included, not just the six above, so new non-Axiom `opsAlerts` signals appear without a code change.
+- Delivery uses the same `ALERT_WEBHOOK_URL` Discord path as Tier 1. A `tier2.digest:<local-day>` dedupe key makes a second run in the same day a no-op, and `allowed_mentions.parse: []` keeps the digest mention-free (no Discord user id for the owner is established in the repo).
+- A day with no unresolved Tier 2 warnings posts nothing. `TIER2_DIGEST_ENABLED=false` in the Convex environment disables the cron without a code change.
 
 ---
 
@@ -307,8 +312,8 @@ There is **no Axiom heartbeat** for Convex crons, Inngest crons, or Trigger.dev 
 ## 6. Provisioning status
 
 - **Discord:** already wired in code through `sendOpsAlert` / Convex direct delivery. No new code path is required for Tier 1. The destination is `ALERT_WEBHOOK_URL`; verify the production and Convex entries in their dashboards before relying on it.
-- **Tier 2:** not implemented. Cadence and owner pending Dee.
-- **Tier 3:** not provisioned. The local `AXIOM_TOKEN` is rejected with `401 token not supported`; no monitor was invented.
+- **Tier 2:** implemented in `convex/tier2Digest.ts` + the `tier2-digest` cron; owner Dee. Delivery is the Tier 1 `ALERT_WEBHOOK_URL` path.
+- **Tier 3:** six Threshold monitors exist on `mentorships-web-errors`. The available Axiom token can read and update monitors but is denied notifier operations (`GET`/`POST /v2/notifiers` → `403`), so no Discord notifier can be created or listed for attachment. A token with notifier permissions (or a notifier created in the Axiom UI and its id supplied) is required.
   - Needed: an Axiom API token with **Monitors write** (and dataset read/query) for the organization/dataset, created in Axiom → Settings → API Tokens; the actual dataset name(s) for staging and production; and permission to configure the Discord notification/webhook. The token should be supplied as a secret, never committed.
 
 ## 7. Decisions still needed
