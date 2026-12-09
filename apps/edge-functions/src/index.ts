@@ -29,6 +29,8 @@ export default {
         response = await handleStripeWebhook(request, env);
       } else if (path === "/webhooks/paypal" && request.method === "POST") {
         response = await handlePayPalWebhook(request, env);
+      } else if (path === "/webhooks/paypal/sandbox" && request.method === "POST") {
+        response = await handlePayPalWebhook(request, env, { mode: "sandbox" });
       } else if (path === "/webhooks/daily" && request.method === "POST") {
         response = await handleDailyWebhook(request, env);
       } else {
