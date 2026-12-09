@@ -155,3 +155,69 @@ jobs:
         if: vars.VERCEL_STAGING_URL == ''
         run: |
           echo "::warning::VERCEL_STAGING_URL is not set; the staging deployment was not verified against $SHA."
+
+  # Post-deploy smoke gate. Staging only: scripts/check-staging-target.mjs
+  # refuses production hosts, and the suite's own guardrail repeats the check
+  # before any request. Authenticated checks need a Clerk development-instance
+  # test user (email containing +clerk_test); without the secret they are
+  # reported as skipped, not failed.
+  #
+  # Runs on ubuntu-22.04 because Playwright's browser download refuses newer
+  # unsupported distros; the deploy job stays on ubuntu-latest.
+  smoke:
+    name: Staging smoke suite
+    needs: deploy
+    if: vars.VERCEL_STAGING_URL != ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - uses: ./.github/actions/setup-pnpm
+        env:
+          CONVEX_DEPLOY_KEY: ""
+          CONVEX_DEPLOYMENT: ""
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-staging-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Check the smoke target is staging
+        env:
+          STAGING_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
+          STAGING_EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: node scripts/check-staging-target.mjs
+
+      - name: Note skipped authenticated staging checks
+        env:
+          SMOKE_USER_EMAIL: ${{ secrets.STAGING_SMOKE_USER_EMAIL }}
+        run: |
+          if [ -z "$SMOKE_USER_EMAIL" ]; then
+            echo "::warning::STAGING_SMOKE_USER_EMAIL is not set; sign-in, dashboard, and Stripe TEST checkout checks will be skipped."
+          fi
+
+      - name: Run staging smoke suite
+        env:
+          PLAYWRIGHT_TEST_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
+          STAGING_EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          STAGING_SMOKE_USER_EMAIL: ${{ secrets.STAGING_SMOKE_USER_EMAIL }}
+          STAGING_SMOKE_PACK_ID: ${{ vars.STAGING_SMOKE_PACK_ID }}
+        run: pnpm test:staging
+
+      - name: Upload staging smoke report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-smoke-report
+          path: |
+            playwright-report/staging
+            test-results/staging
+          retention-days: 7
+          if-no-files-found: ignore
