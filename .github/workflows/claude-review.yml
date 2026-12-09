@@ -8,6 +8,10 @@ name: Claude Review
 # Requires the repository secret ANTHROPIC_API_KEY (Anthropic Console,
 # pay-as-you-go). Without it the action fails and the Review Gate waits for
 # Greptile instead.
+#
+# Use the `sonnet` alias rather than pinning a model ID. The CLI resolves the
+# alias to the current default Sonnet, so this workflow does not break when a
+# pinned ID is unavailable to the API key or is renamed.
 
 on:
   pull_request:
@@ -59,7 +63,7 @@ jobs:
             any external system.
 
           claude_args: |
-            --model claude-sonnet-5-5
+            --model sonnet
             --max-turns 8
             --max-budget-usd 0.50
             --permission-mode default
