@@ -86,6 +86,11 @@ import { internal } from "./_generated/api";
  *   because the mutation is idempotent. See
  *   `convex/actions/backfillVideoEditorStorageCounter.ts`. HUC-58
  *   follow-up to PR #887.
+ * - tier2-digest: Runs hourly and posts the Tier 2 digest only during
+ *   the 09:00 America/Chicago hour (Convex crons are UTC, so the
+ *   action gates on local time instead of drifting across DST).
+ *   Owner: Dee. A per-local-day dedupe key makes a second run a
+ *   no-op. See `convex/tier2Digest.ts` and `docs/axiom-alerts-v2.md` §4.
  */
 const crons = cronJobs();
 
@@ -242,6 +247,17 @@ crons.interval(
   "backfill-video-editor-storage-counter",
   { hours: 1 },
   internal.actions.backfillVideoEditorStorageCounter.runBackfillVideoEditorStorageCounter,
+  {}
+);
+
+// Tier 2 digest (docs/axiom-alerts-v2.md §4): daily at 09:00
+// America/Chicago, owner Dee. The cron fires at minute 0 every hour and the
+// action gates on the local hour, so the digest lands at 09:00 local and does
+// not move across DST. A zero-signal day is skipped rather than posted.
+crons.cron(
+  "tier2-digest",
+  "0 * * * *",
+  internal.tier2Digest.runTier2Digest,
   {}
 );
 

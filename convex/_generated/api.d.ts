@@ -103,6 +103,7 @@ import type * as storageCounter from "../storageCounter.js";
 import type * as studentInvitations from "../studentInvitations.js";
 import type * as studentOnboarding from "../studentOnboarding.js";
 import type * as studentSessionCounts from "../studentSessionCounts.js";
+import type * as tier2Digest from "../tier2Digest.js";
 import type * as unlinkedBuyerDigest from "../unlinkedBuyerDigest.js";
 import type * as unlinkedBuyers from "../unlinkedBuyers.js";
 import type * as userIdentities from "../userIdentities.js";
@@ -218,6 +219,7 @@ declare const fullApi: ApiFromModules<{
   studentInvitations: typeof studentInvitations;
   studentOnboarding: typeof studentOnboarding;
   studentSessionCounts: typeof studentSessionCounts;
+  tier2Digest: typeof tier2Digest;
   unlinkedBuyerDigest: typeof unlinkedBuyerDigest;
   unlinkedBuyers: typeof unlinkedBuyers;
   userIdentities: typeof userIdentities;
