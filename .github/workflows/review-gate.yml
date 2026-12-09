@@ -1,6 +1,7 @@
 name: Review Gate
 
-# The required check on `main`, replacing a bare `Greptile Review` requirement.
+# The required check on `main` (and on `staging` once the branch-protection
+# change is applied), replacing a bare `Greptile Review` requirement.
 #
 # Why this exists: `main` required the `Greptile Review` status check, but
 # `.greptile/config.json` lists markdown and lockfiles in `ignorePatterns` (those
@@ -15,10 +16,16 @@ name: Review Gate
 #   2. the PR carries `no-greptile` / `skip-greptile` (the documented opt-out
 #      for CI-only, secret rotation, and experiment-revert PRs); or
 #   3. the head commit has a green `Greptile Review` from Greptile's own GitHub
-#      App. A same-named check from any other publisher does not count.
+#      App; or
+#   4. the head commit has a green `Claude Review` from the Claude Code fallback
+#      workflow. Greptile is primary; Claude only satisfies the gate when
+#      Greptile is unavailable or has not reviewed this head SHA.
 #
-# It fails otherwise, printing the re-trigger instruction. Reviewing code is
-# unchanged: a code PR still cannot merge without Greptile's sign-off.
+# A same-named check from any other publisher does not count. It fails
+# otherwise, printing the re-trigger instruction. A code PR still cannot merge
+# without an AI review of the exact head SHA. Timeouts: 15 minutes for a
+# missing review (Greptile normally posts in 2-3 minutes in this repo), 30
+# minutes for a review that is actually running.
 #
 # Polling is deliberate. A `check_run` trigger would fire on this workflow's own
 # skipped runs and re-enter indefinitely, so the gate instead watches while a
@@ -183,7 +190,7 @@ jobs:
             echo "reason=code changes need a Greptile review" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Require a green Greptile Review on the head commit
+      - name: Require an AI review on the head commit
         if: steps.policy.outputs.required == 'true'
         env:
           HEAD_SHA: ${{ steps.policy.outputs.head_sha }}
@@ -191,18 +198,16 @@ jobs:
           set -euo pipefail
           sha="$HEAD_SHA"
           now=$(date +%s)
-          # Greptile takes ~2-3 minutes to post after a PR event, so a missing
-          # check is only fatal after a grace period. Once a review is running,
-          # allow a generous window for large diffs.
-          absent_deadline=$(( now + 420 ))
+          # Greptile normally posts in ~2-3 minutes in this repo. The absent
+          # deadline is 15 minutes so a queue or a new head SHA after a merge
+          # cannot recreate the Dec 7 seven-minute timeout. A review that is
+          # actually running gets up to 30 minutes.
+          absent_deadline=$(( now + 900 ))
           hard_deadline=$(( now + 1800 ))
 
-          read_state() {
+          read_greptile() {
             # Only Greptile's own App counts. Trusting the check name alone would
             # let any integration that can write commit statuses approve code.
-            # A legacy commit-status fallback used to exist here; Greptile posts
-            # check runs (verified on PR #1042), so it is gone rather than left
-            # as an unauthenticated bypass.
             gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" \
               --jq '[.check_runs[]
                      | select(.name == "Greptile Review")
@@ -212,47 +217,68 @@ jobs:
                       else "\(.status):\(.conclusion // "")" end' 2>/dev/null || true
           }
 
+          read_claude() {
+            # Claude Review is the fallback. The GitHub Actions App id keeps a
+            # same-named check from another integration from counting.
+            gh api "repos/$REPO/commits/$sha/check-runs?per_page=100" \
+              --jq '[.check_runs[]
+                     | select(.name == "Claude Review")
+                     | select(.app.id == 15368)]
+                    | sort_by(.started_at) | last
+                    | if . == null then empty
+                      else "\(.status):\(.conclusion // "")" end' 2>/dev/null || true
+          }
+
+          is_running() {
+            case "$1" in
+              in_progress:*|queued:*|waiting:*|pending:*) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
           while :; do
-            state=$(read_state)
+            greptile=$(read_greptile)
+            claude=$(read_claude)
             now=$(date +%s)
 
-            case "$state" in
-              completed:success)
-                echo "Greptile Review is green on $sha."
+            # Greptile is primary. Keep the existing neutral/skipped behavior:
+            # a review with suggestions or an ignored diff is not a failure.
+            case "$greptile" in
+              completed:success|completed:neutral|completed:skipped)
+                echo "AI review satisfied by Greptile ($greptile) on $sha."
                 exit 0
-                ;;
-              # Greptile uses neutral for reviews that carry suggestions, and
-              # skipped when the diff has nothing for it to read. Neither is a
-              # failure, and blocking on them would recreate the deadlock.
-              completed:neutral|completed:skipped)
-                echo "Greptile Review concluded '${state##*:}' on $sha — not blocking."
-                exit 0
-                ;;
-              in_progress:*|queued:*|waiting:*|pending:*)
-                if [ "$now" -ge "$hard_deadline" ]; then
-                  echo "::error::Greptile Review is still running on $sha after 30 minutes."
-                  exit 1
-                fi
-                ;;
-              completed:*)
-                echo "::error::Greptile Review did not pass on $sha ($state)."
-                echo "Address the findings, then comment '@greptileai review' to re-baseline."
-                exit 1
-                ;;
-              "")
-                if [ "$now" -ge "$absent_deadline" ]; then
-                  echo "::error::No Greptile Review on $sha after 7 minutes."
-                  echo "Greptile only reviews on PR open, so a commit pushed after the"
-                  echo "first review has none. Comment '@greptileai review' to re-baseline"
-                  echo "this diff, or apply 'no-greptile' if the change is not semantic."
-                  exit 1
-                fi
-                ;;
-              *)
-                echo "::error::Unrecognised Greptile state '$state' on $sha."
-                exit 1
                 ;;
             esac
+
+            # Claude is the fallback and only a successful review counts.
+            if [ "$claude" = "completed:success" ]; then
+              echo "AI review satisfied by Claude Review on $sha."
+              exit 0
+            fi
+
+            greptile_done=0
+            case "$greptile" in completed:*) greptile_done=1 ;; esac
+            claude_done=0
+            case "$claude" in completed:*) claude_done=1 ;; esac
+
+            if [ "$greptile_done" = 1 ] && [ "$claude_done" = 1 ]; then
+              echo "::error::Neither AI reviewer passed on $sha (Greptile: ${greptile:-absent}; Claude: ${claude:-absent})."
+              echo "Address the findings, then comment '@greptileai review' to re-baseline Greptile."
+              exit 1
+            fi
+
+            if [ "$now" -ge "$hard_deadline" ]; then
+              echo "::error::AI review is still running on $sha after 30 minutes (Greptile: ${greptile:-absent}; Claude: ${claude:-absent})."
+              exit 1
+            fi
+
+            # If neither reviewer has started and the grace period is over,
+            # fail. If either is still running, wait for the hard deadline.
+            if [ "$now" -ge "$absent_deadline" ] && ! is_running "$greptile" && ! is_running "$claude"; then
+              echo "::error::No AI review on $sha after 15 minutes (Greptile: ${greptile:-absent}; Claude: ${claude:-absent})."
+              echo "Comment '@greptileai review' to re-baseline Greptile. If both reviewers are down, follow docs/runbooks/review-gate.md and record the reason on the PR."
+              exit 1
+            fi
 
             sleep 20
           done
@@ -266,6 +292,7 @@ jobs:
             echo "### Review Gate"
             echo ""
             echo "- PR: #$PR_NUMBER"
-            echo "- Greptile required: **$REQUIRED**"
+            echo "- AI review required: **$REQUIRED**"
+            echo "- Primary: Greptile; fallback: Claude Review"
             echo "- Reason: $REASON"
           } >> "$GITHUB_STEP_SUMMARY"

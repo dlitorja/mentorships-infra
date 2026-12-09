@@ -3,8 +3,8 @@
 
 **Prefer both Greptile and CodeRabbit to review and approve a pull request before merge; require approval from at least one.**
 
-- Aim: both `Greptile Review` and `CodeRabbit` should be visible and have approved the PR before merging.
-- Minimum: at least one of the two must be visible and have approved the PR. Greptile is the primary reviewer; CodeRabbit is supplementary.
+- Aim: `Greptile Review` should be visible and have approved the PR before merging; `CodeRabbit` is supplementary and should also be visible when available.
+- Minimum: **either Greptile or the Claude Code fallback reviewer** must have reviewed the current head SHA. Greptile is primary; Claude Code (`Claude Review`) is the fallback when Greptile is unavailable. `Review Gate` enforces this either-reviewer contract; see `docs/runbooks/review-gate.md`.
 - If a review raises actionable issues (P1/P2 from Greptile, or actionable comments from CodeRabbit), fix them and re-run the check before merging.
 - **A green check is not a clean review.** `Greptile Review` can conclude `success` while the same review has posted P1/P2 **inline comments** — that happened on PR #1018 (green check, two P1s merged past). Before merging, read the review bodies *and* the inline comments, not just `gh pr checks`:
   - `gh pr view <n> --json reviews --jq '.reviews[] | {author: .author.login, state, body}'`
@@ -12,7 +12,7 @@
   - Check the latest head commit specifically: a comment on an older commit (`original_commit_id`) may already be fixed, and a fix is not reviewed until the bot re-runs on the new head. Ping `@greptileai` if no check run exists for the head.
   - The same applies to `Vercel Agent Review`: its check goes `neutral` when it has suggestions, which is not a failure and will not block a merge.
 - If CodeRabbit is unavailable (e.g., the bot posts a "skip review" notice because the repo has fewer than 10 stars), skip it and rely on Greptile alone.
-- If Greptile is unavailable for any reason, wait for it to catch up; only fall back to CodeRabbit alone if Greptile's bot has not responded after a reasonable wait AND the user has been informed.
+- If Greptile is unavailable for any reason, the `Claude Review` fallback may satisfy the gate on the current head SHA. If both are down, use the documented emergency bypass in `docs/runbooks/review-gate.md` (PR comment with a reason, incident link, head SHA, approver, follow-up plan, plus `no-greptile`/`skip-greptile`). Do not silently relax branch protection.
 - Do not rely on local-only verification; at least one bot review must be visible in GitHub.
 - If neither bot has responded AND the user explicitly asks to skip or override these checks, confirm the instruction before proceeding.
 - **Enforcement is `Review Gate`** (`.github/workflows/review-gate.yml`), not the raw `Greptile Review` status. The gate passes when every changed path is in Greptile's own `ignorePatterns` (markdown, lockfiles, build output), when `no-greptile` / `skip-greptile` is applied, and otherwise requires a green `Greptile Review` from Greptile's GitHub App on the head commit. This exists because those ignored paths never get a Greptile status, so requiring its check directly blocked every documentation PR. See `docs/greptile-cost-policy.md`.
