@@ -44,7 +44,7 @@ export const adminOnboardingStaleDigestFlow = inngest.createFunction(
     triggers: [{ cron: "0 9 * * *" }],
   },
   async ({ event, step }) => {
-    if (event.name === "inngest/scheduled.timer") {
+    if (event?.name === "inngest/scheduled.timer") {
       await step.run("cron-heartbeat", () =>
         emitInngestCronHeartbeat({
           cron: "admin-onboarding-stale-digest",

@@ -164,7 +164,7 @@ export const onboardingFollowUps = inngest.createFunction(
     ],
   },
   async ({ event, step }) => {
-    if (event.name === "inngest/scheduled.timer") {
+    if (event?.name === "inngest/scheduled.timer") {
       await step.run("cron-heartbeat", () =>
         emitInngestCronHeartbeat({
           cron: "onboarding-follow-ups",
