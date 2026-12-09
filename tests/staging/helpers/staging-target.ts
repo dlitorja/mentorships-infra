@@ -20,6 +20,22 @@ const PRODUCTION_HOSTS = new Set([
 
 const CANONICAL_STAGING_HOST = "staging.mentorships.huckleberry.art";
 
+/**
+ * The isolated staging Convex deployment. `/api/health` reports the Convex
+ * slug from the app's own env, so `environment: "staging"` alone does not
+ * prove the app is not pointing at production data. Asserting the known
+ * staging deployment closes that gap. Override with
+ * STAGING_EXPECTED_CONVEX_DEPLOYMENT if staging is ever recreated.
+ */
+const DEFAULT_STAGING_CONVEX_DEPLOYMENT = "hardy-alligator-227";
+
+export function expectedStagingConvexDeployment(): string {
+  return (
+    process.env.STAGING_EXPECTED_CONVEX_DEPLOYMENT ||
+    DEFAULT_STAGING_CONVEX_DEPLOYMENT
+  );
+}
+
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 /** Returns the configured staging base URL or throws with an actionable message. */
@@ -121,7 +137,14 @@ export function expectStagingHealth(body: unknown): void {
   expect(payload.data?.status).toBe("healthy");
   expect(payload.data?.environment).toBe("staging");
   expect(payload.data?.convexDeploymentMismatch).toBe(false);
-  expect(payload.data?.convexDeployment).toBeTruthy();
+
+  // The Vercel environment label and the Convex slug are independent: a
+  // staging deployment configured with production Convex URLs would still
+  // report `environment: "staging"` with matching (production) names. Pin the
+  // known staging deployment so the suite cannot write through to prod.
+  const expectedDeployment = expectedStagingConvexDeployment();
+  expect(payload.data?.convexDeployment).toBe(expectedDeployment);
+  expect(payload.data?.convexClientDeployment).toBe(expectedDeployment);
 
   const expectedSha = process.env.STAGING_EXPECTED_SHA;
   if (expectedSha) {

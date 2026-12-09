@@ -12,8 +12,8 @@ Playwright suites, and it does **not** touch production.
 
 | Area | Check | Auth required |
 | --- | --- | --- |
-| Health | `/api/health` is `healthy`, `environment: "staging"`, Convex server/client deployments agree, and (when provided) the deployed commit matches `STAGING_EXPECTED_SHA` | no |
-| Integrations | `/api/health/stripe`, `/paypal`, `/email`, `/redis` are healthy; `/api/health/inngest` is reachable (configured deployments must be healthy) | no |
+| Health | `/api/health` is `healthy`, `environment: "staging"`, the Convex deployment is the pinned staging deployment (`hardy-alligator-227`), and (when provided) the deployed commit matches `STAGING_EXPECTED_SHA` | no |
+| Integrations | `/api/health/stripe`, `/paypal`, `/email`, `/redis` are healthy; Stripe reports `mode: "test"` and a staging webhook; `/api/health/inngest` is reachable | no |
 | Isolation | `/` and `/sign-in` send `x-robots-tag: noindex` and do not embed live Stripe keys | no |
 | Sign-in surface | `/sign-in` returns HTML and renders Clerk | no |
 | Auth gate | signed-out `/workspace` redirects to `/sign-in` with the workspace in `redirect_url` | no |
@@ -32,9 +32,17 @@ The authenticated checks are skipped (reported, not failed) when
   `dev.mentorships.huckleberry.art`. The canonical staging host is
   `staging.mentorships.huckleberry.art`; `localhost` is allowed for dry runs.
   A Vercel preview is allowed only with `STAGING_ALLOW_NONCANONICAL_HOST=1`.
-- **No live payments.** The runner refuses `sk_live_` / `pk_live_` values for
-  Stripe and requires the returned Checkout session id to contain `cs_test_`.
-  The suite never completes a payment and never visits the hosted checkout.
+- **Staging data only.** The Vercel environment label does not prove which
+  database the app uses: a staging build pointed at production Convex would
+  still report `environment: "staging"` with matching names. The suite pins the
+  expected Convex deployment (`hardy-alligator-227` by default; override with
+  `STAGING_EXPECTED_CONVEX_DEPLOYMENT` after recreating staging) and checks
+  both the server and client slugs before any write.
+- **No live payments.** The suite refuses `sk_live_` / `pk_live_` in the runner
+  environment, and it reads `/api/health/stripe` first: checkout is refused
+  unless the deployed app reports `stripe.mode: "test"`. The returned Checkout
+  session id must contain `cs_test_`. The suite never completes a payment and
+  never visits the hosted checkout.
 - **No production data.** The suite reads staging Convex data and may create a
   pending staging order for the checkout check. It never writes to production.
 - **No secrets in output.** The suite asserts health and webhook responses do
@@ -46,8 +54,14 @@ The authenticated checks are skipped (reported, not failed) when
 | Name | Type | Required | Purpose |
 | --- | --- | --- | --- |
 | `VERCEL_STAGING_URL` | repository variable | yes | staging base URL; already configured |
+| `STAGING_EXPECTED_CONVEX_DEPLOYMENT` | repository variable | no | overrides the pinned staging Convex slug (default `hardy-alligator-227`) |
 | `STAGING_SMOKE_USER_EMAIL` | repository secret | no | Clerk **development-instance** test user for sign-in/dashboard/checkout |
-| `STAGING_SMOKE_PACK_ID` | repository variable | no | pins the product used for the checkout check; defaults to the first active product |
+| `STAGING_SMOKE_PACK_ID` | repository variable | no | pins the product used for the checkout check |
+
+For checkout, the suite uses `STAGING_SMOKE_PACK_ID` when set. Otherwise it
+tries up to ten active products and skips PayPal-only products (they reject
+Stripe checkout before creating a session). Pinning a dedicated Stripe TEST
+pack is still recommended so the check is deterministic.
 
 ### Test-user requirement
 
@@ -84,10 +98,10 @@ STAGING_EXPECTED_SHA=<sha> \
 
 ## CI wiring
 
-`deploy-on-staging.yml` runs, in order, after the alias check:
+`deploy-on-staging.yml` runs, in the `smoke` job after the alias check:
 
-1. cache and install Chromium
-2. `node scripts/check-staging-target.mjs`
+1. `node scripts/check-staging-target.mjs` (fails before browser install)
+2. cache and install Chromium
 3. warn when authenticated checks will be skipped
 4. `pnpm test:staging`
 5. upload `playwright-report/staging` and `test-results/staging` on failure

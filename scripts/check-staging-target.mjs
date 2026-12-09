@@ -24,6 +24,7 @@ const PRODUCTION_HOSTS = new Set([
   "dev.mentorships.huckleberry.art",
 ]);
 const CANONICAL_STAGING_HOST = "staging.mentorships.huckleberry.art";
+const DEFAULT_STAGING_CONVEX_DEPLOYMENT = "hardy-alligator-227";
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
 
 function fail(message) {
@@ -127,7 +128,23 @@ if (data.environment !== "staging") {
 if (data.convexDeploymentMismatch !== false) {
   problems.push("staging Convex server/client deployments disagree");
 }
-if (!data.convexDeployment) problems.push("no Convex deployment is reported");
+
+// `environment` comes from Vercel, not from the Convex URL. A staging build
+// pointing at production Convex would still report "staging" with matching
+// names, so pin the known staging deployment before any test writes.
+const expectedDeployment =
+  process.env.STAGING_EXPECTED_CONVEX_DEPLOYMENT ||
+  DEFAULT_STAGING_CONVEX_DEPLOYMENT;
+if (data.convexDeployment !== expectedDeployment) {
+  problems.push(
+    `Convex deployment is "${data.convexDeployment}", expected "${expectedDeployment}"`
+  );
+}
+if (data.convexClientDeployment !== expectedDeployment) {
+  problems.push(
+    `Convex client deployment is "${data.convexClientDeployment}", expected "${expectedDeployment}"`
+  );
+}
 
 const expectedSha = process.env.STAGING_EXPECTED_SHA;
 if (expectedSha && data.commit !== expectedSha) {

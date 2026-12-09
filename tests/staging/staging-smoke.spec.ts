@@ -75,6 +75,21 @@ test.describe("staging deployment", () => {
     }
   });
 
+  test("staging Stripe is in TEST mode with a staging webhook", async ({
+    request,
+  }) => {
+    const response = await request.get("/api/health/stripe");
+    expect(response.status()).toBe(200);
+
+    const body = await response.json();
+    expect(body.data?.stripe?.connected).toBe(true);
+    // The suite creates a Checkout session; it must never do that with a live
+    // key. This is checked before the authenticated checkout test as well.
+    expect(body.data?.stripe?.mode).toBe("test");
+    expect(body.data?.stripe?.webhooks?.livemode).not.toBe(true);
+    expect(body.data?.stripe?.webhooks?.matchingThisDeployment).toBe(true);
+  });
+
   test("staging is not indexable and does not expose live keys", async ({
     request,
   }) => {
@@ -189,42 +204,96 @@ test.describe("authenticated staging flows", () => {
     const body = page.locator("body");
     await expect(body).not.toContainText(/Application error/i);
     await expect(body).not.toContainText(/Internal Server Error/i);
-    expect((await body.innerText()).trim().length).toBeGreaterThan(0);
+    // The app's GlobalError screen says "Something went wrong" and otherwise
+    // has a non-empty body; reject it explicitly.
+    await expect(body).not.toContainText(/Something went wrong/i);
+    // A client crash after a 200 document response would still leave the body
+    // text, so require the protected chrome to render.
+    await expect(page.locator("nav").first()).toBeVisible({ timeout: 15_000 });
   });
 
   test("session pack checkout creates a Stripe TEST session", async ({
     page,
   }) => {
+    // Prove test mode before creating anything. `assertNoLivePaymentKeys`
+    // only sees the runner's env; this checks the deployed app.
+    const stripeHealth = await page.request.get("/api/health/stripe");
+    expect(stripeHealth.status()).toBe(200);
+    const stripeData = await stripeHealth.json();
+    expect(
+      stripeData.data?.stripe?.mode,
+      "Refusing to create a checkout session: staging is not on Stripe TEST keys"
+    ).toBe("test");
+
     const productsResponse = await page.request.get("/api/products");
     expect(productsResponse.status()).toBe(200);
 
     const products = (await productsResponse.json()) as {
       items?: Array<{ id?: string }>;
     };
-    const packId =
-      process.env.STAGING_SMOKE_PACK_ID || products.items?.[0]?.id || "";
+    const pinnedPackId = process.env.STAGING_SMOKE_PACK_ID ?? "";
+    const candidates = pinnedPackId
+      ? [pinnedPackId]
+      : (products.items ?? [])
+          .map((item) => item.id)
+          .filter((id): id is string => Boolean(id))
+          .slice(0, 10);
+
+    const checkout = await createStripeCheckoutSession(page, candidates);
 
     test.skip(
-      !packId,
-      "No staging product is seeded. Seed one Stripe TEST product (or set " +
-        "STAGING_SMOKE_PACK_ID) to exercise the checkout flow."
+      !checkout,
+      "No Stripe-enabled staging product is seeded. Seed one Stripe TEST " +
+        "product (or set STAGING_SMOKE_PACK_ID) to exercise the checkout flow."
     );
 
+    const url = checkout?.url ?? "";
+    expect(url, "checkout response should include a Stripe URL").toBeTruthy();
+
+    const checkoutUrl = new URL(url);
+    expect(checkoutUrl.hostname).toBe("checkout.stripe.com");
+    // This is the whole point of the check: proving staging is on TEST keys.
+    expect(url).toContain("cs_test_");
+    expect(url).not.toContain("cs_live_");
+  });
+});
+
+/**
+ * Creates a Stripe Checkout session for the first candidate pack that is
+ * Stripe-enabled. `/api/products` does not expose payment-provider fields, so
+ * a PayPal-only product rejects Stripe checkout with a 400 before creating a
+ * session; skip those and try the next candidate. Any other rejection fails
+ * the test (a price mismatch is a real staging configuration problem).
+ */
+async function createStripeCheckoutSession(
+  page: Page,
+  candidates: string[]
+): Promise<{ url: string } | null> {
+  for (const packId of candidates) {
     const response = await page.request.post("/api/checkout/stripe", {
       data: { packId },
     });
-    expect(response.status()).toBe(200);
 
-    const body = (await response.json()) as { url?: string };
-    expect(body.url, "checkout response should include a Stripe URL").toBeTruthy();
+    if (response.status() === 200) {
+      return (await response.json()) as { url: string };
+    }
 
-    const checkoutUrl = new URL(body.url as string);
-    expect(checkoutUrl.hostname).toBe("checkout.stripe.com");
-    // This is the whole point of the check: proving staging is on TEST keys.
-    expect(body.url).toContain("cs_test_");
-    expect(body.url).not.toContain("cs_live_");
-  });
-});
+    const detail = await response.text();
+    if (
+      response.status() === 400 &&
+      /Stripe price ID not configured/i.test(detail)
+    ) {
+      continue;
+    }
+
+    expect(
+      response.status(),
+      `Stripe checkout for pack ${packId} failed: ${detail}`
+    ).toBe(200);
+  }
+
+  return null;
+}
 
 /**
  * Signs in through the Clerk-hosted UI using a development-instance test

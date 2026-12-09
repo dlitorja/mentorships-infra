@@ -180,6 +180,13 @@ jobs:
           CONVEX_DEPLOY_KEY: ""
           CONVEX_DEPLOYMENT: ""
 
+      - name: Check the smoke target is staging
+        env:
+          STAGING_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
+          STAGING_EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          STAGING_EXPECTED_CONVEX_DEPLOYMENT: ${{ vars.STAGING_EXPECTED_CONVEX_DEPLOYMENT }}
+        run: node scripts/check-staging-target.mjs
+
       - name: Cache Playwright browsers
         uses: actions/cache@v4
         with:
@@ -188,12 +195,6 @@ jobs:
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
-
-      - name: Check the smoke target is staging
-        env:
-          STAGING_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
-          STAGING_EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: node scripts/check-staging-target.mjs
 
       - name: Note skipped authenticated staging checks
         env:
@@ -207,6 +208,7 @@ jobs:
         env:
           PLAYWRIGHT_TEST_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
           STAGING_EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          STAGING_EXPECTED_CONVEX_DEPLOYMENT: ${{ vars.STAGING_EXPECTED_CONVEX_DEPLOYMENT }}
           STAGING_SMOKE_USER_EMAIL: ${{ secrets.STAGING_SMOKE_USER_EMAIL }}
           STAGING_SMOKE_PACK_ID: ${{ vars.STAGING_SMOKE_PACK_ID }}
         run: pnpm test:staging
