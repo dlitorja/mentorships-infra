@@ -37,16 +37,6 @@ jobs:
         with:
           fetch-depth: 1
 
-      # TEMPORARY diagnostic: the action refuses to run when this file differs
-      # from the default branch, so prove the model alias itself works with the
-      # repository key before removing this step.
-      - name: Diagnostic - Claude model smoke test
-        continue-on-error: true
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          npx --yes @anthropic-ai/claude-code@latest -p "Reply with exactly MODEL_OK and nothing else." --model sonnet --max-turns 1 --output-format json
-
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
