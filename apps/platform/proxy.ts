@@ -794,8 +794,11 @@ export default hasClerkKey
 export const config = {
   matcher: [
     // Skip Next.js internals, Vercel Speed Insights / Web Analytics (scripts and
-    // beacons), and all static files, unless found in search params
-    "/((?!_next|_vercel/speed-insights|_vercel/insights|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    // beacons), the Drive multi-zone (`/drive/*` — Clerk's dev-instance
+    // handshake runs before the handler, so excluding it here is what keeps the
+    // platform session from intercepting the zone), and all static files,
+    // unless found in search params
+    "/((?!_next|_vercel/speed-insights|_vercel/insights|drive(?:/|$)|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
     // Always run for API routes
     "/(api|trpc)(.*)",
   ],
