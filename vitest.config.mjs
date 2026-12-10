@@ -88,6 +88,9 @@ function appAliasResolver() {
         ? "apps/web"
         : importer.includes("/apps/marketing/")
         ? "apps/marketing"
+        : importer.includes("/apps/huckleberry-drive/")
+        ? // huckleberry-drive maps `@/*` to `src/*` (see its tsconfig.json).
+          "apps/huckleberry-drive/src"
         : null;
 
       // Shared tests outside an app (e.g., tests/unit) test platform code by

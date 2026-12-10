@@ -174,6 +174,34 @@ export interface ListFilesParams {
   unassigned?: boolean;
 }
 
+export interface ApiErrorOptions {
+  status: number;
+  code?: string;
+  retryable?: boolean;
+  details?: unknown;
+}
+
+/**
+ * Structured API failure. `code` is a machine-readable marker set by the route
+ * (e.g. `turnstile-verification-failed`) and `retryable` says whether a retry
+ * with fresh input can succeed (e.g. a new Turnstile token).
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly retryable: boolean;
+  readonly details?: unknown;
+
+  constructor(message: string, options: ApiErrorOptions) {
+    super(message);
+    this.name = "ApiError";
+    this.status = options.status;
+    this.code = options.code;
+    this.retryable = options.retryable === true;
+    this.details = options.details;
+  }
+}
+
 async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
@@ -186,10 +214,25 @@ async function fetchApi<T>(
   });
 
   if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: "Request failed" }));
+    const error = (await response.json().catch(() => ({
+      error: "Request failed",
+    }))) as {
+      error?: string;
+      code?: string;
+      retryable?: boolean;
+      details?: unknown;
+    };
     const code = error.code ? ` [${error.code}]` : "";
     const details = error.details ? ` ${JSON.stringify(error.details)}` : "";
-    throw new Error((error.error || `HTTP ${response.status}`) + code + details);
+    throw new ApiError(
+      (error.error || `HTTP ${response.status}`) + code + details,
+      {
+        status: response.status,
+        code: error.code,
+        retryable: error.retryable === true,
+        details: error.details,
+      }
+    );
   }
 
   return response.json();

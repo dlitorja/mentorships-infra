@@ -16,6 +16,46 @@ export interface TurnstileVerificationResult {
   action?: string;
 }
 
+/**
+ * Siteverify error codes for which asking the client for a fresh challenge can
+ * succeed. Everything else (missing/invalid secret, missing token, bad request,
+ * action mismatch, unknown payload) is a configuration or client bug — retrying
+ * the same flow would fail again.
+ *
+ * https://developers.cloudflare.com/turnstile/get-started/server-side-validation/#error-codes-reference
+ */
+const RETRYABLE_SITEVERIFY_ERROR_CODES = new Set([
+  "invalid-input-response",
+  "timeout-or-duplicate",
+  "internal-error",
+]);
+
+export interface TurnstileFailureClassification {
+  retryable: boolean;
+  errorCodes: string[];
+}
+
+/**
+ * Decide whether a failed verification is worth retrying with a brand-new
+ * client challenge. Unknown codes are treated as NOT retryable: a code we do
+ * not understand is more likely a configuration problem than a transient
+ * challenge failure, and telling the client to hammer Turnstile hides it.
+ */
+export function classifyTurnstileFailure(
+  errorCodes?: string[]
+): TurnstileFailureClassification {
+  const codes = (errorCodes ?? []).filter(
+    (code): code is string => typeof code === "string" && code.length > 0
+  );
+  if (codes.length === 0) {
+    return { retryable: false, errorCodes: [] };
+  }
+  return {
+    retryable: codes.some((code) => RETRYABLE_SITEVERIFY_ERROR_CODES.has(code)),
+    errorCodes: codes,
+  };
+}
+
 export interface VerifyTurnstileTokenOptions {
   secretKey?: string;
   remoteIp?: string;
@@ -41,8 +81,12 @@ export async function verifyTurnstileToken(
 ): Promise<TurnstileVerificationResult> {
   const secretKey = options.secretKey ?? process.env.TURNSTILE_SECRET_KEY;
 
-  if (!token || !secretKey) {
-    return { success: false };
+  if (!token) {
+    return { success: false, errorCodes: ["missing-input-response"] };
+  }
+
+  if (!secretKey) {
+    return { success: false, errorCodes: ["missing-input-secret"] };
   }
 
   const formData = new FormData();
@@ -61,21 +105,34 @@ export async function verifyTurnstileToken(
 
     const parsed = siteVerifySchema.safeParse(await result.json());
     if (!parsed.success) {
-      return { success: false };
+      return {
+        success: false,
+        errorCodes: ["invalid-siteverify-response"],
+      };
     }
 
     const success =
       parsed.data.success === true &&
       (!options.action || parsed.data.action === options.action);
 
+    const errorCodes = parsed.data["error-codes"];
+
     return {
       success,
-      errorCodes: parsed.data["error-codes"],
+      // A successful challenge whose action does not match the one this route
+      // issued is a cross-widget/token-reuse signal. Surface it explicitly
+      // instead of returning an empty error list.
+      errorCodes:
+        !success && parsed.data.success === true
+          ? [...(errorCodes ?? []), "action-mismatch"]
+          : errorCodes,
       hostname: parsed.data.hostname,
       action: parsed.data.action,
     };
   } catch {
-    return { success: false };
+    // Network/parse failures are transient from the caller's point of view:
+    // a fresh challenge is safe to request.
+    return { success: false, errorCodes: ["internal-error"] };
   }
 }
 
