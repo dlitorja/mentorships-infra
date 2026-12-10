@@ -98,16 +98,31 @@ STAGING_EXPECTED_SHA=<sha> \
 
 ## CI wiring
 
-`deploy-on-staging.yml` runs, in the `smoke` job after the alias check:
+`.github/workflows/staging-smoke.yml` runs on every push to `staging`:
 
-1. `node scripts/check-staging-target.mjs` (fails before browser install)
-2. cache and install Chromium
-3. warn when authenticated checks will be skipped
-4. `pnpm test:staging`
-5. upload `playwright-report/staging` and `test-results/staging` on failure
+1. wait for the `Deploy on Staging` run for this exact commit to succeed, so
+   Convex is deployed and the Vercel alias serves the pushed SHA (matched via
+   the run's logs; `workflow_run` runs report main's SHA in the API)
+2. `node scripts/check-staging-target.mjs` (fails before browser install)
+3. cache and install Chromium
+4. warn when authenticated checks will be skipped
+5. `pnpm test:staging`
+6. upload `playwright-report/staging` and `test-results/staging` on failure
 
-A smoke failure turns the staging deploy workflow red but does **not** roll
-back the deployment. Read the report artifact, fix forward on `staging`, and
+The trigger is `push`, not `workflow_run`, on purpose: GitHub executes
+`workflow_run` workflows from the default branch (`main`), so a smoke job
+merged only to `staging` would never run. A push workflow is read from the
+pushed ref, which keeps the gate staging-local and avoids a production
+promotion just to activate it. `deploy-on-staging.yml` continues to handle the
+Convex deploy and alias/commit check.
+
+Waiting for the deploy run (rather than only the alias) is deliberate: Vercel
+can finish before the Convex deploy, and a smoke run against the previous
+backend would be misleading. The workflow requests `actions: read` to read run
+logs; the wait has a 20-minute wall-clock budget inside a 40-minute job.
+
+A smoke failure turns the `Staging Smoke` run red but does **not** roll back
+the deployment. Read the report artifact, fix forward on `staging`, and
 re-run.
 
 ## Known warning
