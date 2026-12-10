@@ -98,6 +98,8 @@ jobs:
         run: pnpm --filter @mentorships/marketing run typecheck
       - name: Typecheck apps/marketing tests
         run: pnpm --filter @mentorships/marketing run typecheck:test
+      - name: Typecheck staging smoke suite
+        run: pnpm run typecheck:staging
 
   build-apps:
     runs-on: ubuntu-latest

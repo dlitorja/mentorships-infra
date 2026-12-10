@@ -2332,6 +2332,8 @@ export default defineSchema({
     delivered: v.boolean(),
     deliveryError: v.optional(v.string()),
     deliveredAt: v.optional(v.number()),
+    /** Lease held by one caller while it posts this alert. */
+    deliveryClaimedAt: v.optional(v.number()),
     // Set when the condition cleared (e.g. the refund email succeeded on a
     // later path). Resolved rows stay for audit but drop out of the Admin
     // window, so a recovered failure stops looking active.
@@ -2342,5 +2344,45 @@ export default defineSchema({
   })
     .index("by_dedupeKey", ["dedupeKey"])
     .index("by_event", ["event"])
+    .index("by_createdAt", ["createdAt"]),
+
+  /**
+   * Stripe failed-payment draft queue. Temporary: this table and its admin
+   * page go away when Kajabi subscriptions end.
+   */
+  stripeFailedPayments: defineTable({
+    invoiceId: v.string(),
+    status: v.union(
+      v.literal("draft"),
+      v.literal("sending"),
+      v.literal("sent"),
+      v.literal("dismissed")
+    ),
+    payerName: v.string(),
+    payerEmail: v.string(),
+    invoiceNumber: v.optional(v.string()),
+    amountDue: v.number(),
+    currency: v.string(),
+    subscriptionId: v.optional(v.string()),
+    offerName: v.optional(v.string()),
+    failureCode: v.optional(v.string()),
+    failureMessage: v.optional(v.string()),
+    cardBrand: v.optional(v.string()),
+    cardLast4: v.optional(v.string()),
+    attemptCount: v.optional(v.number()),
+    nextPaymentAttempt: v.optional(v.number()),
+    hostedInvoiceUrl: v.optional(v.string()),
+    studentId: v.optional(v.id("users")),
+    draftSubject: v.string(),
+    draftBody: v.string(),
+    /** Set while an admin send is in flight; blocks edits/dismiss/duplicate sends. */
+    sendClaimedAt: v.optional(v.number()),
+    sentAt: v.optional(v.number()),
+    resendMessageId: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_invoiceId", ["invoiceId"])
+    .index("by_status_createdAt", ["status", "createdAt"])
     .index("by_createdAt", ["createdAt"]),
 });

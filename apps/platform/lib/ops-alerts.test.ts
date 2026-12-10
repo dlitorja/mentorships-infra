@@ -132,6 +132,24 @@ describe("sendOpsAlert", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("treats an in-flight delivery as retryable, not deduped", async () => {
+    convexServerCall.mockResolvedValueOnce({
+      recorded: false,
+      deduped: true,
+      inFlight: true,
+    });
+    const fetchMock = mockFetch();
+
+    const result = await sendOpsAlert({
+      severity: "warning",
+      event: "stripe.invoice.payment_failed",
+      message: "failed payment",
+    });
+
+    expect(result).toEqual({ sent: false, reason: "in_flight" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("still delivers when the dedupe store is unreachable", async () => {
     convexServerCall.mockRejectedValueOnce(new Error("convex down"));
     const fetchMock = mockFetch();

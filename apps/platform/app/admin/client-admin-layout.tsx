@@ -21,6 +21,7 @@ import {
   CalendarClock,
   Inbox,
   UserCheck,
+  AlertTriangle,
 } from "lucide-react";
 
 const navItems = [
@@ -33,6 +34,7 @@ const navItems = [
   { href: "/admin/packs-with-sessions", label: "Sessions Owed", icon: CalendarClock },
   { href: "/admin/first-contact", label: "First contact", icon: UserCheck },
   { href: "/admin/kajabi-purchases", label: "Kajabi purchases", icon: Inbox },
+  { href: "/admin/failed-payments", label: "Failed payments", icon: AlertTriangle },
   { href: "/admin/onboarding-reminders", label: "Reminder outbox", icon: Mail },
   { href: "/admin/workspaces", label: "Workspaces", icon: Folder },
   { href: "/admin/email-health", label: "Email Health", icon: Mail },

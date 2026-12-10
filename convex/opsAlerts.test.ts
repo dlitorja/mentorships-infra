@@ -18,6 +18,12 @@ test("recordOpsAlert dedupes by key inside the window", async () => {
   expect(first.recorded).toBe(true);
   expect(first.deduped).toBe(false);
 
+  // Only a delivered alert suppresses a repeat; mark this one delivered.
+  await t.mutation(internal.opsAlerts.markOpsAlertDelivered, {
+    id: first.alertId!,
+    delivered: true,
+  });
+
   const second = await t.mutation(internal.opsAlerts.recordOpsAlert, {
     severity: "critical",
     event: "fulfilment.failed",
@@ -27,6 +33,48 @@ test("recordOpsAlert dedupes by key inside the window", async () => {
   expect(second.recorded).toBe(false);
   expect(second.deduped).toBe(true);
   expect(second.alertId).toBe(first.alertId);
+
+  const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
+  expect(rows).toHaveLength(1);
+});
+
+test("an undelivered alert is retryable instead of deduped", async () => {
+  const t = convexTest(schema, modules);
+
+  const first = await t.mutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_1",
+    message: "failed payment",
+  });
+  expect(first.recorded).toBe(true);
+
+  await t.mutation(internal.opsAlerts.markOpsAlertDelivered, {
+    id: first.alertId!,
+    delivered: false,
+    error: "timeout",
+  });
+
+  const retry = await t.mutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_1",
+    message: "failed payment",
+  });
+  expect(retry.recorded).toBe(true);
+  expect(retry.deduped).toBe(false);
+  expect(retry.alertId).toBe(first.alertId);
+
+  // While that retry is in flight, a concurrent call must not post again.
+  const overlapping = await t.mutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_1",
+    message: "failed payment",
+  });
+  expect(overlapping.recorded).toBe(false);
+  expect(overlapping.deduped).toBe(false);
+  expect(overlapping.inFlight).toBe(true);
 
   const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
   expect(rows).toHaveLength(1);
@@ -220,4 +268,53 @@ test("resolving an unknown key is a no-op", async () => {
     dedupeKey: "email.refund.failed:missing",
   });
   expect(result.resolved).toBe(0);
+});
+
+test("a newly inserted alert claims delivery so overlapping calls do not double-post", async () => {
+  const t = convexTest(schema, modules);
+  const args = {
+    severity: "warning" as const,
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_overlap",
+    message: "failed payment",
+  };
+
+  const first = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(first.recorded).toBe(true);
+
+  // No delivery has been marked yet; the insert claim must already block a
+  // concurrent caller from posting the same alert.
+  const overlapping = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(overlapping.recorded).toBe(false);
+  expect(overlapping.deduped).toBe(false);
+  expect(overlapping.inFlight).toBe(true);
+  expect(overlapping.alertId).toBe(first.alertId);
+
+  const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
+  expect(rows).toHaveLength(1);
+});
+
+test("an interrupted delivery can be reclaimed after the claim expires", async () => {
+  const t = convexTest(schema, modules);
+  const args = {
+    severity: "warning" as const,
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_interrupted",
+    message: "failed payment",
+  };
+
+  const first = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(first.recorded).toBe(true);
+
+  // Simulate a worker that inserted the row and then died before delivery.
+  await t.run(async (ctx) => {
+    await ctx.db.patch(first.alertId!, {
+      deliveryClaimedAt: Date.now() - 61 * 1000,
+    });
+  });
+
+  const reclaimed = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(reclaimed.recorded).toBe(true);
+  expect(reclaimed.deduped).toBe(false);
+  expect(reclaimed.alertId).toBe(first.alertId);
 });

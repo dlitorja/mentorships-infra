@@ -52,6 +52,7 @@ describe("POST /api/webhooks/stripe", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
+    delete process.env.STRIPE_WEBHOOK_SECRET_KAJABI;
     mockSend.mockResolvedValue(undefined);
     mockConvexServerCall.mockResolvedValue({});
     mockConstructEvent.mockReturnValue(checkoutEvent);
@@ -116,6 +117,26 @@ describe("POST /api/webhooks/stripe", () => {
     );
   });
 
+  it("reports a ledger mark failure without returning 500 for a recorded event", async () => {
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/webhook-events/record") {
+        return { duplicate: false, id: "log_1", status: "received" };
+      }
+      if (path === "/webhook-events/mark") throw new Error("convex down");
+      return {};
+    });
+
+    const response = await POST(postRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Failed to mark webhook event status; delivery already recorded",
+      })
+    );
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
   it("re-dispatches a delivery whose previous dispatch failed", async () => {
     mockConvexServerCall.mockImplementation(async (path: string) =>
       path === "/webhook-events/record"
@@ -126,6 +147,58 @@ describe("POST /api/webhooks/stripe", () => {
     const response = await POST(postRequest());
 
     expect(response.status).toBe(200);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies a Kajabi delivery with the Kajabi signing secret", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = "whsec_platform";
+    process.env.STRIPE_WEBHOOK_SECRET_KAJABI = "whsec_kajabi";
+
+    const invoiceEvent = {
+      id: "evt_invoice_failed_1",
+      type: "invoice.payment_failed",
+      livemode: false,
+      data: { object: { id: "in_failed_1" } },
+    };
+    mockConstructEvent.mockImplementation(
+      (_body: string, _signature: string, secret: string) => {
+        if (secret === "whsec_kajabi") return invoiceEvent;
+        throw new Error("No signatures found matching the expected signature");
+      }
+    );
+    mockConvexServerCall.mockImplementation(async (path: string) =>
+      path === "/webhook-events/record"
+        ? { duplicate: false, id: "log_1", status: "received" }
+        : {}
+    );
+
+    const response = await POST(postRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockSend).toHaveBeenCalledWith({
+      id: "stripe-invoice-failed-in_failed_1",
+      name: "stripe/invoice.payment_failed",
+      data: { invoiceId: "in_failed_1", livemode: false },
+    });
+  });
+
+  it("still accepts the platform secret for existing events", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = "whsec_platform";
+    process.env.STRIPE_WEBHOOK_SECRET_KAJABI = "whsec_kajabi";
+    mockConvexServerCall.mockImplementation(async (path: string) =>
+      path === "/webhook-events/record"
+        ? { duplicate: false, id: "log_1", status: "received" }
+        : {}
+    );
+
+    const response = await POST(postRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockConstructEvent).toHaveBeenCalledWith(
+      expect.any(String),
+      "sig_test",
+      "whsec_platform"
+    );
     expect(mockSend).toHaveBeenCalledTimes(1);
   });
 });

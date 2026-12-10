@@ -3,6 +3,7 @@ import { inngest } from "@/inngest/client";
 import {
   processStripeCheckout,
   processStripeRefund,
+  processStripeFailedPayment,
   processPayPalCheckout,
   processPayPalRefund,
 } from "@/inngest/functions/payments";
@@ -24,6 +25,7 @@ export const { GET, POST, PUT } = serve({
     // Payment processing - Core Stripe/PayPal flow (Convex-based)
     processStripeCheckout,
     processStripeRefund,
+    processStripeFailedPayment,
     processPayPalCheckout,
     processPayPalRefund,
     // Onboarding - triggered after successful purchase (Convex-based)

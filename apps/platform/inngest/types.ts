@@ -47,6 +47,15 @@ export const stripeChargeRefundedEventSchema = z.object({
   }),
 });
 
+export const stripeInvoicePaymentFailedEventSchema = z.object({
+  name: z.literal("stripe/invoice.payment_failed"),
+  data: z.object({
+    invoiceId: idString(),
+    /** True for live-mode deliveries; staging test events are false. */
+    livemode: z.boolean(),
+  }),
+});
+
 export const paypalPaymentCompletedEventSchema = z.object({
   name: z.literal("paypal/payment.capture.completed"),
   data: z.object({
@@ -216,6 +225,9 @@ export const adminOnboardingStaleDigestEventSchema = z.object({
 export type PurchaseInstructorEvent = z.infer<typeof purchaseInstructorEventSchema>;
 export type StripeCheckoutCompletedEvent = z.infer<typeof stripeCheckoutCompletedEventSchema>;
 export type StripeChargeRefundedEvent = z.infer<typeof stripeChargeRefundedEventSchema>;
+export type StripeInvoicePaymentFailedEvent = z.infer<
+  typeof stripeInvoicePaymentFailedEventSchema
+>;
 export type PaypalPaymentCompletedEvent = z.infer<typeof paypalPaymentCompletedEventSchema>;
 export type PaypalPaymentRefundedEvent = z.infer<typeof paypalPaymentRefundedEventSchema>;
 export type ClerkUserCreatedEvent = z.infer<typeof clerkUserCreatedEventSchema>;
@@ -236,6 +248,7 @@ export type InngestEvent =
   | PurchaseInstructorEvent
   | StripeCheckoutCompletedEvent
   | StripeChargeRefundedEvent
+  | StripeInvoicePaymentFailedEvent
   | PaypalPaymentCompletedEvent
   | PaypalPaymentRefundedEvent
   | ClerkUserCreatedEvent
