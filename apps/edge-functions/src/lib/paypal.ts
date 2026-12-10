@@ -75,9 +75,57 @@ export function crc32Checksum(body: string): number {
   return (crc ^ -1) >>> 0;
 }
 
-function getPayPalApiBaseUrl(env: Env): string {
+export type PayPalMode = "live" | "sandbox";
+
+/**
+ * The deployment's default mode. The live webhook route keeps using this; the
+ * sandbox route forces `sandbox` instead of inheriting it.
+ */
+export function getPayPalMode(env: Env): PayPalMode {
   const mode = (env.PAYPAL_MODE || "sandbox").toLowerCase();
+  if (mode !== "live" && mode !== "sandbox") {
+    throw new Error(`Invalid PAYPAL_MODE: ${mode}. Must be "live" or "sandbox"`);
+  }
+  return mode;
+}
+
+function getPayPalApiBaseUrl(mode: PayPalMode): string {
   return mode === "live" ? "https://api.paypal.com" : "https://api.sandbox.paypal.com";
+}
+
+/**
+ * Resolve the client credentials for a mode.
+ *
+ * The legacy `PAYPAL_CLIENT_ID` / `PAYPAL_CLIENT_SECRET` pair is only a
+ * fallback when the deployment itself runs in that mode. A production
+ * deployment (`PAYPAL_MODE=live`) therefore cannot serve the sandbox route
+ * with live credentials; it must set the `_SANDBOX` pair explicitly.
+ */
+export function getPayPalCredentials(env: Env, mode: PayPalMode): {
+  clientId: string;
+  clientSecret: string;
+} {
+  const deploymentMode = getPayPalMode(env);
+  const isDeploymentMode = deploymentMode === mode;
+
+  const clientId =
+    mode === "live"
+      ? env.PAYPAL_CLIENT_ID
+      : env.PAYPAL_CLIENT_ID_SANDBOX || (isDeploymentMode ? env.PAYPAL_CLIENT_ID : undefined);
+  const clientSecret =
+    mode === "live"
+      ? env.PAYPAL_CLIENT_SECRET
+      : env.PAYPAL_CLIENT_SECRET_SANDBOX ||
+        (isDeploymentMode ? env.PAYPAL_CLIENT_SECRET : undefined);
+
+  if (!clientId || !clientSecret) {
+    const suffix = mode === "live" ? "" : "_SANDBOX";
+    throw new Error(
+      `PAYPAL_CLIENT_ID${suffix} and PAYPAL_CLIENT_SECRET${suffix} are required for ${mode} mode`
+    );
+  }
+
+  return { clientId, clientSecret };
 }
 
 const certCache = new Map<string, string>();
@@ -174,18 +222,23 @@ export async function verifyPayPalWebhookSignature(
   }
 }
 
-export function getPayPalWebhookId(env: Env): string {
-  // Prefer the id for the configured mode; the single id is a fallback so an
-  // existing deployment keeps working until both secrets are added.
-  const mode = (env.PAYPAL_MODE ?? "sandbox").toLowerCase();
+export function getPayPalWebhookId(
+  env: Env,
+  mode: PayPalMode = getPayPalMode(env)
+): string {
+  // Prefer the id for the requested mode; the single id is a fallback only
+  // when the deployment itself runs in that mode, so a production deployment
+  // cannot verify sandbox deliveries against the live webhook id.
+  const deploymentMode = getPayPalMode(env);
+  const isDeploymentMode = deploymentMode === mode;
   const modeSpecific =
     mode === "live"
       ? env.PAYPAL_WEBHOOK_ID_LIVE
       : env.PAYPAL_WEBHOOK_ID_SANDBOX;
-  const webhookId = modeSpecific || env.PAYPAL_WEBHOOK_ID;
+  const webhookId = modeSpecific || (isDeploymentMode ? env.PAYPAL_WEBHOOK_ID : undefined);
   if (!webhookId) {
     throw new Error(
-      `PAYPAL_WEBHOOK_ID_${mode === "live" ? "LIVE" : "SANDBOX"} (or PAYPAL_WEBHOOK_ID) is required`
+      `PAYPAL_WEBHOOK_ID_${mode === "live" ? "LIVE" : "SANDBOX"} (or PAYPAL_WEBHOOK_ID) is required for ${mode} mode`
     );
   }
   return webhookId;
@@ -249,9 +302,10 @@ export { paymentResourceSchema };
 /**
  * Fetch a PayPal access token via OAuth2 client credentials.
  */
-async function getPayPalAccessToken(env: Env): Promise<string> {
-  const baseUrl = getPayPalApiBaseUrl(env);
-  const credentials = btoa(`${env.PAYPAL_CLIENT_ID}:${env.PAYPAL_CLIENT_SECRET}`);
+async function getPayPalAccessToken(env: Env, mode: PayPalMode): Promise<string> {
+  const baseUrl = getPayPalApiBaseUrl(mode);
+  const { clientId, clientSecret } = getPayPalCredentials(env, mode);
+  const credentials = btoa(`${clientId}:${clientSecret}`);
 
   const response = await fetch(`${baseUrl}/v1/oauth2/token`, {
     method: "POST",
@@ -277,9 +331,13 @@ async function getPayPalAccessToken(env: Env): Promise<string> {
 /**
  * Fetch a PayPal order by ID using the REST API.
  */
-export async function getPayPalOrder(orderId: string, env: Env): Promise<PayPalOrder> {
-  const baseUrl = getPayPalApiBaseUrl(env);
-  const accessToken = await getPayPalAccessToken(env);
+export async function getPayPalOrder(
+  orderId: string,
+  env: Env,
+  mode: PayPalMode = getPayPalMode(env)
+): Promise<PayPalOrder> {
+  const baseUrl = getPayPalApiBaseUrl(mode);
+  const accessToken = await getPayPalAccessToken(env, mode);
 
   const response = await fetch(`${baseUrl}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
     method: "GET",
