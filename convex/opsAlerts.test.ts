@@ -285,7 +285,7 @@ test("a newly inserted alert claims delivery so overlapping calls do not double-
   // concurrent caller from posting the same alert.
   const overlapping = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
   expect(overlapping.recorded).toBe(false);
-  expect(overlapping.deduped).toBe(true);
+  expect(overlapping.deduped).toBe(false);
   expect(overlapping.inFlight).toBe(true);
   expect(overlapping.alertId).toBe(first.alertId);
 

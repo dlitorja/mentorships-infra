@@ -95,13 +95,14 @@ export const recordOpsAlert = internalMutation({
         };
       }
 
+      const inFlight = !existing.delivered && claimIsFresh;
       return {
         recorded: false,
-        deduped: true,
-        // A fresh claim belongs to another in-flight delivery. Callers that
-        // must not lose the alert treat this as retryable, not as "already
-        // delivered" — the claim expires after DELIVERY_CLAIM_MS.
-        inFlight: !existing.delivered && claimIsFresh,
+        // Do not report an in-flight delivery as deduped: a retrying worker
+        // would treat "deduped" as finished and drop the alert if the current
+        // delivery dies. This is retryable once DELIVERY_CLAIM_MS expires.
+        deduped: !inFlight,
+        inFlight,
         alertId: existing._id,
       };
     }
