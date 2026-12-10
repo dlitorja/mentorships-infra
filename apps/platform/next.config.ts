@@ -36,6 +36,12 @@ function resolveDriveZoneUrl(): string | null {
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error(`DRIVE_ZONE_URL must be http(s): ${raw}`);
   }
+  if (url.pathname !== "/" && url.pathname !== "") {
+    throw new Error(
+      `DRIVE_ZONE_URL must be an origin with no path (got ${url.pathname}); ` +
+        "the rewrite appends /drive itself."
+    );
+  }
   if (DRIVE_REDIRECT_HOSTS.has(url.hostname)) {
     throw new Error(
       `DRIVE_ZONE_URL must be the Drive branch/deployment alias, not ${url.hostname}: ` +
