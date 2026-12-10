@@ -207,6 +207,9 @@ importers:
       '@next/eslint-plugin-next':
         specifier: ^16.0.8
         version: 16.2.2
+      '@opentelemetry/exporter-logs-otlp-http':
+        specifier: 0.218.0
+        version: 0.218.0(@opentelemetry/api@1.9.0)
       '@playwright/test':
         specifier: 1.57.0
         version: 1.57.0
