@@ -83,7 +83,7 @@ function convexCommand(): { command: string; args: string[] } {
     const cli = join(dirname(entry), "..", "..", "bin", "main.js");
     return { command: process.execPath, args: [cli] };
   } catch {
-    return { command: "npx", args: ["--yes", "convex@1.50.0"] };
+    return { command: "npx", args: ["--yes", "convex@1.51.2"] };
   }
 }
 

@@ -26,6 +26,9 @@
  *     copy after a filtered `pnpm update`.
  *  3. The version each workspace resolves must be >= MIN_VERSION, which catches
  *     a stale lockfile even when the declared ranges look correct.
+ *  4. The Convex CLI pins outside `package.json` (the Trigger image in
+ *     `trigger.config.ts` and the `npx` fallback in `src/trigger/convex-backup.ts`)
+ *     must match the declared range, so backups do not lag the functions.
  *
  * Usage:
  *   node scripts/check-convex-version.mjs
@@ -127,6 +130,30 @@ function readDeclarations(manifest) {
   return declarations;
 }
 
+/**
+ * Files that install their own Convex CLI outside `package.json`:
+ *  - `trigger.config.ts` — `additionalPackages` puts the CLI in the Trigger image
+ *    so `convex-database-backup` can shell out to `convex export`.
+ *  - `src/trigger/convex-backup.ts` — the `npx` fallback used when that image
+ *    layer is missing.
+ * Both pins must track the workspace dependency; a bump that skips them leaves
+ * backups running an older CLI than the functions it backs up.
+ */
+const CLI_PIN_FILES = ["trigger.config.ts", "src/trigger/convex-backup.ts"];
+
+function readCliPins(root) {
+  const pins = [];
+  for (const relativePath of CLI_PIN_FILES) {
+    const file = join(root, relativePath);
+    if (!existsSync(file)) continue;
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(/convex@(\d+\.\d+\.\d+)/g)) {
+      pins.push({ file: relativePath, version: match[1] });
+    }
+  }
+  return pins;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
@@ -208,6 +235,22 @@ function main() {
     );
   }
 
+  // Non-manifest CLI pins (Trigger image + npx fallback) must match the one
+  // declared range; otherwise backups quietly run an older CLI.
+  if (distinctRanges.size === 1) {
+    const expectedFloor = rangeFloor([...distinctRanges][0]);
+    if (expectedFloor !== null) {
+      const expected = expectedFloor.join(".");
+      for (const pin of readCliPins(args.root)) {
+        if (pin.version !== expected) {
+          errors.push(
+            `${pin.file} pins convex@${pin.version}, but the workspace declares ${[...distinctRanges][0]} (${expected}). Bump the CLI pin together with package.json.`
+          );
+        }
+      }
+    }
+  }
+
   for (const warning of warnings) {
     console.warn(`warning: ${warning}`);
   }
@@ -232,7 +275,8 @@ function __doc__() {
     "Usage: node scripts/check-convex-version.mjs [--root <dir>]",
     "",
     `Fails when any workspace declares a convex range below ${MIN_VERSION}, when`,
-    "workspaces disagree on the range, or when the installed copy is below the floor.",
+    "workspaces disagree on the range, when the installed copy is below the floor,",
+    "or when a Trigger/backup CLI pin drifts from the workspace range.",
   ].join("\n");
 }
 
