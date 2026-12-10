@@ -5,19 +5,34 @@
   "redirects": [
     {
       "source": "/drive",
-      "has": [{ "type": "host", "value": "drive\\.huckleberry\\.art" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "drive\\.huckleberry\\.art"
+        }
+      ],
       "destination": "https://mentorships.huckleberry.art/drive",
       "permanent": true
     },
     {
       "source": "/drive/:path*",
-      "has": [{ "type": "host", "value": "drive\\.huckleberry\\.art" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "drive\\.huckleberry\\.art"
+        }
+      ],
       "destination": "https://mentorships.huckleberry.art/drive/:path*",
       "permanent": true
     },
     {
       "source": "/:path*",
-      "has": [{ "type": "host", "value": "drive\\.huckleberry\\.art" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "drive\\.huckleberry\\.art"
+        }
+      ],
       "destination": "https://mentorships.huckleberry.art/drive/:path*",
       "permanent": true
     },
@@ -53,6 +68,11 @@
       ],
       "destination": "https://mentorships.huckleberry.art/drive/:path*",
       "permanent": true
+    },
+    {
+      "source": "/",
+      "destination": "/drive",
+      "permanent": false
     }
   ]
 }
