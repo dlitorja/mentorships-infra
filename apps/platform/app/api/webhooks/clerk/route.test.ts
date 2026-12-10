@@ -3,9 +3,14 @@ import { makeRequest } from "tests/unit/api-route-utils";
 
 const mockVerifyWebhook = vi.fn();
 const mockSend = vi.fn();
+const mockFetchAction = vi.fn();
 
 vi.mock("@clerk/nextjs/webhooks", () => ({
   verifyWebhook: mockVerifyWebhook,
+}));
+
+vi.mock("convex/nextjs", () => ({
+  fetchAction: mockFetchAction,
 }));
 
 vi.mock("@/inngest/client", () => ({
@@ -22,7 +27,9 @@ describe("Clerk webhook profile updates", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.CLERK_WEBHOOK_SIGNING_SECRET = "test-signing-secret";
+    delete process.env.CONVEX_WEBHOOK_SECRET;
     mockSend.mockResolvedValue(undefined);
+    mockFetchAction.mockResolvedValue({ success: true, reused: false });
   });
 
   it("forwards the primary email and nullable names", async () => {
@@ -57,5 +64,60 @@ describe("Clerk webhook profile updates", () => {
         previousRole: undefined,
       },
     });
+  });
+
+  it("accepts a pending Drive invitation on user.created", async () => {
+    process.env.CONVEX_WEBHOOK_SECRET = "test-convex-secret";
+    mockVerifyWebhook.mockResolvedValue({
+      type: "user.created",
+      data: {
+        id: "user_invited",
+        primary_email_address_id: "email_primary",
+        email_addresses: [
+          { id: "email_primary", email_address: "Invited@Example.com" },
+        ],
+        public_metadata: { role: "video_editor" },
+        first_name: "Viel",
+        last_name: "Portes",
+      },
+    });
+
+    const response = await POST(
+      makeRequest({ method: "POST", url: "https://platform.test/api/webhooks/clerk" })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFetchAction).toHaveBeenCalledTimes(1);
+    expect(mockFetchAction.mock.calls[0][1]).toMatchObject({
+      email: "invited@example.com",
+      clerkUserId: "user_invited",
+      webhookSecret: "test-convex-secret",
+      firstName: "Viel",
+      lastName: "Portes",
+    });
+  });
+
+  it("does not call the Drive handoff for a student signup", async () => {
+    process.env.CONVEX_WEBHOOK_SECRET = "test-convex-secret";
+    mockVerifyWebhook.mockResolvedValue({
+      type: "user.created",
+      data: {
+        id: "user_student_new",
+        primary_email_address_id: "email_primary",
+        email_addresses: [
+          { id: "email_primary", email_address: "student@example.com" },
+        ],
+        public_metadata: { role: "student" },
+        first_name: "New",
+        last_name: "Student",
+      },
+    });
+
+    const response = await POST(
+      makeRequest({ method: "POST", url: "https://platform.test/api/webhooks/clerk" })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFetchAction).not.toHaveBeenCalled();
   });
 });

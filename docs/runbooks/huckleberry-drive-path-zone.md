@@ -102,12 +102,25 @@ Staging has its own Clerk instance (`pk_test_`) and Convex deployment. To mount
 Until then the staging build leaves `DRIVE_ZONE_URL` unset and `/drive` is not
 mounted there.
 
-## Account inventory (no migration performed)
+## Invitations after the swap
 
-Drive's development instance users were compared by email with the platform
-production instance. Exact matches, Drive-only users, and ambiguous aliases are
-listed in the PR that introduced this runbook. **No user was created, merged,
-deleted, or migrated.** After Drive switches to the platform instance, a
-Drive-only user cannot sign in until a platform account exists and their Convex
-`users` row is linked (or a fresh invite is issued). Dee must confirm that list
-before any migration.
+Drive invitations are created in whichever Clerk instance Drive uses. After the
+swap that is the platform instance, so the platform Clerk webhook
+(`apps/platform/app/api/webhooks/clerk`) must accept the pending
+`hdInvitations` row when the invited person is created. The route now calls
+`acceptHdInvitationFromClerk` for `instructor`, `admin`, and `video_editor`
+signups. It is inert until `CONVEX_WEBHOOK_SECRET` is set on the platform
+project (same value the Convex deployment verifies); a failure is logged and
+does not fail platform user creation.
+
+## Account inventory
+
+Drive's development-instance users were compared by email with the platform
+production instance. Exact matches, Drive-only users, and aliases are tracked
+**privately in Linear HUC-205** (no account emails in this public repo).
+
+Current state (2026-12-10): all 10 Drive accounts have a disposition — five
+exact-email merges, one identity merge, and four migrations. The four migrated
+platform accounts exist and their Convex `users` rows are dual-linked
+(`userId` = the stable Drive data key, `clerkId` = the new platform Clerk id).
+No old Drive Clerk user was deleted; the old instance is the rollback source.
