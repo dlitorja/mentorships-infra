@@ -73,7 +73,8 @@ test("an undelivered alert is retryable instead of deduped", async () => {
     message: "failed payment",
   });
   expect(overlapping.recorded).toBe(false);
-  expect(overlapping.deduped).toBe(true);
+  expect(overlapping.deduped).toBe(false);
+  expect(overlapping.inFlight).toBe(true);
 
   const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
   expect(rows).toHaveLength(1);
