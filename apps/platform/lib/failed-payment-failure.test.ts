@@ -54,10 +54,31 @@ describe("handleFailedPaymentFailure", () => {
         severity: "critical",
         event: "stripe.invoice.payment_failed.worker_failed",
         entityId: "in_live_1",
-        context: expect.objectContaining({ invoiceId: "in_live_1" }),
+        context: expect.objectContaining({
+          invoiceId: "in_live_1",
+          error: "boom",
+        }),
       })
     );
     expect(logError).not.toHaveBeenCalled();
+  });
+
+  it("caps the error context at 500 characters", async () => {
+    const sendAlert = vi.fn().mockResolvedValue({ sent: true });
+
+    await handleFailedPaymentFailure({
+      error: new Error("x".repeat(800)),
+      event: {
+        data: {
+          event: { data: { invoiceId: "in_live_2", livemode: true } },
+        },
+      },
+      sendAlert,
+      logError: vi.fn(),
+    });
+
+    const context = sendAlert.mock.calls[0][0].context;
+    expect(context.error).toHaveLength(500);
   });
 
   it("keeps a non-live failure log-only", async () => {
