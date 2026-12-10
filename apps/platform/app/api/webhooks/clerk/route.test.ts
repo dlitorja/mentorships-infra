@@ -120,4 +120,55 @@ describe("Clerk webhook profile updates", () => {
     expect(response.status).toBe(200);
     expect(mockFetchAction).not.toHaveBeenCalled();
   });
+
+  it("is inert when CONVEX_WEBHOOK_SECRET is not configured", async () => {
+    mockVerifyWebhook.mockResolvedValue({
+      type: "user.created",
+      data: {
+        id: "user_invited_no_secret",
+        primary_email_address_id: "email_primary",
+        email_addresses: [
+          { id: "email_primary", email_address: "invited@example.com" },
+        ],
+        public_metadata: { role: "instructor" },
+        first_name: "No",
+        last_name: "Secret",
+      },
+    });
+
+    const response = await POST(
+      makeRequest({ method: "POST", url: "https://platform.test/api/webhooks/clerk" })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFetchAction).not.toHaveBeenCalled();
+  });
+
+  it("still succeeds when the Drive handoff throws", async () => {
+    process.env.CONVEX_WEBHOOK_SECRET = "test-convex-secret";
+    mockFetchAction.mockRejectedValue(new Error("convex unavailable"));
+    mockVerifyWebhook.mockResolvedValue({
+      type: "user.created",
+      data: {
+        id: "user_invited_failure",
+        primary_email_address_id: "email_primary",
+        email_addresses: [
+          { id: "email_primary", email_address: "invited@example.com" },
+        ],
+        public_metadata: { role: "instructor" },
+        first_name: "Failure",
+        last_name: "Case",
+      },
+    });
+
+    const response = await POST(
+      makeRequest({ method: "POST", url: "https://platform.test/api/webhooks/clerk" })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockFetchAction).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "clerk/user.created" })
+    );
+  });
 });
