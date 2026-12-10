@@ -78,26 +78,30 @@ export const recordOpsAlert = internalMutation({
     );
 
     if (existing) {
-      if (!existing.delivered) {
+      const now = Date.now();
+      const claimIsFresh =
+        typeof existing.deliveryClaimedAt === "number" &&
+        now - existing.deliveryClaimedAt < DELIVERY_CLAIM_MS;
+
+      if (!existing.delivered && !claimIsFresh) {
         // One caller owns delivery at a time. Without this lease, overlapping
         // calls with the same key would all post to Discord while the first
         // delivery is still in flight.
-        const now = Date.now();
-        const claimIsFresh =
-          typeof existing.deliveryClaimedAt === "number" &&
-          now - existing.deliveryClaimedAt < DELIVERY_CLAIM_MS;
-        if (!claimIsFresh) {
-          await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
-          return {
-            recorded: true,
-            deduped: false,
-            alertId: existing._id,
-          };
-        }
+        await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
+        return {
+          recorded: true,
+          deduped: false,
+          alertId: existing._id,
+        };
       }
+
       return {
         recorded: false,
         deduped: true,
+        // A fresh claim belongs to another in-flight delivery. Callers that
+        // must not lose the alert treat this as retryable, not as "already
+        // delivered" — the claim expires after DELIVERY_CLAIM_MS.
+        inFlight: !existing.delivered && claimIsFresh,
         alertId: existing._id,
       };
     }

@@ -286,8 +286,34 @@ test("a newly inserted alert claims delivery so overlapping calls do not double-
   const overlapping = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
   expect(overlapping.recorded).toBe(false);
   expect(overlapping.deduped).toBe(true);
+  expect(overlapping.inFlight).toBe(true);
   expect(overlapping.alertId).toBe(first.alertId);
 
   const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
   expect(rows).toHaveLength(1);
+});
+
+test("an interrupted delivery can be reclaimed after the claim expires", async () => {
+  const t = convexTest(schema, modules);
+  const args = {
+    severity: "warning" as const,
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_interrupted",
+    message: "failed payment",
+  };
+
+  const first = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(first.recorded).toBe(true);
+
+  // Simulate a worker that inserted the row and then died before delivery.
+  await t.run(async (ctx) => {
+    await ctx.db.patch(first.alertId!, {
+      deliveryClaimedAt: Date.now() - 61 * 1000,
+    });
+  });
+
+  const reclaimed = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(reclaimed.recorded).toBe(true);
+  expect(reclaimed.deduped).toBe(false);
+  expect(reclaimed.alertId).toBe(first.alertId);
 });
