@@ -5,17 +5,8 @@ import { auth } from "@clerk/nextjs/server";
 import { fetchAction } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import { LayoutClient } from "@/components/layout-client";
-import { withDriveBasePath } from "@/lib/drive-urls";
+import { driveClerkProviderProps } from "@/lib/clerk-urls";
 import "./globals.css";
-
-// Clerk does not apply Next's `basePath` to these paths itself: it uses them
-// for its own route matching and for `window.history` navigations, so they must
-// include `/drive`. Without the prefix, `<SignIn>` at `/drive/sign-in` does not
-// recognise itself as the sign-in route (blank page) and the post-auth fallback
-// redirects to origin-root `/dashboard`, which 404s on the zone host.
-const CLERK_SIGN_IN_URL = withDriveBasePath("/sign-in");
-const CLERK_SIGN_UP_URL = withDriveBasePath("/sign-up");
-const CLERK_FALLBACK_REDIRECT_URL = withDriveBasePath("/dashboard");
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -41,12 +32,7 @@ export default async function RootLayout({
 
   if (!userId) {
     return (
-      <ClerkProvider
-        signInUrl={CLERK_SIGN_IN_URL}
-        signUpUrl={CLERK_SIGN_UP_URL}
-        signInFallbackRedirectUrl={CLERK_FALLBACK_REDIRECT_URL}
-        signUpFallbackRedirectUrl={CLERK_FALLBACK_REDIRECT_URL}
-      >
+      <ClerkProvider {...driveClerkProviderProps}>
         <html lang="en">
           <body
             className={`${geistSans.variable} ${geistMono.variable} antialiased`}
@@ -82,12 +68,7 @@ export default async function RootLayout({
   }
 
   return (
-    <ClerkProvider
-      signInUrl={CLERK_SIGN_IN_URL}
-      signUpUrl={CLERK_SIGN_UP_URL}
-      signInFallbackRedirectUrl={CLERK_FALLBACK_REDIRECT_URL}
-      signUpFallbackRedirectUrl={CLERK_FALLBACK_REDIRECT_URL}
-    >
+    <ClerkProvider {...driveClerkProviderProps}>
       <html lang="en">
         <body
           className={`${geistSans.variable} ${geistMono.variable} antialiased`}

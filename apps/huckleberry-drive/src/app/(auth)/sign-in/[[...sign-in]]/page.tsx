@@ -1,5 +1,5 @@
 import { SignIn } from "@clerk/nextjs";
-import { withDriveBasePath } from "@/lib/drive-urls";
+import { driveClerkProviderProps } from "@/lib/clerk-urls";
 
 export default function SignInPage() {
   return (
@@ -8,7 +8,7 @@ export default function SignInPage() {
           `usePathname()` drops the Next basePath, so without the explicit
           `/drive` prefix the component mounts at `/drive/sign-in` but believes
           it is not on the sign-in route and renders nothing. */}
-      <SignIn path={withDriveBasePath("/sign-in")} />
+      <SignIn path={driveClerkProviderProps.signInUrl} />
     </div>
   );
 }
