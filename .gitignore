@@ -38,6 +38,9 @@ lerna-debug.log*
 
 # Local deploy configs (contain secrets)
 deploy-prod.env
+.dev.vars
+.dev.vars.*
+.wrangler/
 
 # Vercel
 .vercel

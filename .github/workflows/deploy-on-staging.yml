@@ -155,3 +155,9 @@ jobs:
         if: vars.VERCEL_STAGING_URL == ''
         run: |
           echo "::warning::VERCEL_STAGING_URL is not set; the staging deployment was not verified against $SHA."
+
+  # The deployed smoke suite runs from `.github/workflows/staging-smoke.yml`
+  # on `push` to `staging`, not from this workflow. GitHub executes
+  # `workflow_run` workflows from the default branch (`main`), so a smoke job
+  # added here would stay inert until the change reached `main`.
+
