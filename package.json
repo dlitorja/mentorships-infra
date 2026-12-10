@@ -22,6 +22,8 @@
     "test:unit": "vitest --config vitest.config.mjs",
     "test:unit:ui": "vitest --ui --config vitest.config.mjs",
     "test:convex": "vitest --config convex/vitest.config.mjs",
+    "test:staging": "playwright test --config=apps/platform/playwright.staging.config.mts",
+    "typecheck:staging": "tsc --project tsconfig.staging.json",
     "route-mapping": "node scripts/convex-route-mapping.mjs",
     "db:generate": "cd packages/db && drizzle-kit generate",
     "db:migrate": "cd packages/db && drizzle-kit migrate",
