@@ -8,10 +8,11 @@ name: Staging Smoke
 # read from the pushed ref, so this gate is active on `staging` immediately
 # and stays staging-local — no production promotion required.
 #
-# Ordering: wait until the Vercel alias serves this exact commit, then run the
-# shared suite. The Convex deploy in `deploy-on-staging.yml` normally finishes
-# before a Vercel build; the health guardrail re-checks the pinned staging
-# Convex deployment before any test runs.
+# Ordering: wait for the `Deploy on Staging` run for this exact commit to
+# succeed before running the suite. That run deploys Convex first and then
+# verifies the Vercel alias serves the same SHA, so both sides are current.
+# The SHA is matched from the deploy run's logs because workflow_run runs
+# report the default branch's SHA in the API.
 #
 # Staging only: `scripts/check-staging-target.mjs` refuses production hosts and
 # live Stripe keys before any request. Authenticated checks need a Clerk
@@ -23,6 +24,9 @@ on:
 
 permissions:
   contents: read
+  # The wait step reads Actions run metadata and logs to find the deploy for
+  # this exact commit.
+  actions: read
 
 concurrency:
   group: staging-smoke-${{ github.ref }}
@@ -33,40 +37,51 @@ jobs:
   smoke:
     name: Staging smoke suite
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: Wait for staging to serve this commit
+      - name: Wait for the staging backend deploy for this commit
         env:
-          STAGING_URL: ${{ vars.VERCEL_STAGING_URL }}
+          GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ -z "${STAGING_URL:-}" ]; then
-            echo "::error::VERCEL_STAGING_URL is not set."
-            exit 1
-          fi
-          url="${STAGING_URL%/}/api/health"
-          for attempt in $(seq 1 60); do
-            code=$(curl -s -o /tmp/staging-health.json -w "%{http_code}" --max-time 15 "$url" || true)
-            served=$(node -e '
-              const fs = require("fs");
-              try {
-                const body = JSON.parse(fs.readFileSync("/tmp/staging-health.json", "utf8"));
-                const data = body.data ?? body;
-                process.stdout.write(String(data.commit ?? ""));
-              } catch { process.stdout.write(""); }
-            ')
-            if [ "$code" = "200" ] && [ "$served" = "$SHA" ]; then
-              echo "Staging serves ${SHA} after ${attempt} attempt(s)."
-              exit 0
-            fi
-            echo "Attempt ${attempt}: HTTP ${code}, commit=${served:-unknown}; waiting for ${SHA}..."
-            sleep 20
+          # Wall-clock budget: the deploy run only starts after CI on staging
+          # succeeds, so allow 20 minutes. The job timeout leaves room for
+          # dependency install and the suite.
+          deadline=$((SECONDS + 1200))
+          checked=/tmp/checked-deploy-runs
+          : > "$checked"
+
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            runs=$(gh run list --workflow "Deploy on Staging" --limit 20 \
+              --json databaseId,status,conclusion)
+
+            for id in $(echo "$runs" | jq -r '.[] | select(.status == "completed") | .databaseId'); do
+              if grep -qx "$id" "$checked"; then
+                continue
+              fi
+              echo "$id" >> "$checked"
+
+              log=$(gh run view "$id" --log 2>/dev/null || true)
+              if echo "$log" | grep -q "SHA: $SHA"; then
+                conclusion=$(echo "$runs" | jq -r --argjson id "$id" \
+                  '.[] | select(.databaseId == $id) | .conclusion')
+                if [ "$conclusion" = "success" ]; then
+                  echo "Staging deploy for ${SHA} succeeded (run ${id})."
+                  exit 0
+                fi
+                echo "::error::Staging deploy for ${SHA} finished with conclusion=${conclusion} (run ${id})."
+                exit 1
+              fi
+            done
+
+            echo "Waiting for the Deploy on Staging run for ${SHA}..."
+            sleep 15
           done
-          echo "::error::Staging did not serve ${SHA} within 20 minutes."
-          cat /tmp/staging-health.json 2>/dev/null || true
+
+          echo "::error::No successful staging deploy for ${SHA} within 20 minutes."
           exit 1
 
       - uses: ./.github/actions/setup-pnpm
