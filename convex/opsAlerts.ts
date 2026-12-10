@@ -22,6 +22,8 @@ export const alertSeverity = v.union(
 );
 
 const DEFAULT_DEDUPE_WINDOW_MS = 30 * 60 * 1000;
+/** How long one caller owns delivery of an alert before another may retry it. */
+const DELIVERY_CLAIM_MS = 60 * 1000;
 
 /**
  * Which Convex deployment raised a direct Discord alert. Convex does not see
@@ -76,15 +78,22 @@ export const recordOpsAlert = internalMutation({
     );
 
     if (existing) {
-      // A delivery that never succeeded must not count as a duplicate: the
-      // caller should retry the same row instead of dropping the alert for
-      // the rest of the window. Only delivered rows suppress a repeat.
       if (!existing.delivered) {
-        return {
-          recorded: true,
-          deduped: false,
-          alertId: existing._id,
-        };
+        // One caller owns delivery at a time. Without this lease, overlapping
+        // calls with the same key would all post to Discord while the first
+        // delivery is still in flight.
+        const now = Date.now();
+        const claimIsFresh =
+          typeof existing.deliveryClaimedAt === "number" &&
+          now - existing.deliveryClaimedAt < DELIVERY_CLAIM_MS;
+        if (!claimIsFresh) {
+          await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
+          return {
+            recorded: true,
+            deduped: false,
+            alertId: existing._id,
+          };
+        }
       }
       return {
         recorded: false,
@@ -124,6 +133,8 @@ export const markOpsAlertDelivered = internalMutation({
         ? undefined
         : (args.error ?? "unknown").slice(0, 500),
       deliveredAt: args.delivered ? Date.now() : undefined,
+      // Release the delivery lease so a failed attempt can be retried.
+      deliveryClaimedAt: undefined,
     });
     return { updated: true };
   },

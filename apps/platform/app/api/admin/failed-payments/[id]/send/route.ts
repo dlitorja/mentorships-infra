@@ -122,10 +122,31 @@ export async function POST(
       return NextResponse.json({ error: reason }, { status: 502 });
     }
 
-    const marked = await convex.mutation(api.stripeFailedPayments.markSent, {
-      id,
-      resendMessageId: result.id ?? "",
-    });
+    let marked: { ok: boolean; alreadySent: boolean };
+    try {
+      marked = await convex.mutation(api.stripeFailedPayments.markSent, {
+        id,
+        resendMessageId: result.id ?? "",
+      });
+    } catch (error) {
+      // The email was accepted by Resend. Keep the row in `sending` (the claim
+      // is not released) so it cannot slip back into the editable draft queue;
+      // the stable idempotency key makes a later retry safe.
+      await reportError({
+        source: "api/admin/failed-payments/send",
+        error,
+        message: "Email sent but the draft could not be marked sent",
+        level: "error",
+        context: { draftId: id, resendMessageId: result.id },
+      });
+      return NextResponse.json(
+        {
+          error:
+            "Email was sent, but the queue could not record it. It is in Sending; retry the send after two minutes (the Resend key prevents a duplicate).",
+        },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({
       ok: true,

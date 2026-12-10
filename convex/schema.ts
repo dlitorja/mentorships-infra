@@ -2332,6 +2332,8 @@ export default defineSchema({
     delivered: v.boolean(),
     deliveryError: v.optional(v.string()),
     deliveredAt: v.optional(v.number()),
+    /** Lease held by one caller while it posts this alert. */
+    deliveryClaimedAt: v.optional(v.number()),
     // Set when the condition cleared (e.g. the refund email succeeded on a
     // later path). Resolved rows stay for audit but drop out of the Admin
     // window, so a recovered failure stops looking active.
@@ -2352,6 +2354,7 @@ export default defineSchema({
     invoiceId: v.string(),
     status: v.union(
       v.literal("draft"),
+      v.literal("sending"),
       v.literal("sent"),
       v.literal("dismissed")
     ),

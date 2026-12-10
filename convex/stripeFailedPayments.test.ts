@@ -62,7 +62,7 @@ test("a claim locks edits and dismissal until it is released", async () => {
       draftSubject: "Changed subject",
       draftBody: "Changed body",
     })
-  ).rejects.toThrow(/send is in progress/i);
+  ).rejects.toThrow(/only drafts can be edited/i);
 
   await expect(
     asAdmin.mutation(api.stripeFailedPayments.dismiss, { id: created.id })
@@ -99,6 +99,28 @@ test("markSent ends the claim and blocks a second send", async () => {
   if (!again.ok) {
     expect(again.reason).toBe("sent");
     expect(again.resendMessageId).toBe("re_test_1");
+  }
+});
+
+test("a stale sending claim can be reclaimed without editing the copy", async () => {
+  const t = convexTest(schema, modules);
+  const asAdmin = await seedLinkedAdmin(t);
+  const created = await t.mutation(internal.stripeFailedPayments.upsertFromStripe, baseDraft);
+
+  await asAdmin.mutation(api.stripeFailedPayments.claimForSend, { id: created.id });
+
+  // Move the claim past its two-minute lease to simulate a crashed attempt.
+  await t.run(async (ctx) => {
+    await ctx.db.patch(created.id, { sendClaimedAt: Date.now() - 3 * 60 * 1000 });
+  });
+
+  const reclaimed = await asAdmin.mutation(api.stripeFailedPayments.claimForSend, {
+    id: created.id,
+  });
+  expect(reclaimed.ok).toBe(true);
+  if (reclaimed.ok) {
+    expect(reclaimed.subject).toBe(baseDraft.draftSubject);
+    expect(reclaimed.body).toBe(baseDraft.draftBody);
   }
 });
 

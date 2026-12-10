@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel";
 
 const FAILED_PAYMENT_STATUS = v.union(
   v.literal("draft"),
+  v.literal("sending"),
   v.literal("sent"),
   v.literal("dismissed")
 );
@@ -202,6 +203,22 @@ export const claimForSend = mutation({
         resendMessageId: row.resendMessageId,
       };
     }
+    if (row.status === "sending") {
+      if (claimIsActive(row)) {
+        return { ok: false as const, reason: "sending" as const };
+      }
+      // A previous attempt crashed or failed to record. Reclaim the same
+      // frozen copy; the stable Resend key makes redelivery idempotent.
+      const now = Date.now();
+      await ctx.db.patch(args.id, { sendClaimedAt: now, updatedAt: now });
+      return {
+        ok: true as const,
+        subject: row.draftSubject,
+        body: row.draftBody,
+        payerEmail: row.payerEmail,
+        invoiceId: row.invoiceId,
+      };
+    }
     if (row.status !== "draft") {
       return { ok: false as const, reason: row.status };
     }
@@ -213,7 +230,13 @@ export const claimForSend = mutation({
     }
 
     const now = Date.now();
-    await ctx.db.patch(args.id, { sendClaimedAt: now, updatedAt: now });
+    await ctx.db.patch(args.id, {
+      // `sending` keeps a sent-but-unrecorded email out of the editable draft
+      // queue until it is reconciled.
+      status: "sending",
+      sendClaimedAt: now,
+      updatedAt: now,
+    });
 
     return {
       ok: true as const,
@@ -232,6 +255,14 @@ export const releaseSendClaim = mutation({
     await requireAdmin(ctx);
     const row = await ctx.db.get(args.id);
     if (!row) throw new Error("Not found");
+    if (row.status === "sending") {
+      await ctx.db.patch(args.id, {
+        status: "draft",
+        sendClaimedAt: undefined,
+        updatedAt: Date.now(),
+      });
+      return { ok: true };
+    }
     if (row.status !== "draft") return { ok: true };
     await ctx.db.patch(args.id, {
       sendClaimedAt: undefined,

@@ -65,6 +65,16 @@ test("an undelivered alert is retryable instead of deduped", async () => {
   expect(retry.deduped).toBe(false);
   expect(retry.alertId).toBe(first.alertId);
 
+  // While that retry is in flight, a concurrent call must not post again.
+  const overlapping = await t.mutation(internal.opsAlerts.recordOpsAlert, {
+    severity: "warning",
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_1",
+    message: "failed payment",
+  });
+  expect(overlapping.recorded).toBe(false);
+  expect(overlapping.deduped).toBe(true);
+
   const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
   expect(rows).toHaveLength(1);
 });

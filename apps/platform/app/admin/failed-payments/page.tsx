@@ -20,6 +20,7 @@ import {
 
 const STATUS_TABS: Array<{ value: FailedPaymentStatus; label: string }> = [
   { value: "draft", label: "Drafts" },
+  { value: "sending", label: "Sending" },
   { value: "sent", label: "Sent" },
   { value: "dismissed", label: "Dismissed" },
 ];
@@ -61,12 +62,13 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
 
   async function call(
     id: string,
-    action: "save" | "send" | "dismiss"
+    action: "save" | "send" | "dismiss",
+    saveFirst = true
   ): Promise<void> {
     setBusy(action);
     setMessage(null);
     try {
-      if (action === "send") {
+      if (action === "send" && saveFirst) {
         // Persist what is on screen before sending. Otherwise Send emails the
         // last saved copy and silently drops the visible edits.
         const saveRes = await fetch(`/api/admin/failed-payments/${id}`, {
@@ -310,6 +312,27 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
                                   >
                                     <X className="mr-2 h-4 w-4" />
                                     Dismiss
+                                  </Button>
+                                </div>
+                              ) : row.status === "sending" ? (
+                                <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                                  <Badge variant="outline">sending</Badge>
+                                  <span>
+                                    Email sent, recording pending. Retry after two
+                                    minutes; the Resend key prevents a duplicate.
+                                  </span>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy !== null || !row.payerEmail}
+                                    onClick={() => void call(row._id, "send", false)}
+                                  >
+                                    {busy === "send" ? (
+                                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                    ) : (
+                                      <Mail className="mr-2 h-4 w-4" />
+                                    )}
+                                    Retry send
                                   </Button>
                                 </div>
                               ) : (
