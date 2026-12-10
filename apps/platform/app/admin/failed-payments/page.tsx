@@ -318,8 +318,9 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
                                 <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                                   <Badge variant="outline">sending</Badge>
                                   <span>
-                                    Email sent, recording pending. Retry after two
-                                    minutes; the Resend key prevents a duplicate.
+                                    Send in progress, or the outcome was not
+                                    recorded. Retry after two minutes; the Resend
+                                    key prevents a duplicate.
                                   </span>
                                   <Button
                                     size="sm"
