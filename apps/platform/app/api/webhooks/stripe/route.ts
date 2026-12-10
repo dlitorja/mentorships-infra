@@ -52,8 +52,17 @@ async function markStripeEvent(
       status,
       ...(errorSummary ? { errorSummary } : {}),
     });
-  } catch {
-    // The delivery already happened; the ledger is a diagnostic.
+  } catch (error) {
+    // The delivery already happened (or was already recorded), so this is a
+    // diagnostic update, not a reason to return 500 to Stripe. Do not discard
+    // the Convex error, though: it explains a stale `received` row.
+    await reportError({
+      source: "webhooks/stripe",
+      error,
+      message: "Failed to mark webhook event status; delivery already recorded",
+      level: "warn",
+      context: { webhookEventId: id, status },
+    });
   }
 }
 

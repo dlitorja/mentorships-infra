@@ -61,41 +61,57 @@ export async function POST(
     const id = parsedParams.data.id as Id<"stripeFailedPayments">;
 
     const convex = await getAuthenticatedConvexClient();
-    const draft = await convex.query(api.stripeFailedPayments.get, { id });
-    if (!draft) {
-      return NextResponse.json({ error: "Draft not found" }, { status: 404 });
-    }
-    if (draft.status === "sent") {
-      return NextResponse.json({
-        ok: true,
-        alreadySent: true,
-        resendMessageId: draft.resendMessageId ?? null,
-      });
-    }
-    if (draft.status !== "draft") {
+    const claim = await convex.mutation(api.stripeFailedPayments.claimForSend, {
+      id,
+    });
+
+    if (!claim.ok) {
+      if (claim.reason === "sent") {
+        return NextResponse.json({
+          ok: true,
+          alreadySent: true,
+          resendMessageId: claim.resendMessageId ?? null,
+        });
+      }
+      if (claim.reason === "sending") {
+        return NextResponse.json(
+          { error: "A send is already in progress for this draft" },
+          { status: 409 }
+        );
+      }
+      if (claim.reason === "no_email") {
+        return NextResponse.json(
+          { error: "Draft has no recipient email; add one by hand before sending" },
+          { status: 409 }
+        );
+      }
+      if (claim.reason === "not_found") {
+        return NextResponse.json({ error: "Draft not found" }, { status: 404 });
+      }
       return NextResponse.json(
-        { error: `Cannot send a ${draft.status} draft` },
-        { status: 409 }
-      );
-    }
-    if (!draft.payerEmail.trim()) {
-      return NextResponse.json(
-        { error: "Draft has no recipient email; add one by hand before sending" },
+        { error: `Cannot send a ${claim.reason} draft` },
         { status: 409 }
       );
     }
 
+    // The claim froze subject/body/recipient, so a concurrent edit cannot
+    // change what the payer receives.
     const result = await sendEmail({
-      to: draft.payerEmail,
-      subject: draft.draftSubject,
-      text: draft.draftBody,
-      html: bodyToHtml(draft.draftBody),
+      to: claim.payerEmail,
+      subject: claim.subject,
+      text: claim.body,
+      html: bodyToHtml(claim.body),
       kind: "transactional",
       idempotencyKey: `stripe-failed-payment-${id}`,
     });
 
     if (!result.ok) {
       const reason = "skipped" in result ? result.reason : result.error;
+      // Release the claim so the draft can be retried after a transient
+      // provider failure.
+      await convex
+        .mutation(api.stripeFailedPayments.releaseSendClaim, { id })
+        .catch(() => undefined);
       await reportError({
         source: "api/admin/failed-payments/send",
         error: new Error(reason),

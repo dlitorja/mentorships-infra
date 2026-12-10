@@ -76,6 +76,16 @@ export const recordOpsAlert = internalMutation({
     );
 
     if (existing) {
+      // A delivery that never succeeded must not count as a duplicate: the
+      // caller should retry the same row instead of dropping the alert for
+      // the rest of the window. Only delivered rows suppress a repeat.
+      if (!existing.delivered) {
+        return {
+          recorded: true,
+          deduped: false,
+          alertId: existing._id,
+        };
+      }
       return {
         recorded: false,
         deduped: true,

@@ -66,6 +66,21 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
     setBusy(action);
     setMessage(null);
     try {
+      if (action === "send") {
+        // Persist what is on screen before sending. Otherwise Send emails the
+        // last saved copy and silently drops the visible edits.
+        const saveRes = await fetch(`/api/admin/failed-payments/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draftSubject: subject, draftBody: body }),
+        });
+        const saveJson = await saveRes.json().catch(() => ({}));
+        if (!saveRes.ok) {
+          setMessage(saveJson.error ?? "Could not save the draft");
+          return;
+        }
+      }
+
       const url =
         action === "save"
           ? `/api/admin/failed-payments/${id}`

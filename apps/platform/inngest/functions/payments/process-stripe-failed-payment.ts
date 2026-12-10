@@ -100,6 +100,16 @@ export const processStripeFailedPayment = inngest.createFunction(
       error: unknown;
       event: { data?: unknown };
     }) => {
+      const livemode = (event.data as { livemode?: boolean } | undefined)?.livemode;
+      if (livemode !== true) {
+        // Keep sandbox/staging failures out of the shared ops channel; the
+        // normal path is log-only there too.
+        console.error(
+          "[failed-payment][dry-run] worker exhausted retries",
+          error instanceof Error ? error.message : String(error)
+        );
+        return;
+      }
       await sendOpsAlert({
         severity: "critical",
         event: "stripe.invoice.payment_failed.worker_failed",
@@ -280,8 +290,8 @@ export const processStripeFailedPayment = inngest.createFunction(
       });
       console.info(`[failed-payment][dry-run]\n${alertMessage}`);
     } else {
-      await step.run("alert-ops", async () =>
-        sendOpsAlert({
+      await step.run("alert-ops", async () => {
+        const result = await sendOpsAlert({
           severity: "warning",
           event: "stripe.invoice.payment_failed",
           message: alertMessage,
@@ -295,8 +305,17 @@ export const processStripeFailedPayment = inngest.createFunction(
             attemptCount: payment.attemptCount ?? null,
             failureCode: payment.failureCode ?? null,
           },
-        })
-      );
+        });
+        // `sendOpsAlert` reports delivery failure via its return value rather
+        // than throwing. A failed step is retried; without this check a brief
+        // Discord outage would silently lose the ops message forever.
+        if (!result.sent && !result.deduped) {
+          throw new Error(
+            `Failed-payment ops alert was not delivered: ${result.reason ?? "unknown"}`
+          );
+        }
+        return result;
+      });
     }
 
     await reportInfo({

@@ -2372,6 +2372,8 @@ export default defineSchema({
     studentId: v.optional(v.id("users")),
     draftSubject: v.string(),
     draftBody: v.string(),
+    /** Set while an admin send is in flight; blocks edits/dismiss/duplicate sends. */
+    sendClaimedAt: v.optional(v.number()),
     sentAt: v.optional(v.number()),
     resendMessageId: v.optional(v.string()),
     createdAt: v.number(),

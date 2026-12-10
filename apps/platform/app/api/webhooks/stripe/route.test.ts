@@ -117,6 +117,26 @@ describe("POST /api/webhooks/stripe", () => {
     );
   });
 
+  it("reports a ledger mark failure without returning 500 for a recorded event", async () => {
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/webhook-events/record") {
+        return { duplicate: false, id: "log_1", status: "received" };
+      }
+      if (path === "/webhook-events/mark") throw new Error("convex down");
+      return {};
+    });
+
+    const response = await POST(postRequest());
+
+    expect(response.status).toBe(200);
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Failed to mark webhook event status; delivery already recorded",
+      })
+    );
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
   it("re-dispatches a delivery whose previous dispatch failed", async () => {
     mockConvexServerCall.mockImplementation(async (path: string) =>
       path === "/webhook-events/record"

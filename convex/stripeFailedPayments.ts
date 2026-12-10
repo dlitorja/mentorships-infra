@@ -14,33 +14,59 @@ const FAILED_PAYMENT_STATUS = v.union(
  * go away when Kajabi subscriptions end.
  */
 
+const SEND_CLAIM_TIMEOUT_MS = 2 * 60 * 1000;
+
+/**
+ * Resolve a caller's role the same way the rest of the admin surface does:
+ * first by `userId`, then by `clerkId`. Some admin rows are linked only by
+ * `clerkId`, and checking one index made those admins fail every operation.
+ */
+async function roleForSubject(
+  ctx: QueryCtx | MutationCtx,
+  subject: string
+): Promise<string | undefined> {
+  const byUserId = await ctx.db
+    .query("users")
+    .withIndex("by_userId", (q) => q.eq("userId", subject))
+    .first();
+  if (byUserId && byUserId.deletedAt === undefined) return byUserId.role;
+
+  const byClerkId = await ctx.db
+    .query("users")
+    .withIndex("by_clerkId", (q) => q.eq("clerkId", subject))
+    .first();
+  if (byClerkId && byClerkId.deletedAt === undefined) return byClerkId.role;
+
+  return undefined;
+}
+
 async function requireStaff(
   ctx: QueryCtx | MutationCtx
-): Promise<{ subject: string }> {
+): Promise<{ subject: string; role: string }> {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) throw new Error("Unauthorized");
-  const user = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-    .first();
-  if (!user || (user.role !== "admin" && user.role !== "support")) {
+  const role = await roleForSubject(ctx, identity.subject);
+  if (role !== "admin" && role !== "support") {
     throw new Error("Forbidden: admin or support role required");
   }
-  return identity as { subject: string };
+  return { subject: identity.subject, role };
 }
 
 async function requireAdmin(
   ctx: QueryCtx | MutationCtx
-): Promise<{ subject: string }> {
+): Promise<{ subject: string; role: string }> {
   const identity = await requireStaff(ctx);
-  const user = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-    .first();
-  if (user?.role !== "admin") {
+  if (identity.role !== "admin") {
     throw new Error("Forbidden: admin role required");
   }
   return identity;
+}
+
+function claimIsActive(row: { sendClaimedAt?: number }): boolean {
+  return (
+    typeof row.sendClaimedAt === "number" &&
+    Date.now() - row.sendClaimedAt < SEND_CLAIM_TIMEOUT_MS
+  );
 }
 
 /**
@@ -140,12 +166,75 @@ export const updateDraft = mutation({
     const row = await ctx.db.get(args.id);
     if (!row) throw new Error("Not found");
     if (row.status !== "draft") throw new Error("Only drafts can be edited");
+    if (claimIsActive(row)) {
+      throw new Error("A send is in progress; the draft is locked");
+    }
     const subject = args.draftSubject.trim();
     const body = args.draftBody.trim();
     if (!subject || !body) throw new Error("Subject and body are required");
     await ctx.db.patch(args.id, {
       draftSubject: subject.slice(0, 300),
       draftBody: body.slice(0, 10_000),
+      // Clear a stale claim so it cannot block this edit later.
+      sendClaimedAt: undefined,
+      updatedAt: Date.now(),
+    });
+    return { ok: true };
+  },
+});
+
+/**
+ * Claim a draft and freeze the copy about to be sent. The returned snapshot is
+ * what the caller must email, so a concurrent edit can never change what the
+ * payer received. Edits, dismissals, and duplicate sends are blocked while the
+ * claim is fresh; a stale claim is retryable.
+ */
+export const claimForSend = mutation({
+  args: { id: v.id("stripeFailedPayments") },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    const row = await ctx.db.get(args.id);
+    if (!row) return { ok: false as const, reason: "not_found" as const };
+    if (row.status === "sent") {
+      return {
+        ok: false as const,
+        reason: "sent" as const,
+        resendMessageId: row.resendMessageId,
+      };
+    }
+    if (row.status !== "draft") {
+      return { ok: false as const, reason: row.status };
+    }
+    if (claimIsActive(row)) {
+      return { ok: false as const, reason: "sending" as const };
+    }
+    if (!row.payerEmail.trim()) {
+      return { ok: false as const, reason: "no_email" as const };
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(args.id, { sendClaimedAt: now, updatedAt: now });
+
+    return {
+      ok: true as const,
+      subject: row.draftSubject,
+      body: row.draftBody,
+      payerEmail: row.payerEmail,
+      invoiceId: row.invoiceId,
+    };
+  },
+});
+
+/** Releases a claim after a failed send so the draft can be retried. */
+export const releaseSendClaim = mutation({
+  args: { id: v.id("stripeFailedPayments") },
+  handler: async (ctx, args) => {
+    await requireAdmin(ctx);
+    const row = await ctx.db.get(args.id);
+    if (!row) throw new Error("Not found");
+    if (row.status !== "draft") return { ok: true };
+    await ctx.db.patch(args.id, {
+      sendClaimedAt: undefined,
       updatedAt: Date.now(),
     });
     return { ok: true };
@@ -166,6 +255,7 @@ export const markSent = mutation({
       status: "sent",
       sentAt: Date.now(),
       resendMessageId: args.resendMessageId,
+      sendClaimedAt: undefined,
       updatedAt: Date.now(),
     });
     return { ok: true, alreadySent: false };
@@ -179,8 +269,12 @@ export const dismiss = mutation({
     const row = await ctx.db.get(args.id);
     if (!row) throw new Error("Not found");
     if (row.status === "sent") throw new Error("Cannot dismiss a sent draft");
+    if (claimIsActive(row)) {
+      throw new Error("A send is in progress; the draft is locked");
+    }
     await ctx.db.patch(args.id, {
       status: "dismissed",
+      sendClaimedAt: undefined,
       updatedAt: Date.now(),
     });
     return { ok: true };
