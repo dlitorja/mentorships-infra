@@ -113,8 +113,14 @@ export function UploadsClient({
           // after the first file completes, otherwise the redirect
           // hides sibling uploads still in flight. UploadZone allows
           // two concurrent uploads.
-          onBatchComplete={() => {
-            router.push("/dashboard?uploaded=1");
+          //
+          // A batch with a failure must stay on the page: the failing row
+          // carries the persistent error and the "Retry Upload" action, and
+          // navigating away was why the editor only saw the error flash.
+          onBatchComplete={({ hadError }) => {
+            if (!hadError) {
+              router.push("/dashboard?uploaded=1");
+            }
           }}
           instructorId={
             isVideoEditor && !isUnassigned

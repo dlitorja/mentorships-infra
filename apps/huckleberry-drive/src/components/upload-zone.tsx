@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback, useRef, useEffect } from "react";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 import {
@@ -12,8 +12,14 @@ import {
   Film,
   RefreshCw,
 } from "lucide-react";
-import { initiateUpload, completeUpload, abortUpload } from "@/lib/api";
+import { initiateUpload, completeUpload, abortUpload, ApiError } from "@/lib/api";
 import { MAX_MULTIPART_UPLOAD_BYTES } from "@mentorships/storage";
+import {
+  TurnstileChallengeManager,
+  isTurnstileTokenFresh,
+  describeTurnstileServerFailure,
+  type TurnstileChallengeToken,
+} from "@/lib/turnstile-retry";
 
 const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ?? "";
 
@@ -42,13 +48,18 @@ interface UploadingFile {
   id: string;
   file: File;
   progress: number;
-  status: "pending" | "uploading" | "paused" | "completed" | "error";
+  status: "pending" | "verifying" | "uploading" | "paused" | "completed" | "error";
   error?: string;
   fileId?: string;
   uploadId?: string;
   parts: Array<{ partNumber: number; etag?: string }>;
   uploadedParts: number;
   partSize?: number;
+}
+
+export interface UploadBatchResult {
+  /** True when at least one file in the batch ended in an error state. */
+  hadError: boolean;
 }
 
 interface UploadZoneProps {
@@ -59,7 +70,11 @@ interface UploadZoneProps {
   // redirected away while sibling uploads are still in flight. The
   // existing per-file callback is preserved for callers that want
   // per-file telemetry.
-  onBatchComplete?: () => void;
+  //
+  // `hadError` is true when any file failed. Callers must not navigate away
+  // in that case: the failing row carries the persistent error and the
+  // "Retry Upload" action, which the user needs to see.
+  onBatchComplete?: (result: UploadBatchResult) => void;
   instructorId?: string;
   // Upload without an instructor. Admins and video editors may use
   // this; an admin assigns an instructor later from Admin → Files.
@@ -94,55 +109,78 @@ export function UploadZone({
   // distinguish a pause-that-already-settled from an in-flight attempt.
   const pendingUploadsRef = useRef<Set<string>>(new Set());
   const turnstileRef = useRef<TurnstileInstance>(null);
-  const turnstileQueueRef = useRef<
-    Array<{ resolve: (token: string) => void; reject: (error: Error) => void }>
-  >([]);
+  // Serialises challenges and guarantees a fresh (reset + execute) challenge
+  // per token. The manager also owns retryable-code handling and the
+  // "no callback ever" timeout, so an upload can no longer hang forever.
+  const turnstileManagerRef = useRef<TurnstileChallengeManager | null>(null);
+  // File ids that ended in an error in the current batch. Cleared per file on
+  // retry so a successful retry still navigates away.
+  const failedFileIdsRef = useRef<Set<string>>(new Set());
 
-  const startNextTurnstileChallenge = useCallback(() => {
-    const next = turnstileQueueRef.current[0];
-    if (next) {
-      turnstileRef.current?.reset();
-      turnstileRef.current?.execute();
+  const getTurnstileManager = useCallback((): TurnstileChallengeManager => {
+    if (!turnstileManagerRef.current) {
+      turnstileManagerRef.current = new TurnstileChallengeManager({
+        // Always drive the live widget through its imperative handle.
+        reset: () => turnstileRef.current?.reset(),
+        execute: () => turnstileRef.current?.execute(),
+      });
     }
+    return turnstileManagerRef.current;
   }, []);
 
-  const requestTurnstileToken = useCallback((): Promise<string> => {
-    return new Promise<string>((resolve, reject) => {
-      const isFirst = turnstileQueueRef.current.length === 0;
-      turnstileQueueRef.current.push({ resolve, reject });
-      if (isFirst) {
-        turnstileRef.current?.execute();
-      }
-    });
+  useEffect(() => {
+    return () => {
+      turnstileManagerRef.current?.dispose();
+      turnstileManagerRef.current = null;
+    };
   }, []);
 
-  const handleTurnstileSuccess = useCallback((token: string) => {
-    const first = turnstileQueueRef.current.shift();
-    first?.resolve(token);
-    startNextTurnstileChallenge();
-  }, [startNextTurnstileChallenge]);
+  const handleTurnstileSuccess = useCallback(
+    (token: string) => {
+      getTurnstileManager().handleSuccess(token);
+    },
+    [getTurnstileManager]
+  );
 
-  const handleTurnstileError = useCallback((errorCode: string) => {
-    const first = turnstileQueueRef.current.shift();
-    first?.reject(new Error(`Turnstile verification failed: ${errorCode}`));
-    startNextTurnstileChallenge();
-  }, [startNextTurnstileChallenge]);
+  const handleTurnstileError = useCallback(
+    (errorCode: string) => {
+      getTurnstileManager().handleError(errorCode);
+    },
+    [getTurnstileManager]
+  );
 
-  const handleTurnstileExpire = useCallback((_token: string) => {
-    const first = turnstileQueueRef.current.shift();
-    first?.reject(new Error("Turnstile challenge expired"));
-    startNextTurnstileChallenge();
-  }, [startNextTurnstileChallenge]);
+  const handleTurnstileExpire = useCallback(() => {
+    getTurnstileManager().handleExpire();
+  }, [getTurnstileManager]);
+
+  /**
+   * Get a token from a freshly executed challenge. Rejects only after the
+   * manager's retry budget is exhausted; the error message carries the
+   * Cloudflare code and actionable guidance.
+   */
+  const requestTurnstileToken =
+    useCallback(async (): Promise<TurnstileChallengeToken> => {
+      return getTurnstileManager().requestToken();
+    }, [getTurnstileManager]);
 
   const settleUpload = useCallback(
-    (fileId: string) => {
+    (fileId: string, failed: boolean) => {
       if (settledFileIdsRef.current.has(fileId)) {
         return false;
       }
       settledFileIdsRef.current.add(fileId);
+      if (failed) {
+        failedFileIdsRef.current.add(fileId);
+      } else {
+        failedFileIdsRef.current.delete(fileId);
+      }
       batchPendingRef.current--;
       if (batchPendingRef.current === 0 && pausedFileIdsRef.current.size === 0) {
-        onBatchComplete?.();
+        const hadError = failedFileIdsRef.current.size > 0;
+        if (!hadError) {
+          failedFileIdsRef.current.clear();
+        }
+        onBatchComplete?.({ hadError });
       }
       return true;
     },
@@ -156,22 +194,58 @@ export function UploadZone({
       let initiatedFileId: string | undefined;
       let initiatedUploadId: string | undefined;
 
+      // Request the token immediately before the POST so it is as young as
+      // possible (Turnstile tokens live 300s). If the server rejects the
+      // token as unusable (duplicate/expired), ask for one more fresh
+      // challenge and retry the handshake once. The server still verifies
+      // every token — this never bypasses verification.
+      const initiateWithFreshToken = async () => {
+        const attemptInitiate = async (challenge: TurnstileChallengeToken) => {
+          const result = await initiateUpload(
+            file.name,
+            file.type,
+            file.size,
+            instructorId,
+            challenge.token,
+            unassigned
+          );
+          initiatedFileId = result.fileId;
+          initiatedUploadId = result.uploadId;
+          return result;
+        };
+
+        let challenge = await requestTurnstileToken();
+        if (!isTurnstileTokenFresh(challenge.issuedAt)) {
+          challenge = await requestTurnstileToken();
+        }
+
+        try {
+          return await attemptInitiate(challenge);
+        } catch (error) {
+          if (
+            error instanceof ApiError &&
+            error.code === "turnstile-verification-failed" &&
+            error.retryable
+          ) {
+            const retryChallenge = await requestTurnstileToken();
+            return await attemptInitiate(retryChallenge);
+          }
+          throw error;
+        }
+      };
+
       try {
-        const turnstileToken = await requestTurnstileToken();
-        const initiateResult = await initiateUpload(
-          file.name,
-          file.type,
-          file.size,
-          instructorId,
-          turnstileToken,
-          unassigned
+        // Show that the pause is the security check, not a stalled upload.
+        setUploadingFiles((prev) =>
+          prev.map((f) =>
+            f.id === uploadingFile.id ? { ...f, status: "verifying" } : f
+          )
         );
 
-        initiatedFileId = initiateResult.fileId;
-        initiatedUploadId = initiateResult.uploadId;
+        const initiateResult = await initiateWithFreshToken();
 
-        // If the user paused or cancelled before initiateUpload returned,
-        // honour that immediately instead of starting the part uploads.
+        // If the user cancelled while the challenge or initiate request was
+        // in flight, honour it before starting any part uploads.
         const reason = abortReasonRef.current.get(uploadingFile.id);
         if (reason === "pause" || reason === "cancel") {
           throw new Error("Upload cancelled");
@@ -180,7 +254,13 @@ export function UploadZone({
         setUploadingFiles((prev) =>
           prev.map((f) =>
             f.id === uploadingFile.id
-              ? { ...f, fileId: initiateResult.fileId, uploadId: initiateResult.uploadId, partSize: initiateResult.partSize }
+              ? {
+                  ...f,
+                  status: "uploading",
+                  fileId: initiateResult.fileId,
+                  uploadId: initiateResult.uploadId,
+                  partSize: initiateResult.partSize,
+                }
               : f
           )
         );
@@ -293,11 +373,16 @@ export function UploadZone({
         abortReasonRef.current.delete(uploadingFile.id);
         pausedFileIdsRef.current.delete(uploadingFile.id);
         pendingUploadsRef.current.delete(uploadingFile.id);
-        settleUpload(uploadingFile.id);
+        settleUpload(uploadingFile.id, false);
         onUploadComplete?.();
       } catch (error) {
         const message =
-          error instanceof Error ? error.message : "Upload failed";
+          error instanceof ApiError &&
+          error.code === "turnstile-verification-failed"
+            ? describeTurnstileServerFailure(error.details, error.retryable)
+            : error instanceof Error
+            ? error.message
+            : "Upload failed";
         if (message !== "Upload cancelled") {
           setUploadingFiles((prev) =>
             prev.map((f) =>
@@ -327,7 +412,7 @@ export function UploadZone({
         // uploads settle immediately.
         if (message !== "Upload cancelled" || reason === "cancel") {
           pausedFileIdsRef.current.delete(uploadingFile.id);
-          settleUpload(uploadingFile.id);
+          settleUpload(uploadingFile.id, message !== "Upload cancelled");
         }
       }
     },
@@ -445,7 +530,7 @@ export function UploadZone({
     } else if (wasPaused) {
       // The in-progress attempt already settled (skipped decrement because it
       // was a pause), so settle now that the user explicitly cancelled.
-      settleUpload(fileId);
+      settleUpload(fileId, false);
     }
     setUploadingFiles((prev) => prev.filter((f) => f.id !== fileId));
   }, [settleUpload]);
@@ -578,6 +663,7 @@ export function UploadZone({
                     </button>
                   )}
                   {(uploadingFile.status === "uploading" ||
+                    uploadingFile.status === "verifying" ||
                     uploadingFile.status === "paused" ||
                     uploadingFile.status === "pending") && (
                     <button
@@ -607,6 +693,8 @@ export function UploadZone({
                       ? "Upload failed"
                       : uploadingFile.status === "paused"
                       ? "Paused"
+                      : uploadingFile.status === "verifying"
+                      ? "Verifying you're human…"
                       : `${uploadingFile.progress}%`}
                   </span>
                   <span className="text-slate-500">
@@ -637,7 +725,10 @@ export function UploadZone({
                       const retryFile: UploadingFile = {
                         ...uploadingFile,
                         id: crypto.randomUUID(),
-                        status: "uploading",
+                        // uploadFile() drives a fresh Turnstile challenge
+                        // (reset + execute) before initiating, so a retry can
+                        // never reuse the token that just failed.
+                        status: "verifying",
                         error: undefined,
                         progress: 0,
                         parts: [],
@@ -645,6 +736,7 @@ export function UploadZone({
                         fileId: undefined,
                         uploadId: undefined,
                       };
+                      failedFileIdsRef.current.delete(uploadingFile.id);
                       setUploadingFiles((prev) =>
                         prev.map((f) => (f.id === uploadingFile.id ? retryFile : f))
                       );
