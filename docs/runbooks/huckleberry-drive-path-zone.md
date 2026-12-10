@@ -102,6 +102,31 @@ Staging has its own Clerk instance (`pk_test_`) and Convex deployment. To mount
 Until then the staging build leaves `DRIVE_ZONE_URL` unset and `/drive` is not
 mounted there.
 
+## Clerk key swap (operator)
+
+**Project:** `mentorships-infra-huckleberry-drive`. **Scope:** Preview first;
+Production only in the cutover window. Values are never committed or pasted
+into chat.
+
+Set on the Drive project in the matching environment, copying from
+`mentorships-infra-platform`:
+
+- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
+- `CLERK_SECRET_KEY` (operator only)
+- `CLERK_JWT_ISSUER_DOMAIN`
+- `CLERK_FRONTEND_API_URL` (Preview; platform Preview frontend API URL)
+- `NEXT_PUBLIC_CLERK_DOMAIN` (legacy; platform frontend API host)
+
+Then redeploy the Drive deployment in that environment.
+
+**Preview caveat:** platform Preview currently uses the **development** Clerk
+instance (`major-sparrow-1`). Migrated production accounts do not exist in that
+instance, so Preview can prove the mount and the shared-session mechanics with
+a development test account, but it cannot show a migrated production user's
+files. Migrated-data verification belongs to Production, or to a separate
+preview pass that deliberately uses the **production** keys (which would not
+share a session with platform Preview).
+
 ## Invitations after the swap
 
 Drive invitations are created in whichever Clerk instance Drive uses. After the
