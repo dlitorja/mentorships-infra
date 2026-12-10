@@ -6,7 +6,7 @@ import { getKajabiStripe } from "@/lib/stripe-kajabi";
 import { getBaseUrl } from "@/lib/email";
 import { reportError, reportInfo } from "@/lib/observability";
 import { sendOpsAlert } from "@/lib/ops-alerts";
-import { failedPaymentTriggerData } from "@/lib/failed-payment-failure";
+import { handleFailedPaymentFailure } from "@/lib/failed-payment-failure";
 
 /**
  * Builds a failed-payment record and Discord ops alert from a Stripe
@@ -94,38 +94,8 @@ export const processStripeFailedPayment = inngest.createFunction(
     name: "Process Stripe Failed Payment",
     retries: 3,
     triggers: [{ event: "stripe/invoice.payment_failed" }],
-    onFailure: async ({
-      error,
-      event,
-    }: {
-      error: unknown;
-      event: { data?: unknown };
-    }) => {
-      // `onFailure` receives inngest/function.failed; the trigger payload is
-      // nested at event.data.event.
-      const trigger = failedPaymentTriggerData(event.data);
-      const livemode = trigger.livemode === true;
-      if (livemode !== true) {
-        // Keep sandbox/staging failures out of the shared ops channel; the
-        // normal path is log-only there too.
-        console.error(
-          "[failed-payment][dry-run] worker exhausted retries",
-          error instanceof Error ? error.message : String(error)
-        );
-        return;
-      }
-      await sendOpsAlert({
-        severity: "critical",
-        event: "stripe.invoice.payment_failed.worker_failed",
-        message:
-          "Failed-payment worker exhausted its retries; check Stripe and the draft queue",
-        source: "inngest:process-stripe-failed-payment",
-        entityId: trigger.invoiceId ?? "unknown",
-        context: {
-          invoiceId: trigger.invoiceId ?? null,
-          error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
-        },
-      });
+    onFailure: async ({ error, event }) => {
+      await handleFailedPaymentFailure({ error, event });
     },
   },
   async ({ event, step }) => {
