@@ -412,7 +412,13 @@ export function UploadZone({
         // uploads settle immediately.
         if (message !== "Upload cancelled" || reason === "cancel") {
           pausedFileIdsRef.current.delete(uploadingFile.id);
-          settleUpload(uploadingFile.id, message !== "Upload cancelled");
+          // A user-initiated cancel is not a batch failure; everything else
+          // that reaches here (including a Turnstile challenge that failed
+          // after the user cancelled) must keep the user on the page.
+          settleUpload(
+            uploadingFile.id,
+            reason !== "cancel" && message !== "Upload cancelled"
+          );
         }
       }
     },
