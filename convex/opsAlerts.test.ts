@@ -268,3 +268,26 @@ test("resolving an unknown key is a no-op", async () => {
   });
   expect(result.resolved).toBe(0);
 });
+
+test("a newly inserted alert claims delivery so overlapping calls do not double-post", async () => {
+  const t = convexTest(schema, modules);
+  const args = {
+    severity: "warning" as const,
+    event: "stripe.invoice.payment_failed",
+    dedupeKey: "stripe.invoice.payment_failed:in_overlap",
+    message: "failed payment",
+  };
+
+  const first = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(first.recorded).toBe(true);
+
+  // No delivery has been marked yet; the insert claim must already block a
+  // concurrent caller from posting the same alert.
+  const overlapping = await t.mutation(internal.opsAlerts.recordOpsAlert, args);
+  expect(overlapping.recorded).toBe(false);
+  expect(overlapping.deduped).toBe(true);
+  expect(overlapping.alertId).toBe(first.alertId);
+
+  const rows = await t.run((ctx) => ctx.db.query("opsAlerts").collect());
+  expect(rows).toHaveLength(1);
+});

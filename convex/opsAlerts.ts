@@ -102,6 +102,7 @@ export const recordOpsAlert = internalMutation({
       };
     }
 
+    const now = Date.now();
     const id = await ctx.db.insert("opsAlerts", {
       severity: args.severity,
       event: args.event.slice(0, 120),
@@ -111,7 +112,10 @@ export const recordOpsAlert = internalMutation({
       entityId: args.entityId?.slice(0, 240),
       context: args.context?.slice(0, 4000),
       delivered: false,
-      createdAt: Date.now(),
+      // Claim delivery at insert time. Otherwise two overlapping calls with
+      // the same key both see an unclaimed row and both post to Discord.
+      deliveryClaimedAt: now,
+      createdAt: now,
     });
 
     return { recorded: true, deduped: false, alertId: id };
