@@ -279,6 +279,29 @@ describe("POST /api/webhooks/stripe", () => {
     });
   });
 
+  it("labels the probe on staging even though NODE_ENV is production", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_TARGET_ENV = "staging";
+    mockConstructEvent.mockImplementation(() => {
+      throw new Error("No signatures found matching the expected signature");
+    });
+
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/webhooks/stripe",
+        body: { type: "checkout.session.completed" },
+        headers: { "stripe-signature": "t=1,v1=deadbeef" },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    const call = mockSendOpsAlert.mock.calls[0][0];
+    expect(call.message).toContain("EXPECTED — staging smoke probe");
+    expect(call.context.expectedProbe).toBe(true);
+  });
+
   it("never labels the probe marker as expected on a production deployment", async () => {
     process.env.NODE_ENV = "production";
     process.env.VERCEL_ENV = "production";
