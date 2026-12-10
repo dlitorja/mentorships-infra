@@ -1,3 +1,5 @@
+import { withDriveBasePath } from "@/lib/drive-urls";
+
 export interface FileItem {
   id: string;
   originalName: string;
@@ -206,7 +208,7 @@ async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit
 ): Promise<T> {
-  const response = await fetch(endpoint, {
+  const response = await fetch(withDriveBasePath(endpoint), {
     ...options,
     headers: {
       ...options?.headers,

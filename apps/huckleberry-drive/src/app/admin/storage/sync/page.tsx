@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { RefreshCw, Trash2, AlertTriangle, CheckCircle2, Loader2, HardDrive, Cloud } from "lucide-react";
+import { withDriveBasePath } from "@/lib/drive-urls";
 
 interface ExpiredDeletion {
   id: string;
@@ -52,7 +53,7 @@ export default function StorageSyncPage(): React.ReactElement {
     try {
       setIsLoading(true);
       setError(null);
-      const response = await fetch("/api/storage/sync-status");
+      const response = await fetch(withDriveBasePath("/api/storage/sync-status"));
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${await response.text()}`);
       }
@@ -67,7 +68,7 @@ export default function StorageSyncPage(): React.ReactElement {
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/storage/sync-status")
+    fetch(withDriveBasePath("/api/storage/sync-status"))
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}: ${await response.text()}`);
@@ -99,7 +100,7 @@ export default function StorageSyncPage(): React.ReactElement {
     try {
       setIsCleaningUp(true);
       setError(null);
-      const response = await fetch("/api/storage/cleanup", {
+      const response = await fetch(withDriveBasePath("/api/storage/cleanup"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });

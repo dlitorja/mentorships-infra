@@ -12,7 +12,10 @@ if (
 }
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Drive is a Next.js multi-zone mounted by apps/platform at /drive. The
+  // basePath makes routes, _next assets, and public files resolve under the
+  // prefix. It must stay in sync with `DRIVE_BASE_PATH` in src/lib/drive-urls.ts.
+  basePath: "/drive",
 };
 
 export default nextConfig;

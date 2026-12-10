@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Loader2, Link2, Clock, XCircle, RotateCcw, Trash2, Copy, Check, AlertCircle } from "lucide-react";
 import { listMyShares, revokeShare, extendShare } from "@/lib/api";
 import type { HdShareLink, ShareExpiryDays } from "@/lib/api";
+import { DRIVE_BASE_PATH, DRIVE_CANONICAL_ORIGIN } from "@/lib/drive-urls";
 
 function formatDate(ms: number | null): string {
   if (!ms) return "Never";
@@ -17,10 +18,8 @@ function formatDate(ms: number | null): string {
 }
 
 function buildShareUrl(token: string): string {
-  const base = (typeof window !== "undefined" ? window.location.origin : "") ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    "https://drive.huckleberry.art";
-  return `${base.replace(/\/+$/, "")}/shared/${token}`;
+  const origin = typeof window !== "undefined" ? window.location.origin : DRIVE_CANONICAL_ORIGIN;
+  return `${origin}${DRIVE_BASE_PATH}/shared/${token}`;
 }
 
 function useNow(tickMs: number = 60_000): number {
