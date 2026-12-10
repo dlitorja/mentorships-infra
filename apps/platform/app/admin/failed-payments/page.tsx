@@ -41,6 +41,7 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [payerEmail, setPayerEmail] = useState("");
   const [busy, setBusy] = useState<"save" | "send" | "dismiss" | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const { data, isLoading, error, refetch } = useFailedPayments(status);
@@ -50,6 +51,7 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
     setExpandedId(row._id);
     setSubject(row.draftSubject);
     setBody(row.draftBody);
+    setPayerEmail(row.payerEmail ?? "");
     setMessage(null);
   }
 
@@ -57,6 +59,7 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
     setExpandedId(null);
     setSubject("");
     setBody("");
+    setPayerEmail("");
     setMessage(null);
   }
 
@@ -74,7 +77,11 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
         const saveRes = await fetch(`/api/admin/failed-payments/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ draftSubject: subject, draftBody: body }),
+          body: JSON.stringify({
+            draftSubject: subject,
+            draftBody: body,
+            payerEmail: payerEmail.trim() || undefined,
+          }),
         });
         const saveJson = await saveRes.json().catch(() => ({}));
         if (!saveRes.ok) {
@@ -92,7 +99,11 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
         headers: action === "save" ? { "Content-Type": "application/json" } : undefined,
         body:
           action === "save"
-            ? JSON.stringify({ draftSubject: subject, draftBody: body })
+            ? JSON.stringify({
+                draftSubject: subject,
+                draftBody: body,
+                payerEmail: payerEmail.trim() || undefined,
+              })
             : undefined,
       });
       const json = await res.json().catch(() => ({}));
@@ -257,6 +268,22 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
 
                               <label className="block space-y-1">
                                 <span className="text-xs text-muted-foreground">
+                                  Recipient email
+                                </span>
+                                <input
+                                  type="email"
+                                  className="w-full rounded-md border bg-background p-2 text-sm"
+                                  value={payerEmail}
+                                  placeholder="payer@example.com"
+                                  disabled={row.status !== "draft"}
+                                  onChange={(event) =>
+                                    setPayerEmail(event.target.value)
+                                  }
+                                />
+                              </label>
+
+                              <label className="block space-y-1">
+                                <span className="text-xs text-muted-foreground">
                                   Subject
                                 </span>
                                 <input
@@ -294,7 +321,9 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
                                   </Button>
                                   <Button
                                     size="sm"
-                                    disabled={busy !== null || !row.payerEmail}
+                                    disabled={
+                                      busy !== null || !payerEmail.trim()
+                                    }
                                     onClick={() => void call(row._id, "send")}
                                   >
                                     {busy === "send" ? (
@@ -302,7 +331,7 @@ export default function AdminFailedPaymentsPage(): React.JSX.Element {
                                     ) : (
                                       <Mail className="mr-2 h-4 w-4" />
                                     )}
-                                    Send to {row.payerEmail || "payer"}
+                                    Send to {payerEmail.trim() || "payer"}
                                   </Button>
                                   <Button
                                     size="sm"

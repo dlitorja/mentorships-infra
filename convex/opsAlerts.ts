@@ -78,30 +78,36 @@ export const recordOpsAlert = internalMutation({
     );
 
     if (existing) {
-      if (!existing.delivered) {
+      const now = Date.now();
+      const claimIsFresh =
+        typeof existing.deliveryClaimedAt === "number" &&
+        now - existing.deliveryClaimedAt < DELIVERY_CLAIM_MS;
+
+      if (!existing.delivered && !claimIsFresh) {
         // One caller owns delivery at a time. Without this lease, overlapping
         // calls with the same key would all post to Discord while the first
         // delivery is still in flight.
-        const now = Date.now();
-        const claimIsFresh =
-          typeof existing.deliveryClaimedAt === "number" &&
-          now - existing.deliveryClaimedAt < DELIVERY_CLAIM_MS;
-        if (!claimIsFresh) {
-          await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
-          return {
-            recorded: true,
-            deduped: false,
-            alertId: existing._id,
-          };
-        }
+        await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
+        return {
+          recorded: true,
+          deduped: false,
+          alertId: existing._id,
+        };
       }
+
+      const inFlight = !existing.delivered && claimIsFresh;
       return {
         recorded: false,
-        deduped: true,
+        // Do not report an in-flight delivery as deduped: a retrying worker
+        // would treat "deduped" as finished and drop the alert if the current
+        // delivery dies. This is retryable once DELIVERY_CLAIM_MS expires.
+        deduped: !inFlight,
+        inFlight,
         alertId: existing._id,
       };
     }
 
+    const now = Date.now();
     const id = await ctx.db.insert("opsAlerts", {
       severity: args.severity,
       event: args.event.slice(0, 120),
@@ -111,7 +117,10 @@ export const recordOpsAlert = internalMutation({
       entityId: args.entityId?.slice(0, 240),
       context: args.context?.slice(0, 4000),
       delivered: false,
-      createdAt: Date.now(),
+      // Claim delivery at insert time. Otherwise two overlapping calls with
+      // the same key both see an unclaimed row and both post to Discord.
+      deliveryClaimedAt: now,
+      createdAt: now,
     });
 
     return { recorded: true, deduped: false, alertId: id };

@@ -12,6 +12,8 @@ const paramsSchema = z.object({ id: convexIdSchema });
 const bodySchema = z.object({
   draftSubject: z.string().trim().min(1).max(300),
   draftBody: z.string().trim().min(1).max(10_000),
+  // Stripe omits the payer email on some invoices; the admin can add it here.
+  payerEmail: z.string().trim().email().max(320).optional(),
 });
 
 function statusFor(error: unknown): number {
@@ -48,6 +50,7 @@ export async function PATCH(
       id: parsedParams.data.id as Id<"stripeFailedPayments">,
       draftSubject: parsedBody.data.draftSubject,
       draftBody: parsedBody.data.draftBody,
+      payerEmail: parsedBody.data.payerEmail,
     });
     return NextResponse.json({ ok: true });
   } catch (error) {

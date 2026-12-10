@@ -30,15 +30,22 @@ async function roleForSubject(
     .query("users")
     .withIndex("by_userId", (q) => q.eq("userId", subject))
     .first();
-  if (byUserId && byUserId.deletedAt === undefined) return byUserId.role;
-
   const byClerkId = await ctx.db
     .query("users")
     .withIndex("by_clerkId", (q) => q.eq("clerkId", subject))
     .first();
-  if (byClerkId && byClerkId.deletedAt === undefined) return byClerkId.role;
 
-  return undefined;
+  const activeUserId = byUserId?.deletedAt === undefined ? byUserId : undefined;
+  const activeClerkId =
+    byClerkId?.deletedAt === undefined ? byClerkId : undefined;
+
+  // Mirror getMyRole: an admin role on EITHER row is admin, even when the
+  // primary row (by userId) is a student. Otherwise fall through to the first
+  // row's role, preferring by userId.
+  if (activeUserId?.role === "admin" || activeClerkId?.role === "admin") {
+    return "admin";
+  }
+  return activeUserId?.role ?? activeClerkId?.role;
 }
 
 async function requireStaff(
@@ -156,11 +163,19 @@ export const get = query({
   },
 });
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export const updateDraft = mutation({
   args: {
     id: v.id("stripeFailedPayments"),
     draftSubject: v.string(),
     draftBody: v.string(),
+    /**
+     * Optional so existing callers keep working. Stripe does not always
+     * include a payer email; without this an admin cannot send the draft and
+     * has no way to add the recipient.
+     */
+    payerEmail: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireAdmin(ctx);
@@ -173,9 +188,19 @@ export const updateDraft = mutation({
     const subject = args.draftSubject.trim();
     const body = args.draftBody.trim();
     if (!subject || !body) throw new Error("Subject and body are required");
+
+    const email =
+      args.payerEmail === undefined
+        ? undefined
+        : args.payerEmail.trim().toLowerCase();
+    if (email !== undefined && !EMAIL_PATTERN.test(email)) {
+      throw new Error("A valid recipient email is required");
+    }
+
     await ctx.db.patch(args.id, {
       draftSubject: subject.slice(0, 300),
       draftBody: body.slice(0, 10_000),
+      ...(email !== undefined ? { payerEmail: email } : {}),
       // Clear a stale claim so it cannot block this edit later.
       sendClaimedAt: undefined,
       updatedAt: Date.now(),

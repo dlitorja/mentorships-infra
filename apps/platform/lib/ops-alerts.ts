@@ -210,6 +210,7 @@ export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> 
     const record = await convexServerCall<{
       recorded: boolean;
       deduped: boolean;
+      inFlight?: boolean;
       alertId?: string;
     }>("/ops-alerts/record", {
       severity: args.severity,
@@ -223,6 +224,12 @@ export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> 
     });
 
     if (!record.recorded) {
+      // Another worker holds the delivery claim. Reporting this as `deduped`
+      // would let a retrying worker treat the alert as finished and drop it if
+      // that worker crashed; `in_flight` is retryable instead.
+      if (record.inFlight) {
+        return { sent: false, reason: "in_flight" };
+      }
       return { sent: false, deduped: true };
     }
     alertId = record.alertId ?? null;
