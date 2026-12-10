@@ -4,7 +4,29 @@ import {
   additionalPackages,
   syncEnvVars,
 } from "@trigger.dev/build/extensions/core";
+import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { normalizeBaseUrl } from "./packages/emails/src/base-url";
+import { resolveAxiomLogExportSettings } from "./src/axiom-log-export";
+
+/**
+ * Trigger.dev run logs (including scheduled task output) are not visible in
+ * Axiom: they only reach the Trigger.dev run log. When the Trigger.dev
+ * environment is configured with `AXIOM_TOKEN` and `AXIOM_DATASET`, mirror
+ * every log record to the deployment's Axiom dataset so cron and job failures
+ * can be diagnosed next to the Next.js app errors.
+ *
+ * This is intentionally inert when the variables are absent or still hold the
+ * redacted `[SENSITIVE]` placeholder from the local `.env.local` template.
+ * Activation is a dashboard-only operator step documented in
+ * `docs/runbooks/axiom-convex-trigger-logs.md`; the token is never synced from
+ * a developer machine.
+ *
+ * The exporter version (`@opentelemetry/exporter-logs-otlp-http`) is pinned to
+ * the exact `@opentelemetry/sdk-logs` version used by the installed
+ * `@trigger.dev/core`, so the `LogRecordExporter` type and the OTEL runtime
+ * are the same instance.
+ */
+const axiomLogExport = resolveAxiomLogExportSettings(process.env);
 
 export default defineConfig({
   project: "proj_fvyorgaijayllujsxzgb",
@@ -22,6 +44,22 @@ export default defineConfig({
     },
   },
   dirs: ["./src/trigger"],
+  telemetry: {
+    logExporters: axiomLogExport
+      ? [
+          new OTLPLogExporter({
+            url: axiomLogExport.url,
+            // Keep a failed export from holding the run open; OTLP defaults to
+            // 10s per batch.
+            timeoutMillis: 3000,
+            headers: {
+              Authorization: `Bearer ${axiomLogExport.token}`,
+              "X-Axiom-Dataset": axiomLogExport.dataset,
+            },
+          }),
+        ]
+      : [],
+  },
   build: {
     extensions: [
       additionalFiles({

@@ -46,7 +46,13 @@ Event shape:
 
 `reportError` redacts keys matching token/secret/password/authorization/cookie/api-key/credential at every depth, truncates long values, and never throws. `reportInfo` emits `info`/`warn` without an error context.
 
-**Not in Axiom:** Convex function logs, Convex cron output, Trigger.dev task logs, and Cloudflare Worker console logs. Convex alerts go to `opsAlerts` + Discord; Trigger.dev has its own run history; the edge Worker writes JSON to Cloudflare logs. Do not write Axiom monitors for those sources unless logging is added.
+**Not yet in Axiom:** Convex function logs, Convex cron output, Trigger.dev task logs, and Cloudflare Worker console logs. Convex alerts go to `opsAlerts` + Discord; Trigger.dev has its own run history; the edge Worker writes JSON to Cloudflare logs. Do not write Axiom monitors for those sources unless logging is added.
+
+Work to close the Convex and Trigger.dev gap is scoped in
+[`docs/runbooks/axiom-convex-trigger-logs.md`](runbooks/axiom-convex-trigger-logs.md).
+Trigger.dev log export is implemented behind `AXIOM_TOKEN` / `AXIOM_DATASET` in the Trigger.dev
+environment (inert until set). Convex log streaming requires the Convex Professional plan and is
+blocked; see that runbook's Blockers section before writing any Convex-log monitor.
 
 ### 1.2 Ops Discord destination
 
@@ -307,6 +313,12 @@ All queries use `<AXIOM_DATASET>`; replace with the actual dataset for the deplo
 
 There is **no Axiom heartbeat** for Convex crons, Inngest crons, or Trigger.dev schedules. Convex cron failures are covered by Tier 1 where the job emits an `opsAlert` (notably `fulfilment.stuck`); most Convex crons only write to the Convex dashboard. Trigger.dev has its own run history. A true “cron did not run” monitor requires adding a heartbeat log or task-status query first; do not create an Axiom monitor that assumes one exists.
 
+Trigger.dev task logs (including scheduled runs) can be exported to the same datasets through the
+OTLP log exporter described in `docs/runbooks/axiom-convex-trigger-logs.md`; that is diagnosis, not
+a heartbeat, and it is inert until the Trigger.dev environment holds `AXIOM_TOKEN` and
+`AXIOM_DATASET`. Convex function logs remain unavailable until the deployment is on the
+Professional plan and an Axiom log stream is configured.
+
 ---
 
 ## 6. Provisioning status
@@ -322,4 +334,4 @@ There is **no Axiom heartbeat** for Convex crons, Inngest crons, or Trigger.dev 
 2. **Alert owner/on-call:** who acknowledges Tier 1 and who owns the Tier 2 digest; whether a Discord role should be pinged (current code deliberately sends no mentions).
 3. **Channel:** confirm the existing `ALERT_WEBHOOK_URL` target channel and whether staging and production share it.
 4. **Axiom access:** dataset names + API token with monitor permissions.
-5. **Cron heartbeat:** decide whether to add heartbeat logs for Convex/Trigger crons before promising Tier 3 cron monitors.
+5. **Cron heartbeat:** decide whether to add heartbeat logs for Convex/Trigger crons before promising Tier 3 cron monitors. Trigger.dev log export is implemented but blocked on the Axiom token in its environment; Convex log streaming is blocked on the Convex plan (`docs/runbooks/axiom-convex-trigger-logs.md`).
