@@ -12,6 +12,11 @@ every Convex table to B2.
 
 ## What runs
 
+File storage is a separate copy: `convex-storage-backup` runs at 03:15
+UTC and writes every `_storage` blob to B2. See
+`docs/runbooks/convex-storage-backups.md` for that manifest and the
+restore drill. This runbook covers the table export only.
+
 | | |
 |---|---|
 | Trigger task | `convex-database-backup` (`src/trigger/convex-backup.ts`) |
@@ -20,7 +25,7 @@ every Convex table to B2.
 | Sidecar | same path, `.manifest.json` (size, sha256, deployment, run id) |
 | Bucket | `WORKSPACE_STORAGE_BUCKET_NAME` (currently `mentorship-workspace-storage`) |
 | Retention | 90 daily copies, always keeping the newest 7 per deployment |
-| Contents | **Documents only.** File bytes stay in B2 (`fileUploads` ledger). |
+| Contents | **Documents only** for this Trigger export. The Convex dashboard daily backup has included file storage since 2026-12-11; the separate `convex-storage-backup` task covers older/long-lived file copies. |
 
 Keys are immutable and timestamped, so a failed or partial run never
 overwrites an existing backup.
