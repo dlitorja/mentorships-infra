@@ -62,10 +62,18 @@ jobs:
               if grep -qx "$id" "$checked"; then
                 continue
               fi
+
+              # Only mark the run checked after its log was fetched. A
+              # transient failure must be retried on the next poll.
+              if ! log=$(gh run view "$id" --log 2>/dev/null); then
+                echo "Log fetch failed for run ${id}; will retry."
+                continue
+              fi
               echo "$id" >> "$checked"
 
-              log=$(gh run view "$id" --log 2>/dev/null || true)
-              if echo "$log" | grep -q "SHA: $SHA"; then
+              # Here-string + fixed-string match: piping a large log into
+              # `grep -q` can SIGPIPE the writer and trip `pipefail`.
+              if grep -qF "SHA: $SHA" <<<"$log"; then
                 conclusion=$(echo "$runs" | jq -r --argjson id "$id" \
                   '.[] | select(.databaseId == $id) | .conclusion')
                 if [ "$conclusion" = "success" ]; then
