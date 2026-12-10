@@ -34,6 +34,8 @@ export default async function RootLayout({
       <ClerkProvider
         signInUrl="/sign-in"
         signUpUrl="/sign-up"
+        signInFallbackRedirectUrl="/dashboard"
+        signUpFallbackRedirectUrl="/dashboard"
       >
         <html lang="en">
           <body
@@ -73,6 +75,8 @@ export default async function RootLayout({
     <ClerkProvider
       signInUrl="/sign-in"
       signUpUrl="/sign-up"
+      signInFallbackRedirectUrl="/dashboard"
+      signUpFallbackRedirectUrl="/dashboard"
     >
       <html lang="en">
         <body

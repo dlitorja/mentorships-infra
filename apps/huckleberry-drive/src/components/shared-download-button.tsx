@@ -4,6 +4,7 @@ import React, { useState, useCallback, useRef } from "react";
 import { Turnstile, type TurnstileInstance } from "@marsidev/react-turnstile";
 import { useAuth } from "@clerk/nextjs";
 import { Download, Loader2, AlertCircle } from "lucide-react";
+import { withDriveBasePath } from "@/lib/drive-urls";
 
 interface SharedDownloadButtonProps {
   token: string;
@@ -36,7 +37,7 @@ export function SharedDownloadButton({
       const convexToken = await getToken({ template: "convex" });
       const endpoint = workerUrl
         ? `${workerUrl.replace(/\/$/, "")}/shared/${encodeURIComponent(token)}`
-        : `/api/shared/${encodeURIComponent(token)}`;
+        : withDriveBasePath(`/api/shared/${encodeURIComponent(token)}`);
       const response = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -81,7 +82,7 @@ export function SharedDownloadButton({
     } finally {
       setIsLoading(false);
     }
-  }, [turnstileToken, token]);
+  }, [turnstileToken, token, getToken, workerUrl]);
 
   return (
     <div className="space-y-3">

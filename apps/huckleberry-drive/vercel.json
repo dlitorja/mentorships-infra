@@ -1,5 +1,58 @@
 {
   "framework": "nextjs",
   "installCommand": "pnpm install --ignore-scripts",
-  "buildCommand": "pnpm --filter @mentorships/huckleberry-drive build"
+  "buildCommand": "pnpm --filter @mentorships/huckleberry-drive build",
+  "redirects": [
+    {
+      "source": "/drive",
+      "has": [{ "type": "host", "value": "drive\\.huckleberry\\.art" }],
+      "destination": "https://mentorships.huckleberry.art/drive",
+      "permanent": true
+    },
+    {
+      "source": "/drive/:path*",
+      "has": [{ "type": "host", "value": "drive\\.huckleberry\\.art" }],
+      "destination": "https://mentorships.huckleberry.art/drive/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "drive\\.huckleberry\\.art" }],
+      "destination": "https://mentorships.huckleberry.art/drive/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/drive",
+      "has": [
+        {
+          "type": "host",
+          "value": "mentorships-infra-huckleberry-drive\\.vercel\\.app"
+        }
+      ],
+      "destination": "https://mentorships.huckleberry.art/drive",
+      "permanent": true
+    },
+    {
+      "source": "/drive/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "mentorships-infra-huckleberry-drive\\.vercel\\.app"
+        }
+      ],
+      "destination": "https://mentorships.huckleberry.art/drive/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "mentorships-infra-huckleberry-drive\\.vercel\\.app"
+        }
+      ],
+      "destination": "https://mentorships.huckleberry.art/drive/:path*",
+      "permanent": true
+    }
+  ]
 }

@@ -310,6 +310,14 @@ async function middlewareHandler(auth: ClerkMiddlewareAuth, req: NextRequest) {
   const pathname = req.nextUrl.pathname;
   const method = req.method;
 
+  // Huckleberry Drive is mounted by a next.config rewrite, which runs after
+  // this proxy. The zone enforces its own Clerk session (same instance, same
+  // cookie), so platform auth, CSRF, and rate-limit rules must not intercept
+  // `/drive/*` first.
+  if (pathname === "/drive" || pathname.startsWith("/drive/")) {
+    return NextResponse.next();
+  }
+
   // Apply rate limiting to API routes (method-aware policy matrix)
   // Note: We intentionally skip /api/inngest (dev server) and /api/health (monitoring).
   if (
@@ -698,6 +706,12 @@ export default hasClerkKey
       const pathname = req.nextUrl.pathname;
       const method = req.method;
 
+      // See middlewareHandler: `/drive/*` is proxied to the Drive zone and
+      // must not be gated by platform auth/rate limiting.
+      if (pathname === "/drive" || pathname.startsWith("/drive/")) {
+        return NextResponse.next();
+      }
+
       // Even if Clerk isn't configured, still apply rate limiting to /api/*.
       // This avoids disabling platform-wide rate limiting/security when auth is misconfigured.
       if (
@@ -780,8 +794,11 @@ export default hasClerkKey
 export const config = {
   matcher: [
     // Skip Next.js internals, Vercel Speed Insights / Web Analytics (scripts and
-    // beacons), and all static files, unless found in search params
-    "/((?!_next|_vercel/speed-insights|_vercel/insights|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
+    // beacons), the Drive multi-zone (`/drive/*` — Clerk's dev-instance
+    // handshake runs before the handler, so excluding it here is what keeps the
+    // platform session from intercepting the zone), and all static files,
+    // unless found in search params
+    "/((?!_next|_vercel/speed-insights|_vercel/insights|drive(?:/|$)|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
     // Always run for API routes
     "/(api|trpc)(.*)",
   ],

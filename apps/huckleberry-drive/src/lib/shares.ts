@@ -1,3 +1,5 @@
+import { DRIVE_BASE_URL } from "@/lib/drive-urls";
+
 export const DEFAULT_SHARE_EXPIRES_IN_DAYS = 30;
 export const SHARE_VALID_EXPIRES_IN_DAYS = [7, 30, 365, 3650] as const;
 
@@ -41,10 +43,5 @@ export function generateShareToken(): string {
 }
 
 export function buildShareUrl(token: string): string {
-  const base =
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.APP_URL ||
-    "https://drive.huckleberry.art";
-  const trimmed = base.replace(/\/+$/, "");
-  return `${trimmed}/shared/${token}`;
+  return `${DRIVE_BASE_URL}/shared/${token}`;
 }
