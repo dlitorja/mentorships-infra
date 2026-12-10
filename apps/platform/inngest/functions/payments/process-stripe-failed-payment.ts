@@ -6,6 +6,7 @@ import { getKajabiStripe } from "@/lib/stripe-kajabi";
 import { getBaseUrl } from "@/lib/email";
 import { reportError, reportInfo } from "@/lib/observability";
 import { sendOpsAlert } from "@/lib/ops-alerts";
+import { failedPaymentTriggerData } from "@/lib/failed-payment-failure";
 
 /**
  * Builds a failed-payment record and Discord ops alert from a Stripe
@@ -100,7 +101,10 @@ export const processStripeFailedPayment = inngest.createFunction(
       error: unknown;
       event: { data?: unknown };
     }) => {
-      const livemode = (event.data as { livemode?: boolean } | undefined)?.livemode;
+      // `onFailure` receives inngest/function.failed; the trigger payload is
+      // nested at event.data.event.
+      const trigger = failedPaymentTriggerData(event.data);
+      const livemode = trigger.livemode === true;
       if (livemode !== true) {
         // Keep sandbox/staging failures out of the shared ops channel; the
         // normal path is log-only there too.
@@ -116,8 +120,9 @@ export const processStripeFailedPayment = inngest.createFunction(
         message:
           "Failed-payment worker exhausted its retries; check Stripe and the draft queue",
         source: "inngest:process-stripe-failed-payment",
-        entityId: String((event.data as { invoiceId?: string })?.invoiceId ?? "unknown"),
+        entityId: trigger.invoiceId ?? "unknown",
         context: {
+          invoiceId: trigger.invoiceId ?? null,
           error: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
         },
       });
@@ -273,6 +278,8 @@ export const processStripeFailedPayment = inngest.createFunction(
       `draft: ${getBaseUrl()}/admin/failed-payments`,
     ].join("\n");
 
+    let alertSent: boolean | null = null;
+
     if (!livemode) {
       // Staging / test-mode deliveries stay log-only until the worker E2E is
       // green and the ops failure-alert route exists on staging. Production
@@ -290,7 +297,7 @@ export const processStripeFailedPayment = inngest.createFunction(
       });
       console.info(`[failed-payment][dry-run]\n${alertMessage}`);
     } else {
-      await step.run("alert-ops", async () => {
+      const alertResult = await step.run("alert-ops", async () => {
         const result = await sendOpsAlert({
           severity: "warning",
           event: "stripe.invoice.payment_failed",
@@ -301,6 +308,7 @@ export const processStripeFailedPayment = inngest.createFunction(
           dedupeKey: `stripe.invoice.payment_failed:${invoiceId}`,
           dedupeWindowMs: 7 * 24 * 60 * 60 * 1000,
           context: {
+            draftId: record.id,
             invoiceNumber: payment.invoiceNumber ?? null,
             attemptCount: payment.attemptCount ?? null,
             failureCode: payment.failureCode ?? null,
@@ -316,12 +324,23 @@ export const processStripeFailedPayment = inngest.createFunction(
         }
         return result;
       });
+      alertSent = alertResult.sent;
     }
 
     await reportInfo({
       source: "inngest:process-stripe-failed-payment",
       message: `Recorded failed-payment draft for invoice ${invoiceId}`,
-      context: { invoiceId, draftId: record.id },
+      context: {
+        invoiceId,
+        draftId: record.id,
+        amountDue: payment.amountDue,
+        currency: payment.currency,
+        offerName: payment.offerName,
+        failureCode: payment.failureCode ?? null,
+        // Never log the address itself; presence is enough for diagnosis.
+        payerEmailPresent: Boolean(payment.payerEmail),
+        alertSent,
+      },
     });
 
     return { invoiceId, created: true, draftId: record.id };
