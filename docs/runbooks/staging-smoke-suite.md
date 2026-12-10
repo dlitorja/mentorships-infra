@@ -98,16 +98,24 @@ STAGING_EXPECTED_SHA=<sha> \
 
 ## CI wiring
 
-`deploy-on-staging.yml` runs, in the `smoke` job after the alias check:
+`.github/workflows/staging-smoke.yml` runs on every push to `staging`:
 
-1. `node scripts/check-staging-target.mjs` (fails before browser install)
-2. cache and install Chromium
-3. warn when authenticated checks will be skipped
-4. `pnpm test:staging`
-5. upload `playwright-report/staging` and `test-results/staging` on failure
+1. wait until `/api/health` reports the pushed commit (Vercel build)
+2. `node scripts/check-staging-target.mjs` (fails before browser install)
+3. cache and install Chromium
+4. warn when authenticated checks will be skipped
+5. `pnpm test:staging`
+6. upload `playwright-report/staging` and `test-results/staging` on failure
 
-A smoke failure turns the staging deploy workflow red but does **not** roll
-back the deployment. Read the report artifact, fix forward on `staging`, and
+The trigger is `push`, not `workflow_run`, on purpose: GitHub executes
+`workflow_run` workflows from the default branch (`main`), so a smoke job
+merged only to `staging` would never run. A push workflow is read from the
+pushed ref, which keeps the gate staging-local and avoids a production
+promotion just to activate it. `deploy-on-staging.yml` continues to handle the
+Convex deploy and alias/commit check.
+
+A smoke failure turns the `Staging Smoke` run red but does **not** roll back
+the deployment. Read the report artifact, fix forward on `staging`, and
 re-run.
 
 ## Known warning

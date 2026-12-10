@@ -1,0 +1,119 @@
+name: Staging Smoke
+
+# Deployed smoke suite for staging, run from the pushed staging commit.
+#
+# Why `push` and not `workflow_run`: GitHub executes `workflow_run` workflows
+# from the default branch (`main`). A smoke job merged only to `staging` would
+# therefore never run until the change reached `main`. A `push` workflow is
+# read from the pushed ref, so this gate is active on `staging` immediately
+# and stays staging-local — no production promotion required.
+#
+# Ordering: wait until the Vercel alias serves this exact commit, then run the
+# shared suite. The Convex deploy in `deploy-on-staging.yml` normally finishes
+# before a Vercel build; the health guardrail re-checks the pinned staging
+# Convex deployment before any test runs.
+#
+# Staging only: `scripts/check-staging-target.mjs` refuses production hosts and
+# live Stripe keys before any request. Authenticated checks need a Clerk
+# development-instance test user; without the secret they are skipped.
+
+on:
+  push:
+    branches: [staging]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-smoke-${{ github.ref }}
+  # A newer staging push supersedes an older, still-waiting smoke run.
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Staging smoke suite
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait for staging to serve this commit
+        env:
+          STAGING_URL: ${{ vars.VERCEL_STAGING_URL }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STAGING_URL:-}" ]; then
+            echo "::error::VERCEL_STAGING_URL is not set."
+            exit 1
+          fi
+          url="${STAGING_URL%/}/api/health"
+          for attempt in $(seq 1 60); do
+            code=$(curl -s -o /tmp/staging-health.json -w "%{http_code}" --max-time 15 "$url" || true)
+            served=$(node -e '
+              const fs = require("fs");
+              try {
+                const body = JSON.parse(fs.readFileSync("/tmp/staging-health.json", "utf8"));
+                const data = body.data ?? body;
+                process.stdout.write(String(data.commit ?? ""));
+              } catch { process.stdout.write(""); }
+            ')
+            if [ "$code" = "200" ] && [ "$served" = "$SHA" ]; then
+              echo "Staging serves ${SHA} after ${attempt} attempt(s)."
+              exit 0
+            fi
+            echo "Attempt ${attempt}: HTTP ${code}, commit=${served:-unknown}; waiting for ${SHA}..."
+            sleep 20
+          done
+          echo "::error::Staging did not serve ${SHA} within 20 minutes."
+          cat /tmp/staging-health.json 2>/dev/null || true
+          exit 1
+
+      - uses: ./.github/actions/setup-pnpm
+        env:
+          CONVEX_DEPLOY_KEY: ""
+          CONVEX_DEPLOYMENT: ""
+
+      - name: Check the smoke target is staging
+        env:
+          STAGING_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
+          STAGING_EXPECTED_SHA: ${{ github.sha }}
+          STAGING_EXPECTED_CONVEX_DEPLOYMENT: ${{ vars.STAGING_EXPECTED_CONVEX_DEPLOYMENT }}
+        run: node scripts/check-staging-target.mjs
+
+      - name: Note skipped authenticated staging checks
+        env:
+          SMOKE_USER_EMAIL: ${{ secrets.STAGING_SMOKE_USER_EMAIL }}
+        run: |
+          if [ -z "$SMOKE_USER_EMAIL" ]; then
+            echo "::warning::STAGING_SMOKE_USER_EMAIL is not set; sign-in, dashboard, and Stripe TEST checkout checks will be skipped."
+          fi
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-staging-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run staging smoke suite
+        env:
+          PLAYWRIGHT_TEST_BASE_URL: ${{ vars.VERCEL_STAGING_URL }}
+          STAGING_EXPECTED_SHA: ${{ github.sha }}
+          STAGING_EXPECTED_CONVEX_DEPLOYMENT: ${{ vars.STAGING_EXPECTED_CONVEX_DEPLOYMENT }}
+          STAGING_SMOKE_USER_EMAIL: ${{ secrets.STAGING_SMOKE_USER_EMAIL }}
+          STAGING_SMOKE_PACK_ID: ${{ vars.STAGING_SMOKE_PACK_ID }}
+        run: pnpm test:staging
+
+      - name: Upload staging smoke report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-smoke-report
+          path: |
+            playwright-report/staging
+            test-results/staging
+          retention-days: 7
+          if-no-files-found: ignore

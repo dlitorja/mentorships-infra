@@ -167,8 +167,8 @@ Already landed and verified:
 - The `EMAIL_FROM_STAGING` selector keyed on `VERCEL_TARGET_ENV` (falling back to `VERCEL_ENV`) in `packages/emails/src/envelope.ts`.
 - The production-deploy guard `apps/platform/scripts/check-build-env.mjs` (fails when `NEXT_PUBLIC_URL` is missing or not absolute https).
 - The `docs/runbooks/deploy-promotion.md` operator card (merge, rollback, hotfix).
-- The post-deploy staging smoke suite (`pnpm test:staging`, wired into
-  `deploy-on-staging.yml`) — see
+- The post-deploy staging smoke suite (`pnpm test:staging`, run by
+  `.github/workflows/staging-smoke.yml` on `push` to `staging`) — see
   [`staging-smoke-suite.md`](./staging-smoke-suite.md).
 
 Also landed (read-only):
