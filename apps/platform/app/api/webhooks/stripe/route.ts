@@ -83,8 +83,12 @@ function unverifiedSummary(body: string): {
   try {
     const parsed = JSON.parse(body) as { id?: unknown; type?: unknown };
     return {
-      eventId: typeof parsed?.id === "string" ? parsed.id : undefined,
-      eventType: typeof parsed?.type === "string" ? parsed.type : undefined,
+      eventId:
+        typeof parsed?.id === "string" ? parsed.id.slice(0, 120) : undefined,
+      eventType:
+        typeof parsed?.type === "string"
+          ? parsed.type.slice(0, 120)
+          : undefined,
     };
   } catch {
     return {};
@@ -289,8 +293,12 @@ export async function POST(req: NextRequest) {
     const unverified = unverifiedSummary(body);
     // Exact known-good marker from the staging smoke suite; a forged prod
     // delivery must never be labelled expected.
+    // Vercel sets NODE_ENV=production on every deployment, so
+    // isNonProductionDeployment() alone is false on the staging custom
+    // environment. VERCEL_TARGET_ENV carries the custom environment name.
     const expectedProbe =
-      isNonProductionDeployment() &&
+      (isNonProductionDeployment() ||
+        process.env.VERCEL_TARGET_ENV === "staging") &&
       signature === SYNTHETIC_PROBE_SIGNATURE &&
       unverified.eventType === SYNTHETIC_PROBE_EVENT_TYPE;
     const endpoint =
@@ -302,7 +310,7 @@ export async function POST(req: NextRequest) {
     const alertContext = {
       signature: signature?.slice(0, 20) + "...",
       stripeMode,
-      secretsTried: webhookSecrets.map((candidate) => candidate.name),
+      signingCandidatesTried: webhookSecrets.map((candidate) => candidate.name),
       eventId: unverified.eventId ?? null,
       eventType: unverified.eventType ?? null,
       endpointId: endpoint.endpointId ?? null,

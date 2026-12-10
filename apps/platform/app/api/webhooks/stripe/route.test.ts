@@ -59,6 +59,7 @@ describe("POST /api/webhooks/stripe", () => {
   afterEach(() => {
     process.env.NODE_ENV = originalNodeEnv;
     delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
   });
 
   beforeEach(() => {
@@ -219,6 +220,7 @@ describe("POST /api/webhooks/stripe", () => {
   });
 
   it("labels the known staging smoke probe as expected", async () => {
+    process.env.VERCEL_TARGET_ENV = "staging";
     mockConstructEvent.mockImplementation(() => {
       throw new Error("No signatures found matching the expected signature");
     });
@@ -242,7 +244,7 @@ describe("POST /api/webhooks/stripe", () => {
         context: expect.objectContaining({
           expectedProbe: true,
           eventType: "checkout.session.completed",
-          secretsTried: ["STRIPE_WEBHOOK_SECRET"],
+          signingCandidatesTried: ["STRIPE_WEBHOOK_SECRET"],
           probeSource: "tests/staging/staging-smoke.spec.ts",
         }),
       })
@@ -273,13 +275,14 @@ describe("POST /api/webhooks/stripe", () => {
       eventId: "evt_real_failure",
       eventType: "invoice.payment_failed",
       endpointId: "we_platform_test",
-      secretsTried: ["STRIPE_WEBHOOK_SECRET"],
+      signingCandidatesTried: ["STRIPE_WEBHOOK_SECRET"],
     });
   });
 
   it("never labels the probe marker as expected on a production deployment", async () => {
     process.env.NODE_ENV = "production";
     process.env.VERCEL_ENV = "production";
+    delete process.env.VERCEL_TARGET_ENV;
     mockConstructEvent.mockImplementation(() => {
       throw new Error("No signatures found matching the expected signature");
     });
