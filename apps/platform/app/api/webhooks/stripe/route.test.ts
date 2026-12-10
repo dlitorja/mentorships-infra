@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRequest } from "tests/unit/api-route-utils";
 
 const mockConstructEvent = vi.fn();
@@ -6,6 +6,7 @@ const mockSend = vi.fn();
 const mockConvexServerCall = vi.fn();
 const mockReportError = vi.fn();
 const mockReportInfo = vi.fn();
+const mockSendOpsAlert = vi.fn();
 
 vi.mock("@/lib/stripe", () => ({
   stripe: { webhooks: { constructEvent: mockConstructEvent } },
@@ -23,6 +24,12 @@ vi.mock("@/lib/observability", () => ({
   reportError: mockReportError,
   reportInfo: mockReportInfo,
 }));
+
+vi.mock("@/lib/ops-alerts", () => ({
+  sendOpsAlert: mockSendOpsAlert,
+}));
+
+const originalNodeEnv = process.env.NODE_ENV;
 
 const { POST } = await import("./route");
 
@@ -49,12 +56,21 @@ function postRequest() {
 }
 
 describe("POST /api/webhooks/stripe", () => {
+  afterEach(() => {
+    process.env.NODE_ENV = originalNodeEnv;
+    delete process.env.VERCEL_ENV;
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     process.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
     delete process.env.STRIPE_WEBHOOK_SECRET_KAJABI;
     mockSend.mockResolvedValue(undefined);
+    mockSendOpsAlert.mockResolvedValue({ sent: true });
     mockConvexServerCall.mockResolvedValue({});
+    delete process.env.VERCEL_ENV;
+    delete process.env.STRIPE_WEBHOOK_ENDPOINT_ID;
+    delete process.env.STRIPE_WEBHOOK_ENDPOINT_ID_KAJABI;
     mockConstructEvent.mockReturnValue(checkoutEvent);
   });
 
@@ -200,5 +216,86 @@ describe("POST /api/webhooks/stripe", () => {
       "whsec_platform"
     );
     expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels the known staging smoke probe as expected", async () => {
+    mockConstructEvent.mockImplementation(() => {
+      throw new Error("No signatures found matching the expected signature");
+    });
+
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/webhooks/stripe",
+        body: { type: "checkout.session.completed" },
+        headers: { "stripe-signature": "t=1,v1=deadbeef" },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(mockSendOpsAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severity: "warning",
+        event: "stripe.webhook.signature_invalid",
+        message: expect.stringContaining("EXPECTED — staging smoke probe"),
+        dedupeKey: "stripe.webhook.signature_invalid:expected-probe",
+        context: expect.objectContaining({
+          expectedProbe: true,
+          eventType: "checkout.session.completed",
+          secretsTried: ["STRIPE_WEBHOOK_SECRET"],
+          probeSource: "tests/staging/staging-smoke.spec.ts",
+        }),
+      })
+    );
+  });
+
+  it("keeps a real signature failure unlabelled and includes identifiers", async () => {
+    process.env.STRIPE_WEBHOOK_ENDPOINT_ID = "we_platform_test";
+    mockConstructEvent.mockImplementation(() => {
+      throw new Error("No signatures found matching the expected signature");
+    });
+
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/webhooks/stripe",
+        body: { id: "evt_real_failure", type: "invoice.payment_failed" },
+        headers: { "stripe-signature": "t=1,v1=not-the-probe" },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    const call = mockSendOpsAlert.mock.calls[0][0];
+    expect(call.message).not.toContain("EXPECTED");
+    expect(call.dedupeKey).toBe("stripe.webhook.signature_invalid");
+    expect(call.context).toMatchObject({
+      expectedProbe: false,
+      eventId: "evt_real_failure",
+      eventType: "invoice.payment_failed",
+      endpointId: "we_platform_test",
+      secretsTried: ["STRIPE_WEBHOOK_SECRET"],
+    });
+  });
+
+  it("never labels the probe marker as expected on a production deployment", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL_ENV = "production";
+    mockConstructEvent.mockImplementation(() => {
+      throw new Error("No signatures found matching the expected signature");
+    });
+
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/webhooks/stripe",
+        body: { type: "checkout.session.completed" },
+        headers: { "stripe-signature": "t=1,v1=deadbeef" },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    const call = mockSendOpsAlert.mock.calls[0][0];
+    expect(call.message).not.toContain("EXPECTED");
+    expect(call.context.expectedProbe).toBe(false);
   });
 });

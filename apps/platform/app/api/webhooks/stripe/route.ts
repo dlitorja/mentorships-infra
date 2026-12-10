@@ -66,6 +66,56 @@ async function markStripeEvent(
   }
 }
 
+/** Exact marker the staging smoke suite uses for its negative signature test. */
+const SYNTHETIC_PROBE_SIGNATURE = "t=1,v1=deadbeef";
+const SYNTHETIC_PROBE_EVENT_TYPE = "checkout.session.completed";
+const SYNTHETIC_PROBE_SOURCE = "tests/staging/staging-smoke.spec.ts";
+
+/**
+ * Best-effort read of the unverified body for diagnostics. Signature
+ * verification happens separately; these values are never trusted for
+ * routing, only for naming what the rejected delivery claimed to be.
+ */
+function unverifiedSummary(body: string): {
+  eventId?: string;
+  eventType?: string;
+} {
+  try {
+    const parsed = JSON.parse(body) as { id?: unknown; type?: unknown };
+    return {
+      eventId: typeof parsed?.id === "string" ? parsed.id : undefined,
+      eventType: typeof parsed?.type === "string" ? parsed.type : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Endpoint/account ids are not present in a Stripe webhook request. They can
+ * be supplied per secret so alerts name the endpoint when the deployment is
+ * configured with them; on an unverified delivery they stay null, and the
+ * alert still lists the secret names that were tried.
+ */
+function endpointForSecret(secretName: string | null): {
+  endpointId?: string;
+  accountId?: string;
+} {
+  if (secretName === "STRIPE_WEBHOOK_SECRET_KAJABI") {
+    return {
+      endpointId: process.env.STRIPE_WEBHOOK_ENDPOINT_ID_KAJABI,
+      accountId: process.env.STRIPE_ACCOUNT_ID_KAJABI,
+    };
+  }
+  if (secretName === "STRIPE_WEBHOOK_SECRET") {
+    return {
+      endpointId: process.env.STRIPE_WEBHOOK_ENDPOINT_ID,
+      accountId: process.env.STRIPE_ACCOUNT_ID,
+    };
+  }
+  return {};
+}
+
 /**
  * POST /api/webhooks/stripe
  * Handles Stripe webhook events for payment processing.
@@ -236,25 +286,57 @@ export async function POST(req: NextRequest) {
   }
 
   if (!event) {
+    const unverified = unverifiedSummary(body);
+    // Exact known-good marker from the staging smoke suite; a forged prod
+    // delivery must never be labelled expected.
+    const expectedProbe =
+      isNonProductionDeployment() &&
+      signature === SYNTHETIC_PROBE_SIGNATURE &&
+      unverified.eventType === SYNTHETIC_PROBE_EVENT_TYPE;
+    const endpoint =
+      matchedSecret !== null
+        ? endpointForSecret(matchedSecret)
+        : webhookSecrets.length === 1
+          ? endpointForSecret(webhookSecrets[0]!.name)
+          : {};
+    const alertContext = {
+      signature: signature?.slice(0, 20) + "...",
+      stripeMode,
+      secretsTried: webhookSecrets.map((candidate) => candidate.name),
+      eventId: unverified.eventId ?? null,
+      eventType: unverified.eventType ?? null,
+      endpointId: endpoint.endpointId ?? null,
+      accountId: endpoint.accountId ?? null,
+      expectedProbe,
+      ...(expectedProbe
+        ? {
+            probeSource: SYNTHETIC_PROBE_SOURCE,
+            probeReason:
+              "deliberate invalid signature (t=1,v1=deadbeef) with checkout.session.completed",
+          }
+        : {}),
+    };
+
     await reportError({
       source: "webhooks/stripe",
       error: signatureError,
       message: "Webhook signature verification failed",
       level: "error",
-      context: {
-        signature: signature?.slice(0, 20) + "...",
-        stripeMode,
-        secretsTried: webhookSecrets.map((candidate) => candidate.name),
-      },
+      context: alertContext,
     });
     await sendOpsAlert({
       severity: "warning",
       event: "stripe.webhook.signature_invalid",
-      message: `Stripe rejected a webhook signature; this host uses ${stripeMode} keys — check that the matching ${stripeMode}-mode endpoint points here and its secret is current`,
+      message: expectedProbe
+        ? "EXPECTED — staging smoke probe, no action needed: the staging smoke suite deliberately sent an invalid Stripe signature and the route rejected it."
+        : `Stripe rejected a webhook signature; this host uses ${stripeMode} keys — check that the matching ${stripeMode}-mode endpoint points here and its secret is current`,
       source: "webhooks/stripe",
-      context: { stripeMode },
-      // One alert per secret problem, not per forged request.
-      dedupeKey: "stripe.webhook.signature_invalid",
+      context: alertContext,
+      // Keep probe and real-failure dedupe keys separate so an expected probe
+      // can never suppress a real signature alert in the same window.
+      dedupeKey: expectedProbe
+        ? "stripe.webhook.signature_invalid:expected-probe"
+        : "stripe.webhook.signature_invalid",
     });
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
   }
