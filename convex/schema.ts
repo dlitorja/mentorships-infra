@@ -2343,4 +2343,41 @@ export default defineSchema({
     .index("by_dedupeKey", ["dedupeKey"])
     .index("by_event", ["event"])
     .index("by_createdAt", ["createdAt"]),
+
+  /**
+   * Stripe failed-payment draft queue. Temporary: this table and its admin
+   * page go away when Kajabi subscriptions end.
+   */
+  stripeFailedPayments: defineTable({
+    invoiceId: v.string(),
+    status: v.union(
+      v.literal("draft"),
+      v.literal("sent"),
+      v.literal("dismissed")
+    ),
+    payerName: v.string(),
+    payerEmail: v.string(),
+    invoiceNumber: v.optional(v.string()),
+    amountDue: v.number(),
+    currency: v.string(),
+    subscriptionId: v.optional(v.string()),
+    offerName: v.optional(v.string()),
+    failureCode: v.optional(v.string()),
+    failureMessage: v.optional(v.string()),
+    cardBrand: v.optional(v.string()),
+    cardLast4: v.optional(v.string()),
+    attemptCount: v.optional(v.number()),
+    nextPaymentAttempt: v.optional(v.number()),
+    hostedInvoiceUrl: v.optional(v.string()),
+    studentId: v.optional(v.id("users")),
+    draftSubject: v.string(),
+    draftBody: v.string(),
+    sentAt: v.optional(v.number()),
+    resendMessageId: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_invoiceId", ["invoiceId"])
+    .index("by_status_createdAt", ["status", "createdAt"])
+    .index("by_createdAt", ["createdAt"]),
 });

@@ -139,6 +139,26 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ received: true, bypass: true });
       }
 
+      if (type === "invoice.payment_failed") {
+        const invoice = payload.data?.object;
+        const invoiceId = invoice?.id;
+        if (!invoiceId) {
+          return NextResponse.json(
+            { received: true, bypass: true, skipped: "missing_invoice_id" },
+            { status: 200 }
+          );
+        }
+        await inngest.send({
+          id: `stripe-invoice-failed-${invoiceId}`,
+          name: "stripe/invoice.payment_failed",
+          data: {
+            invoiceId,
+            livemode: typeof payload?.livemode === "boolean" ? payload.livemode : false,
+          },
+        });
+        return NextResponse.json({ received: true, bypass: true });
+      }
+
       return NextResponse.json({ received: true, bypass: true, message: "Unhandled event type" });
     } catch (err) {
       await reportError({
@@ -151,8 +171,8 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-  if (!webhookSecret) {
+  const platformWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (!platformWebhookSecret) {
     await reportError({
       source: "webhooks/stripe",
       error: new Error("STRIPE_WEBHOOK_SECRET environment variable is not set"),
@@ -164,6 +184,22 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+
+  // The platform account and the Kajabi connected account each have their own
+  // endpoint and signing secret. Try every configured secret so a delivery
+  // from either endpoint verifies; existing platform events keep working when
+  // the Kajabi secret is unset.
+  const webhookSecrets: Array<{ name: string; secret: string }> = [
+    { name: "STRIPE_WEBHOOK_SECRET", secret: platformWebhookSecret },
+  ];
+  const kajabiWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET_KAJABI;
+  if (kajabiWebhookSecret) {
+    webhookSecrets.push({
+      name: "STRIPE_WEBHOOK_SECRET_KAJABI",
+      secret: kajabiWebhookSecret,
+    });
+  }
+
   const body = await req.text();
   const signature = req.headers.get("stripe-signature");
 
@@ -171,22 +207,35 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "No signature" }, { status: 400 });
   }
 
-  let event: Stripe.Event;
+  let event: Stripe.Event | null = null;
+  let matchedSecret: string | null = null;
+  let signatureError: unknown = null;
   const stripeMode = process.env.STRIPE_SECRET_KEY?.startsWith("sk_live")
     ? "live"
     : "test";
 
-  try {
-    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
-  } catch (err) {
+  for (const candidate of webhookSecrets) {
+    try {
+      event = stripe.webhooks.constructEvent(body, signature, candidate.secret);
+      matchedSecret = candidate.name;
+      break;
+    } catch (err) {
+      // Keep the last error for reporting; a failure against one endpoint's
+      // secret is expected when the other endpoint sent the event.
+      signatureError = err;
+    }
+  }
+
+  if (!event) {
     await reportError({
       source: "webhooks/stripe",
-      error: err,
+      error: signatureError,
       message: "Webhook signature verification failed",
       level: "error",
       context: {
         signature: signature?.slice(0, 20) + "...",
         stripeMode,
+        secretsTried: webhookSecrets.map((candidate) => candidate.name),
       },
     });
     await sendOpsAlert({
@@ -394,6 +443,63 @@ export async function POST(req: NextRequest) {
           source: "webhooks/stripe",
           message: `Re-emitted cumulative refund for charge ${charge.id}`,
           context: { chargeId: charge.id, paymentIntentId, refundId: refund.id },
+        });
+        return NextResponse.json({ received: true, eventId: event.id });
+      }
+
+      case "invoice.payment_failed": {
+        const invoice = event.data.object as Stripe.Invoice;
+
+        // Stripe always sets `livemode` on a delivered event. If it is absent,
+        // ask Stripe to retry rather than guessing which account this is.
+        if (typeof event.livemode !== "boolean") {
+          await reportError({
+            source: "webhooks/stripe",
+            error: new Error("Missing livemode in invoice.payment_failed event"),
+            message: "Missing livemode in invoice payment failure event - returning 400 for retry",
+            level: "error",
+            context: { invoiceId: invoice.id },
+          });
+          return NextResponse.json(
+            { error: "Missing livemode" },
+            { status: 400 }
+          );
+        }
+
+        // Production only receives live-mode deliveries. A test-mode event on
+        // the production host means the endpoint or key is misconfigured, so
+        // acknowledge it without paging ops. Staging still processes test-mode
+        // events so the flow can be exercised with the Stripe CLI.
+        if (!event.livemode && !isNonProductionDeployment()) {
+          await reportError({
+            source: "webhooks/stripe",
+            error: new Error("Test-mode invoice.payment_failed on production"),
+            message: "Test-mode invoice payment failure event skipped on production",
+            level: "warn",
+            context: { invoiceId: invoice.id },
+          });
+          return NextResponse.json(
+            { received: true, skipped: "test_mode" },
+            { status: 200 }
+          );
+        }
+
+        await inngest.send({
+          // One worker run per invoice; retries from Stripe reuse the id.
+          id: `stripe-invoice-failed-${invoice.id}`,
+          name: "stripe/invoice.payment_failed",
+          data: { invoiceId: invoice.id, livemode: event.livemode },
+        });
+
+        await markStripeEvent(eventLog?.id, "processed");
+        await reportInfo({
+          source: "webhooks/stripe",
+          message: `Sent invoice.payment_failed event to Inngest for invoice ${invoice.id}`,
+          context: {
+            invoiceId: invoice.id,
+            livemode: event.livemode,
+            signatureSecret: matchedSecret,
+          },
         });
         return NextResponse.json({ received: true, eventId: event.id });
       }

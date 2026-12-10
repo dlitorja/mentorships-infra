@@ -1423,6 +1423,22 @@ http.route({
 });
 
 http.route({
+  path: "/stripe-failed-payments/upsert",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const args = await request.json();
+    const result = await ctx.runMutation(
+      internal.stripeFailedPayments.upsertFromStripe,
+      args
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }),
+});
+
+http.route({
   path: "/payments/get-completed-by-order",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
