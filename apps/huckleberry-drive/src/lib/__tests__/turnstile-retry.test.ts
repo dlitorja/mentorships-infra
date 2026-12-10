@@ -152,6 +152,33 @@ describe("TurnstileChallengeManager", () => {
     });
   });
 
+  it("suspends the timeout while the visitor answers an interactive challenge", async () => {
+    const { widget, calls } = createWidget();
+    const manager = new TurnstileChallengeManager(widget, {
+      retryDelayMs: 10,
+      challengeTimeoutMs: 1_000,
+    });
+
+    const tokenPromise = manager.requestToken();
+    manager.handleBeforeInteractive();
+
+    // A slow human must not be reset mid-answer.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(calls).toEqual(["reset", "execute"]);
+
+    manager.handleAfterInteractive();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls).toEqual(["reset", "execute"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toEqual(["reset", "execute", "reset", "execute"]);
+
+    manager.handleSuccess("token-after-answer");
+    await expect(tokenPromise).resolves.toMatchObject({
+      token: "token-after-answer",
+    });
+  });
+
   it("discards unsolicited tokens instead of reusing them", async () => {
     const { widget, calls } = createWidget();
     const manager = new TurnstileChallengeManager(widget, {

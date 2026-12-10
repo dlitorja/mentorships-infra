@@ -153,6 +153,16 @@ export function UploadZone({
     getTurnstileManager().handleExpire();
   }, [getTurnstileManager]);
 
+  // A managed widget can require the visitor to tick a checkbox. Suspend the
+  // no-callback timeout while they interact so a slow answer is not reset.
+  const handleTurnstileBeforeInteractive = useCallback(() => {
+    getTurnstileManager().handleBeforeInteractive();
+  }, [getTurnstileManager]);
+
+  const handleTurnstileAfterInteractive = useCallback(() => {
+    getTurnstileManager().handleAfterInteractive();
+  }, [getTurnstileManager]);
+
   /**
    * Get a token from a freshly executed challenge. Rejects only after the
    * manager's retry budget is exhausted; the error message carries the
@@ -383,6 +393,32 @@ export function UploadZone({
             : error instanceof Error
             ? error.message
             : "Upload failed";
+
+        activeUploadsRef.current--;
+        abortControllersRef.current.delete(uploadingFile.id);
+        const reason = abortReasonRef.current.get(uploadingFile.id);
+        abortReasonRef.current.delete(uploadingFile.id);
+        pendingUploadsRef.current.delete(uploadingFile.id);
+
+        // A user-paused upload is only temporarily aborted; it stays counted
+        // in the batch until it is resumed or cancelled. Cancelled or errored
+        // uploads settle immediately.
+        //
+        // Settle *before* rendering the error row and before the (possibly
+        // slow) B2 abort: once the row shows "Retry Upload", the previous
+        // attempt's failure bookkeeping must already be complete, otherwise a
+        // retry can clear the old id and then have the old attempt re-add it,
+        // stranding `failedFileIdsRef` and blocking the success redirect.
+        const isCancel = reason === "cancel";
+        const isPause = message === "Upload cancelled" && reason === "pause";
+        if (!isPause) {
+          pausedFileIdsRef.current.delete(uploadingFile.id);
+          settleUpload(
+            uploadingFile.id,
+            !isCancel && message !== "Upload cancelled"
+          );
+        }
+
         if (message !== "Upload cancelled") {
           setUploadingFiles((prev) =>
             prev.map((f) =>
@@ -392,6 +428,7 @@ export function UploadZone({
             )
           );
         }
+
         // Abort any multipart upload we started on B2, even if the user
         // paused the upload. Resuming always starts a fresh upload, so the
         // previous upload ID is orphaned if we don't clean it up.
@@ -401,24 +438,6 @@ export function UploadZone({
           }
         } catch {
           // Ignore abort errors
-        }
-        activeUploadsRef.current--;
-        abortControllersRef.current.delete(uploadingFile.id);
-        const reason = abortReasonRef.current.get(uploadingFile.id);
-        abortReasonRef.current.delete(uploadingFile.id);
-        pendingUploadsRef.current.delete(uploadingFile.id);
-        // A user-paused upload is only temporarily aborted; it stays counted
-        // in the batch until it is resumed or cancelled. Cancelled or errored
-        // uploads settle immediately.
-        if (message !== "Upload cancelled" || reason === "cancel") {
-          pausedFileIdsRef.current.delete(uploadingFile.id);
-          // A user-initiated cancel is not a batch failure; everything else
-          // that reaches here (including a Turnstile challenge that failed
-          // after the user cancelled) must keep the user on the page.
-          settleUpload(
-            uploadingFile.id,
-            reason !== "cancel" && message !== "Upload cancelled"
-          );
         }
       }
     },
@@ -557,6 +576,8 @@ export function UploadZone({
         onSuccess={handleTurnstileSuccess}
         onError={handleTurnstileError}
         onExpire={handleTurnstileExpire}
+        onBeforeInteractive={handleTurnstileBeforeInteractive}
+        onAfterInteractive={handleTurnstileAfterInteractive}
         options={{
           action: "upload-initiate",
           theme: "dark",

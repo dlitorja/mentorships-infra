@@ -177,6 +177,11 @@ export class TurnstileChallengeManager {
   private phase: Phase = "idle";
   private timer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  // True between Cloudflare's before-interactive and after-interactive
+  // callbacks. The no-callback timeout is suspended while the visitor is
+  // answering a visible (managed) challenge; otherwise a slow human would be
+  // reset mid-interaction and eventually fail the upload.
+  private interactive = false;
 
   constructor(
     widget: TurnstileWidgetHandle,
@@ -221,6 +226,7 @@ export class TurnstileChallengeManager {
 
     this.clearTimer();
     this.phase = "idle";
+    this.interactive = false;
     // Capture the token, then clear the widget immediately. Reset does not
     // invalidate the token string, but it guarantees this widget instance can
     // never hand the same token to another caller.
@@ -264,6 +270,27 @@ export class TurnstileChallengeManager {
     }
   }
 
+  /**
+   * The visitor is being shown an interactive challenge. Suspend the
+   * no-callback timeout until they finish so we never reset mid-answer.
+   */
+  handleBeforeInteractive(): void {
+    if (this.disposed || this.phase !== "challenge") {
+      return;
+    }
+    this.interactive = true;
+    this.clearTimer();
+  }
+
+  /** The interactive part is over; resume the challenge timeout. */
+  handleAfterInteractive(): void {
+    if (this.disposed || this.phase !== "challenge" || !this.interactive) {
+      return;
+    }
+    this.interactive = false;
+    this.armTimeout();
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -277,6 +304,7 @@ export class TurnstileChallengeManager {
     this.active = null;
     this.waiters = [];
     this.phase = "idle";
+    this.interactive = false;
     for (const waiter of pending) {
       waiter.reject(cancelled);
     }
@@ -301,6 +329,7 @@ export class TurnstileChallengeManager {
       return;
     }
     this.phase = "challenge";
+    this.interactive = false;
     // Reset first, always. Executing a widget that already holds a solved,
     // consumed, or failed challenge is what produces stale tokens and the
     // generic 600* failures this flow is recovering from.
@@ -311,9 +340,12 @@ export class TurnstileChallengeManager {
 
   private armTimeout(): void {
     this.clearTimer();
+    if (this.interactive) {
+      return;
+    }
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (this.phase !== "challenge") {
+      if (this.phase !== "challenge" || this.interactive) {
         return;
       }
       // No callback at all (script blocked, widget never rendered, execute was
@@ -328,6 +360,7 @@ export class TurnstileChallengeManager {
       return;
     }
     this.clearTimer();
+    this.interactive = false;
 
     if (retryable && this.attempt + 1 < this.maxAttempts) {
       this.attempt += 1;

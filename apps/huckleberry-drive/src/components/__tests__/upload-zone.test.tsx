@@ -285,4 +285,60 @@ describe("UploadZone Turnstile failure handling", () => {
     expect(screen.getByText(/contact support/i)).toBeTruthy();
     expect(onBatchComplete).toHaveBeenCalledWith({ hadError: true });
   });
+
+  it("keeps the batch successful after a retry clicked while the failed attempt is still aborting", async () => {
+    mocks.initiateUpload.mockResolvedValue(INITIATE_RESPONSE);
+    // First part upload fails deterministically; the retry's part upload
+    // succeeds. `abortUpload` never resolves, so the failed attempt is still
+    // awaiting B2 cleanup when the user clicks Retry.
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        headers: { get: () => null },
+      })
+      .mockResolvedValue({ ok: true, headers: { get: () => null } });
+    vi.stubGlobal("fetch", fetchMock);
+    mocks.abortUpload.mockReturnValue(new Promise(() => {}));
+
+    const onBatchComplete = vi.fn();
+    await dropFile(onBatchComplete);
+    await act(async () => {
+      emitTurnstileSuccess("token-1");
+    });
+    await flushAsyncWork();
+
+    fireEvent.click(screen.getByRole("button", { name: /retry upload/i }));
+    await act(async () => {
+      emitTurnstileSuccess("token-2");
+    });
+    await flushAsyncWork();
+
+    expect(mocks.completeUpload).toHaveBeenCalledTimes(1);
+    expect(onBatchComplete).toHaveBeenLastCalledWith({ hadError: false });
+  });
+
+  it("does not flag a cancel during verification as a batch failure", async () => {
+    const onBatchComplete = vi.fn();
+    await dropFile(onBatchComplete);
+
+    // The row is still "Verifying" and the challenge is pending.
+    fireEvent.click(screen.getByTitle("Cancel"));
+
+    await act(async () => {
+      emitTurnstileError("600010");
+    });
+    await advance(1_000);
+    await act(async () => {
+      emitTurnstileError("600010");
+    });
+    await advance(2_000);
+    await act(async () => {
+      emitTurnstileError("600010");
+    });
+    await flushAsyncWork();
+
+    expect(onBatchComplete).toHaveBeenLastCalledWith({ hadError: false });
+  });
 });
