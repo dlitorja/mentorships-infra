@@ -76,7 +76,7 @@ export default defineConfig({
       // it; install it in the image and pin the version the repo's
       // Convex client uses. Bump together with `convex` in
       // package.json (see scripts/check-convex-version.mjs).
-      additionalPackages({ packages: ["convex@1.50.0"] }),
+      additionalPackages({ packages: ["convex@1.51.2"] }),
       // PR #4b-fix: sync the env vars the workspace-export task
       // reads. Without these, `process.env.NEXT_PUBLIC_CONVEX_URL`,
       // `CONVEX_HTTP_KEY`, and the B2 credentials are undefined at

@@ -45,7 +45,19 @@ function canViewMyFiles(user: UserLike): boolean {
 }
 
 /**
+ * Drive's canonical location is `/drive` on the platform origin (a Next.js
+ * multi-zone). Until `DRIVE_ZONE_URL` is configured for an environment, fall
+ * back to Drive's standalone domain so the link does not 404.
+ */
+const DRIVE_HREF =
+  process.env.NEXT_PUBLIC_DRIVE_PATH_ENABLED === "true"
+    ? "/drive"
+    : "https://drive.huckleberry.art";
+
+/**
  * Renders a link to the instructor/admin file drive when the user is authorized.
+ * A plain `<a>` is used for the cross-zone `/drive` target: Next.js `<Link>`
+ * would try to soft-navigate into a route owned by another deployment.
  */
 function MyFilesButton(): ReactElement | null {
   const { user, isLoaded } = useUser();
@@ -53,7 +65,7 @@ function MyFilesButton(): ReactElement | null {
   if (!canViewMyFiles(user)) return null;
   return (
     <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white hover:bg-white/10 uppercase tracking-wide text-xs">
-      <Link href="https://drive.huckleberry.art" target="_blank" rel="noopener noreferrer">My Files</Link>
+      <a href={DRIVE_HREF}>My Files</a>
     </Button>
   );
 }
@@ -94,9 +106,7 @@ function MobileMyFilesLink(): ReactElement | null {
   return (
     <SheetClose asChild>
       <a
-        href="https://drive.huckleberry.art"
-        target="_blank"
-        rel="noopener noreferrer"
+        href={DRIVE_HREF}
         className="text-base font-medium uppercase tracking-wide text-muted-foreground transition-colors hover:text-white"
       >
         My Files

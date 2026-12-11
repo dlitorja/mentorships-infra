@@ -1,6 +1,10 @@
 import { clerkClient } from "@clerk/nextjs/server";
+import { DRIVE_BASE_URL } from "@/lib/drive-urls";
 
-const APP_URL = process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "https://drive.huckleberry.art";
+// Invitation emails are opened outside the app, so the redirect must be an
+// absolute URL on the canonical `/drive` zone — never the zone's own
+// deployment hostname.
+const SIGN_UP_URL = `${DRIVE_BASE_URL}/sign-up`;
 
 export interface CreateHdClerkInvitationOptions {
   emailAddress: string;
@@ -50,7 +54,7 @@ async function getClerkApi() {
 export async function createHdClerkInvitation(
   options: CreateHdClerkInvitationOptions
 ): Promise<ClerkInvitationResult> {
-  const { emailAddress, role, redirectUrl = `${APP_URL}/sign-up`, expiresInDays, ignoreExisting } = options;
+  const { emailAddress, role, redirectUrl = SIGN_UP_URL, expiresInDays, ignoreExisting } = options;
 
   try {
     const client = await getClerkApi();

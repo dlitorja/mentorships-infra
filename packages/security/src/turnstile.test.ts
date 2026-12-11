@@ -3,6 +3,7 @@ import {
   verifyTurnstileToken,
   isTurnstileTokenValid,
   getClientIp,
+  classifyTurnstileFailure,
 } from "./turnstile";
 
 describe("turnstile", () => {
@@ -62,6 +63,7 @@ describe("turnstile", () => {
       const result = await verifyTurnstileToken("");
 
       expect(result.success).toBe(false);
+      expect(result.errorCodes).toEqual(["missing-input-response"]);
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
@@ -72,6 +74,7 @@ describe("turnstile", () => {
       const result = await verifyTurnstileToken("some_token");
 
       expect(result.success).toBe(false);
+      expect(result.errorCodes).toEqual(["missing-input-secret"]);
       expect(global.fetch).not.toHaveBeenCalled();
     });
 
@@ -95,6 +98,7 @@ describe("turnstile", () => {
       const result = await verifyTurnstileToken("token");
 
       expect(result.success).toBe(false);
+      expect(result.errorCodes).toEqual(["internal-error"]);
     });
 
     it("returns success=false when the response shape is unexpected", async () => {
@@ -105,6 +109,7 @@ describe("turnstile", () => {
       const result = await verifyTurnstileToken("token");
 
       expect(result.success).toBe(false);
+      expect(result.errorCodes).toEqual(["invalid-siteverify-response"]);
     });
 
     it("returns success=false when the action does not match the expected action", async () => {
@@ -121,6 +126,7 @@ describe("turnstile", () => {
 
       expect(result.success).toBe(false);
       expect(result.action).toBe("other-action");
+      expect(result.errorCodes).toEqual(["action-mismatch"]);
     });
 
     it("returns success=true when the action matches the expected action", async () => {
@@ -155,6 +161,60 @@ describe("turnstile", () => {
       });
 
       expect(await isTurnstileTokenValid("invalid")).toBe(false);
+    });
+  });
+
+  describe("classifyTurnstileFailure", () => {
+    it.each([
+      ["invalid-input-response", true],
+      ["timeout-or-duplicate", true],
+      ["internal-error", true],
+    ])("marks %s as retryable", (code, expected) => {
+      expect(classifyTurnstileFailure([code])).toEqual({
+        retryable: expected,
+        errorCodes: [code],
+      });
+    });
+
+    it.each([
+      "missing-input-secret",
+      "invalid-input-secret",
+      "missing-input-response",
+      "bad-request",
+      "action-mismatch",
+      "invalid-siteverify-response",
+    ])("marks %s as non-retryable", (code) => {
+      expect(classifyTurnstileFailure([code])).toEqual({
+        retryable: false,
+        errorCodes: [code],
+      });
+    });
+
+    it("treats unknown codes as non-retryable", () => {
+      expect(classifyTurnstileFailure(["something-new"])).toEqual({
+        retryable: false,
+        errorCodes: ["something-new"],
+      });
+    });
+
+    it("treats a missing/empty code list as non-retryable", () => {
+      expect(classifyTurnstileFailure(undefined)).toEqual({
+        retryable: false,
+        errorCodes: [],
+      });
+      expect(classifyTurnstileFailure([])).toEqual({
+        retryable: false,
+        errorCodes: [],
+      });
+    });
+
+    it("is retryable when any code is retryable", () => {
+      expect(
+        classifyTurnstileFailure(["invalid-input-secret", "timeout-or-duplicate"])
+      ).toEqual({
+        retryable: true,
+        errorCodes: ["invalid-input-secret", "timeout-or-duplicate"],
+      });
     });
   });
 
