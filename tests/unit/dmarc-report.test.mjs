@@ -120,6 +120,8 @@ describe("dmarc-report", () => {
       messages: 15,
       passed: 12,
       failed: 3,
+      // Every message has disposition "none"; passing mail must be counted.
+      dispositions: { none: 15, quarantine: 0, reject: 0 },
     });
     expect(summary.byDomain[0]).toMatchObject({
       domain: "mentorships.huckleberry.art",

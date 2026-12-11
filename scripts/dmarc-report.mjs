@@ -160,6 +160,14 @@ export function summarizeReports(reports) {
       byDomain.set(domain, entry);
       totals.messages += record.count;
       entry.messages += record.count;
+
+      // Count what the receiver did for every message, including passes:
+      // disposition totals describe delivery, not just failures.
+      const disposition = record.disposition.toLowerCase();
+      if (disposition in totals.dispositions) {
+        totals.dispositions[disposition] += record.count;
+      }
+
       if (record.dmarcPass) {
         totals.passed += record.count;
         entry.passed += record.count;
@@ -168,10 +176,6 @@ export function summarizeReports(reports) {
 
       totals.failed += record.count;
       entry.failed += record.count;
-      const disposition = record.disposition.toLowerCase();
-      if (disposition in totals.dispositions) {
-        totals.dispositions[disposition] += record.count;
-      }
       entry.failingSources.add(record.sourceIp);
 
       const key = `${record.sourceIp}|${record.headerFrom}`;
