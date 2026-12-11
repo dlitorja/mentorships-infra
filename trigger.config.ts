@@ -136,6 +136,23 @@ export default defineConfig({
         // opt-in block below, so it cannot drift from the dashboard value
         // (it was previously emitted twice).
         pushIfPresent("RESEND_API_KEY", process.env.RESEND_API_KEY);
+        // PageSpeed Insights key for the LCP monitor. The API returns
+        // `[SENSITIVE]` when the local template is copied verbatim; syncing
+        // that placeholder would make every PSI request 400, so skip it the
+        // same way NEXT_PUBLIC_URL is skipped.
+        const pageSpeedKey = process.env.PAGESPEED_API_KEY?.trim();
+        const pageSpeedPlaceholders = new Set([
+          "[SENSITIVE]",
+          "your_pagespeed_insights_key",
+        ]);
+        if (pageSpeedKey && !pageSpeedPlaceholders.has(pageSpeedKey)) {
+          emitted.push({ name: "PAGESPEED_API_KEY", value: pageSpeedKey });
+        }
+        // Non-secret LCP monitor configuration. Safe to sync when present;
+        // absent values leave the dashboard configuration untouched.
+        pushIfPresent("LCP_MONITOR_URLS", process.env.LCP_MONITOR_URLS);
+        pushIfPresent("LCP_ALERT_THRESHOLD_MS", process.env.LCP_ALERT_THRESHOLD_MS);
+        pushIfPresent("LCP_ALERT_EMAIL", process.env.LCP_ALERT_EMAIL);
         // Where the reconciliation job emails its drift report. Safe to
         // sync whenever present (not bucket configuration).
         pushIfPresent(
