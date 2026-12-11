@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTestQueryClient } from "tests/unit/test-utils";
-import { useUpdateInstructor } from "./use-update-instructor";
+import { updateInstructor, useUpdateInstructor } from "./use-update-instructor";
 
 /**
  * Saving an instructor only refreshed that instructor's own query, so the
@@ -77,5 +77,22 @@ describe("useUpdateInstructor", () => {
 
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["admin-instructors"] });
     expect(args.refetch).toHaveBeenCalled();
+  });
+
+  it("omits an empty slug so list/active flag edits can save", async () => {
+    await updateInstructor(
+      "inst_1",
+      { slug: "", isActive: false, isListed: false },
+      false
+    );
+
+    const fetchMock = vi.mocked(global.fetch);
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    const body = JSON.parse(String(init?.body));
+
+    expect(body.slug).toBeUndefined();
+    expect(body.isActive).toBe(false);
+    expect(body.isListed).toBe(false);
+    expect(body.deactivateProducts).toBe(false);
   });
 });
