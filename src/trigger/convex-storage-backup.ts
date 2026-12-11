@@ -36,6 +36,7 @@ import {
   getConvexCloudUrl,
   type ConvexStorageInventoryBlob,
 } from "./lib/convexStorageInventory";
+import { normalizeSha256 } from "./lib/sha256";
 
 /**
  * Daily Convex Storage → B2 sync.
@@ -414,18 +415,22 @@ async function backUpBlob(args: {
   previous: ConvexStorageManifestBlob | undefined;
 }): Promise<ConvexStorageManifestBlob> {
   const { blob, client, bucket, workDir, deployment, previous } = args;
-  const sha256 = blob.sha256.trim().toLowerCase();
-  const key = storageBlobKey(sha256);
+  const metadataSha256 = normalizeSha256(blob.sha256);
   const status = storageBlobStatus(blob);
-  const head = await headObject(client, bucket, key);
   const nowIso = new Date().toISOString();
 
-  if (head.exists && head.size === blob.size) {
+  // When Convex gives us a hash, reuse its content-addressed object without
+  // downloading the blob again.
+  let head = metadataSha256
+    ? await headObject(client, bucket, storageBlobKey(metadataSha256))
+    : null;
+
+  if (metadataSha256 && head?.exists && head.size === blob.size) {
     return {
       ...blob,
-      sha256,
+      sha256: metadataSha256,
       status,
-      b2Key: key,
+      b2Key: storageBlobKey(metadataSha256),
       alreadyBackedUp: true,
       backedUpAt: previous?.backedUpAt ?? nowIso,
     };
@@ -435,19 +440,39 @@ async function backUpBlob(args: {
     throw new Error("Convex returned no download URL for this blob");
   }
 
-  const path = join(workDir, `${sha256}.blob`);
+  // Legacy `_storage` rows have no sha256, so it has to come from the bytes.
+  // Use the stable storage id for the temp filename; the key is only known
+  // after the download in this path.
+  const path = join(workDir, `${blob.storageId}.blob`);
   await downloadToFile(blob.url, path);
   const actual = await sha256File(path);
-  if (actual !== sha256) {
+  if (metadataSha256 && actual !== metadataSha256) {
     throw new Error(
-      `sha256 mismatch: Convex metadata ${sha256}, downloaded bytes ${actual}`
+      `sha256 mismatch: Convex metadata ${metadataSha256}, downloaded bytes ${actual}`
     );
   }
+
+  const sha256 = metadataSha256 ?? actual;
+  const key = storageBlobKey(sha256);
   const info = await stat(path);
   if (info.size !== blob.size) {
     throw new Error(
       `size mismatch: Convex metadata ${blob.size}, downloaded ${info.size}`
     );
+  }
+
+  if (!head) {
+    head = await headObject(client, bucket, key);
+  }
+  if (head.exists && head.size === info.size) {
+    return {
+      ...blob,
+      sha256,
+      status,
+      b2Key: key,
+      alreadyBackedUp: true,
+      backedUpAt: previous?.backedUpAt ?? nowIso,
+    };
   }
 
   await client.send(
