@@ -101,6 +101,8 @@ import type * as sessionNotifications from "../sessionNotifications.js";
 import type * as sessionPacks from "../sessionPacks.js";
 import type * as sessions from "../sessions.js";
 import type * as storageCounter from "../storageCounter.js";
+import type * as storageInventory from "../storageInventory.js";
+import type * as storageRestore from "../storageRestore.js";
 import type * as stripeFailedPayments from "../stripeFailedPayments.js";
 import type * as studentInvitations from "../studentInvitations.js";
 import type * as studentOnboarding from "../studentOnboarding.js";
@@ -219,6 +221,8 @@ declare const fullApi: ApiFromModules<{
   sessionPacks: typeof sessionPacks;
   sessions: typeof sessions;
   storageCounter: typeof storageCounter;
+  storageInventory: typeof storageInventory;
+  storageRestore: typeof storageRestore;
   stripeFailedPayments: typeof stripeFailedPayments;
   studentInvitations: typeof studentInvitations;
   studentOnboarding: typeof studentOnboarding;
