@@ -1,7 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyWebhook } from "@clerk/nextjs/webhooks";
+import { fetchAction } from "convex/nextjs";
+import { api } from "@/convex/_generated/api";
 import { inngest } from "@/inngest/client";
 import { convexServerCall } from "@/lib/convex-server-call";
+
+/**
+ * Roles that Huckleberry Drive invitations can carry. A platform
+ * `user.created` event only needs the Drive invitation handoff for these;
+ * student signups have no Drive invitation.
+ */
+const DRIVE_INVITE_ROLES = new Set(["instructor", "admin", "video_editor"]);
+
+/**
+ * After the Drive multi-zone switched to the platform Clerk instance, Drive
+ * invitations are created in the platform instance. Clerk delivers
+ * `user.created` to this endpoint, so accept the pending `hdInvitations` row
+ * here: without it the invited person has a Clerk account but no Drive
+ * `users` row and sees "No access".
+ *
+ * This is inert until `CONVEX_WEBHOOK_SECRET` is set on the platform project
+ * (same value the Convex deployment verifies). A failure is logged and never
+ * fails the webhook: platform user creation must not depend on Drive.
+ */
+async function acceptDriveInvitation(params: {
+  userId: string;
+  email: string;
+  role: string | undefined;
+  firstName: string | null | undefined;
+  lastName: string | null | undefined;
+}): Promise<void> {
+  const webhookSecret = process.env.CONVEX_WEBHOOK_SECRET;
+  if (!webhookSecret || !params.role || !DRIVE_INVITE_ROLES.has(params.role)) {
+    return;
+  }
+
+  try {
+    const result = await fetchAction(api.hdInvitations.acceptHdInvitationFromClerk, {
+      email: params.email,
+      clerkUserId: params.userId,
+      webhookSecret,
+      firstName: params.firstName ?? undefined,
+      lastName: params.lastName ?? undefined,
+    });
+    if (!result.success && result.reason !== "no_pending_invitation") {
+      console.warn(
+        "[webhook/clerk] Drive invitation was not accepted:",
+        result.reason
+      );
+    }
+  } catch (error) {
+    console.error("[webhook/clerk] Drive invitation acceptance failed:", error);
+  }
+}
 
 interface ClerkUserEventData {
   id: string;
@@ -78,6 +129,14 @@ export async function POST(req: NextRequest) {
       }
 
       const normalizedEmail = email.toLowerCase().trim();
+
+      await acceptDriveInvitation({
+        userId,
+        email: normalizedEmail,
+        role,
+        firstName,
+        lastName,
+      });
 
       // If the invited Clerk user carries an instructorId in public metadata
       // (set by the admin dashboard invitation flow), link the real Clerk

@@ -102,12 +102,50 @@ Staging has its own Clerk instance (`pk_test_`) and Convex deployment. To mount
 Until then the staging build leaves `DRIVE_ZONE_URL` unset and `/drive` is not
 mounted there.
 
-## Account inventory (no migration performed)
+## Clerk key swap (operator)
 
-Drive's development instance users were compared by email with the platform
-production instance. Exact matches, Drive-only users, and ambiguous aliases are
-listed in the PR that introduced this runbook. **No user was created, merged,
-deleted, or migrated.** After Drive switches to the platform instance, a
-Drive-only user cannot sign in until a platform account exists and their Convex
-`users` row is linked (or a fresh invite is issued). Dee must confirm that list
-before any migration.
+**Project:** `mentorships-infra-huckleberry-drive`. **Scope:** Preview first;
+Production only in the cutover window. Values are never committed or pasted
+into chat.
+
+Set on the Drive project in the matching environment, copying from
+`mentorships-infra-platform`:
+
+- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
+- `CLERK_SECRET_KEY` (operator only)
+- `CLERK_JWT_ISSUER_DOMAIN`
+- `CLERK_FRONTEND_API_URL` (Preview; platform Preview frontend API URL)
+- `NEXT_PUBLIC_CLERK_DOMAIN` (legacy; platform frontend API host)
+
+Then redeploy the Drive deployment in that environment.
+
+**Preview caveat:** platform Preview currently uses the **development** Clerk
+instance (`major-sparrow-1`). Migrated production accounts do not exist in that
+instance, so Preview can prove the mount and the shared-session mechanics with
+a development test account, but it cannot show a migrated production user's
+files. Migrated-data verification belongs to Production, or to a separate
+preview pass that deliberately uses the **production** keys (which would not
+share a session with platform Preview).
+
+## Invitations after the swap
+
+Drive invitations are created in whichever Clerk instance Drive uses. After the
+swap that is the platform instance, so the platform Clerk webhook
+(`apps/platform/app/api/webhooks/clerk`) must accept the pending
+`hdInvitations` row when the invited person is created. The route now calls
+`acceptHdInvitationFromClerk` for `instructor`, `admin`, and `video_editor`
+signups. It is inert until `CONVEX_WEBHOOK_SECRET` is set on the platform
+project (same value the Convex deployment verifies); a failure is logged and
+does not fail platform user creation.
+
+## Account inventory
+
+Drive's development-instance users were compared by email with the platform
+production instance. Exact matches, Drive-only users, and aliases are tracked
+**privately in Linear HUC-205** (no account emails in this public repo).
+
+Current state (2026-12-10): all 10 Drive accounts have a disposition — five
+exact-email merges, one identity merge, and four migrations. The four migrated
+platform accounts exist and their Convex `users` rows are dual-linked
+(`userId` = the stable Drive data key, `clerkId` = the new platform Clerk id).
+No old Drive Clerk user was deleted; the old instance is the rollback source.
