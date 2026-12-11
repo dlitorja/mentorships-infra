@@ -406,7 +406,7 @@ export const convexStorageBackup = schedules.task({
   },
 });
 
-async function backUpBlob(args: {
+export async function backUpBlob(args: {
   blob: ConvexStorageInventoryBlob;
   client: S3Client;
   bucket: string;
@@ -444,60 +444,66 @@ async function backUpBlob(args: {
   // Use the stable storage id for the temp filename; the key is only known
   // after the download in this path.
   const path = join(workDir, `${blob.storageId}.blob`);
-  await downloadToFile(blob.url, path);
-  const actual = await sha256File(path);
-  if (metadataSha256 && actual !== metadataSha256) {
-    throw new Error(
-      `sha256 mismatch: Convex metadata ${metadataSha256}, downloaded bytes ${actual}`
-    );
-  }
+  try {
+    await downloadToFile(blob.url, path);
+    const actual = await sha256File(path);
+    if (metadataSha256 && actual !== metadataSha256) {
+      throw new Error(
+        `sha256 mismatch: Convex metadata ${metadataSha256}, downloaded bytes ${actual}`
+      );
+    }
 
-  const sha256 = metadataSha256 ?? actual;
-  const key = storageBlobKey(sha256);
-  const info = await stat(path);
-  if (info.size !== blob.size) {
-    throw new Error(
-      `size mismatch: Convex metadata ${blob.size}, downloaded ${info.size}`
-    );
-  }
+    const sha256 = metadataSha256 ?? actual;
+    const key = storageBlobKey(sha256);
+    const info = await stat(path);
+    if (info.size !== blob.size) {
+      throw new Error(
+        `size mismatch: Convex metadata ${blob.size}, downloaded ${info.size}`
+      );
+    }
 
-  if (!head) {
-    head = await headObject(client, bucket, key);
-  }
-  if (head.exists && head.size === info.size) {
+    if (!head) {
+      head = await headObject(client, bucket, key);
+    }
+    if (head.exists && head.size === info.size) {
+      return {
+        ...blob,
+        sha256,
+        status,
+        b2Key: key,
+        alreadyBackedUp: true,
+        backedUpAt: previous?.backedUpAt ?? nowIso,
+      };
+    }
+
+    await client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: createReadStream(path),
+        ContentLength: info.size,
+        ContentType: blob.contentType || "application/octet-stream",
+        Metadata: {
+          sha256,
+          storageId: blob.storageId,
+          deployment,
+        },
+      })
+    );
+
     return {
       ...blob,
       sha256,
       status,
       b2Key: key,
-      alreadyBackedUp: true,
-      backedUpAt: previous?.backedUpAt ?? nowIso,
+      alreadyBackedUp: false,
+      backedUpAt: nowIso,
     };
+  } finally {
+    // Bound disk usage: legacy blobs are downloaded one at a time.
+    await rm(path, { force: true }).catch(() => {});
   }
 
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: createReadStream(path),
-      ContentLength: info.size,
-      ContentType: blob.contentType || "application/octet-stream",
-      Metadata: {
-        sha256,
-        storageId: blob.storageId,
-        deployment,
-      },
-    })
-  );
-
-  return {
-    ...blob,
-    sha256,
-    status,
-    b2Key: key,
-    alreadyBackedUp: false,
-    backedUpAt: nowIso,
-  };
 }
 
 async function putJson(
