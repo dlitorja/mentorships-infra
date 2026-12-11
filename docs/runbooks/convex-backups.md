@@ -45,7 +45,7 @@ hide marker and keeps billing the bytes.
 | `B2_REGION` / `WORKSPACE_STORAGE_BUCKET_REGION` | Defaults to `us-east-005`. |
 | `CONVEX_BACKUP_ALERT_EMAIL` | Optional. Failure alerts go here via Resend. |
 
-The task is built with `additionalPackages({ packages: ["convex@1.50.0"] })`
+The task is built with `additionalPackages({ packages: ["convex@1.51.2"] })`
 so the CLI exists in the Trigger image. Bump that pin together with
 `convex` in `package.json` (`scripts/check-convex-version.mjs` enforces
 one version in the workspace).

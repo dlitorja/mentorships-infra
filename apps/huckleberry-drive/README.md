@@ -35,9 +35,26 @@ The easiest way to deploy your Next.js app is to use the [Vercel Platform](https
 
 ### Environment Variables
 
-Required environment variables for production:
-- `CLERK_SECRET_KEY` - Clerk secret key
-- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` - Clerk publishable key
-- `CLERK_JWT_ISSUER_DOMAIN` - Must be set to `https://epic-rhino-31.clerk.accounts.dev` for the Huckleberry Drive development instance
+Huckleberry Drive is deployed as a Next.js multi-zone under
+`https://mentorships.huckleberry.art/drive`. `basePath` is set to `/drive`.
+
+Required environment variables (names only — values come from the owning
+dashboard):
+
+- `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` — must be the keys
+  of the **Huckleberry Art Mentorships** Clerk instance (the same instance
+  apps/platform uses), not a Drive-specific instance.
+- `NEXT_PUBLIC_DRIVE_CANONICAL_ORIGIN` — origin that hosts the zone, e.g.
+  `https://mentorships.huckleberry.art`. Direct visits to the zone's own
+  deployment hostnames redirect here.
+- `NEXT_PUBLIC_DRIVE_BASE_URL` — optional absolute zone base URL. Defaults to
+  `${NEXT_PUBLIC_DRIVE_CANONICAL_ORIGIN}/drive`.
+- `NEXT_PUBLIC_TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY`
+
+`apps/platform` proxies `/drive/*` to this deployment. Set `DRIVE_ZONE_URL` on
+the platform project to the Drive **branch/deployment alias** (no trailing
+slash). Do not use `drive.huckleberry.art` or
+`mentorships-infra-huckleberry-drive.vercel.app`: those hostnames redirect to
+`/drive`, and the platform build rejects them to avoid a rewrite/redirect loop.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

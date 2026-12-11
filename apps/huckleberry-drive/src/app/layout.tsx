@@ -5,6 +5,7 @@ import { auth } from "@clerk/nextjs/server";
 import { fetchAction } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import { LayoutClient } from "@/components/layout-client";
+import { driveClerkProviderProps } from "@/lib/clerk-urls";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -31,10 +32,7 @@ export default async function RootLayout({
 
   if (!userId) {
     return (
-      <ClerkProvider
-        signInUrl="/sign-in"
-        signUpUrl="/sign-up"
-      >
+      <ClerkProvider {...driveClerkProviderProps}>
         <html lang="en">
           <body
             className={`${geistSans.variable} ${geistMono.variable} antialiased`}
@@ -70,10 +68,7 @@ export default async function RootLayout({
   }
 
   return (
-    <ClerkProvider
-      signInUrl="/sign-in"
-      signUpUrl="/sign-up"
-    >
+    <ClerkProvider {...driveClerkProviderProps}>
       <html lang="en">
         <body
           className={`${geistSans.variable} ${geistMono.variable} antialiased`}

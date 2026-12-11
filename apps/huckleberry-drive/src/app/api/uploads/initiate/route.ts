@@ -6,7 +6,7 @@ import { initiateMultipartUpload, abortMultipartUpload, MAX_MULTIPART_UPLOAD_BYT
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import { isAllowedContentType } from "@/lib/limits";
-import { isTurnstileTokenValid, getClientIp } from "@mentorships/security";
+import { verifyTurnstileToken, classifyTurnstileFailure, getClientIp } from "@mentorships/security";
 
 interface User {
   userId: string;
@@ -68,13 +68,29 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const ip = getClientIp(request);
-    const isValid = await isTurnstileTokenValid(turnstileToken, {
+    const verification = await verifyTurnstileToken(turnstileToken, {
       remoteIp: ip,
       action: "upload-initiate",
     });
-    if (!isValid) {
+    if (!verification.success) {
+      // Never log the token itself. The error codes distinguish a transient
+      // challenge failure (retry with a fresh token) from a configuration
+      // problem (wrong secret/sitekey/action), which the old boolean-only
+      // check could not tell apart.
+      const failure = classifyTurnstileFailure(verification.errorCodes);
+      console.warn("Turnstile verification failed for upload initiate", {
+        action: "upload-initiate",
+        errorCodes: failure.errorCodes,
+        retryable: failure.retryable,
+        hostname: verification.hostname,
+      });
       return NextResponse.json(
-        { error: "Turnstile verification failed" },
+        {
+          error: "Turnstile verification failed",
+          code: "turnstile-verification-failed",
+          retryable: failure.retryable,
+          details: { turnstileErrorCodes: failure.errorCodes },
+        },
         { status: 401 }
       );
     }
