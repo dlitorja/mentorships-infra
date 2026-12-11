@@ -230,22 +230,256 @@ Dee explicitly approved).
 If the drill fails, fix the script and re-run on staging. Do not write a
 production procedure around an unproven path.
 
-## Production restore gate
+## Production restore procedure (B2 → Convex Storage)
 
-**The production restore procedure is deliberately not written yet.**
-It is blocked on the staging drill above. When the drill passes, add a
-section here that covers:
+**Status:** the **blob-only path is drill-proven** on staging
+(`hardy-alligator-227`, 2026-12-11: 119/119 referenced blobs uploaded,
+159,952,046 bytes, 0 failures, 119/119 URLs verified). The
+**document-remap step is implemented and unit-tested but has NOT been
+run end-to-end in a full remap drill.** Treat the remap phase as
+unproven until the follow-up drill in
+[Full remap drill](#full-remap-drill-follow-up) passes.
 
-- Dee's explicit incident approval and the rollback owner;
-- a fresh native backup immediately before the restore;
-- write freeze / announcement window;
-- `--scope referenced` dry-run review, then apply;
-- post-restore page checks and `/api/health` commit verification after
-  any env redeploy;
-- how the old storage ids are retired (a separate, approved cleanup).
+This procedure is for a real production incident on
+`fine-bulldog-260`. It is not a staging exercise and it is not approval
+to run a restore. Dee must give explicit go-ahead for each incident.
 
-Until then, if production needs a file restore, use the native Convex
-backup first and escalate to Dee before running the B2 script.
+### 1. When to use it — and when not to
+
+Use this procedure when:
+
+- Convex Storage file bytes on production `fine-bulldog-260` are lost
+  or corrupt, and the documents that reference them still exist or will
+  be restored separately.
+- The loss is older than the native Convex backup window, or the native
+  backup itself is unavailable/corrupt, or the native backup does not
+  contain the affected files.
+
+Do **not** use it when:
+
+- A native Convex backup within the retention window covers the loss.
+  Use the native restore first; it preserves storage ids and document
+  ids and needs no remap.
+- The loss is limited to documents, not file bytes. Restore documents
+  first; if that restore came from a native ZIP, its storage ids are
+  already preserved.
+- The request is really an orphan cleanup or a storage migration. Those
+  are separate, approved operations. This procedure never deletes old
+  blobs.
+
+Decision rule: **native first when it covers the loss; B2 when it does
+not.** The full decision tree is above.
+
+### 2. Preconditions and safety gates
+
+Complete every item before touching production. If any item fails,
+stop and escalate to Dee.
+
+1. **Incident approval.** Dee has explicitly approved this production
+   restore and named the rollback owner. “The backup exists” is not
+   approval.
+2. **Scope and write freeze.** Announce the window and freeze writes
+   that could race the remap (admin edits to instructor images,
+   workspace uploads, or storage deletes). Record the freeze start.
+3. **Fresh native backup first, if possible.** Take a Convex dashboard
+   backup immediately before the restore, with file storage included,
+   or run the `convex-database-backup` task. Record the backup id and
+   time. Do not wipe or replace production data without this fresh
+   copy.
+4. **B2 manifest present and intact.** Confirm the latest manifest at:
+   - bucket: `mentorship-workspace-storage`
+   - key: `convex-storage-backup/manifests/fine-bulldog-260/latest.json`
+   - bytes: `convex-storage-backup/sha256/`
+
+   The current Dec 10 manifest is an `entries` object with 359 members;
+   `scripts/restore-convex-storage.mjs` reads it via the adapter added
+   in commit `8c8e717`. Do not rewrite or re-upload the manifest. The
+   dry-run must print the manifest count line, for the Dec 10 manifest:
+   `Manifest entries: 359; cohort null (referenced): 119; A/B/C/E (orphan): 240`.
+5. **Deploy key and permissions.** Use a production-scoped key for
+   `fine-bulldog-260` only. It needs:
+   - `deployment:deploy`
+   - `deployment:data:view`
+   - `deployment:data:write`
+   - `deployment:functions:runInternalMutations`
+   - `deployment:functions:runInternalQueries`
+
+   `deployment:env:view` is not required. Never use a staging key for
+   production, and never print or paste the key.
+6. **Staging validation status.** The blob-only drill has passed. The
+   full remap drill has **not** passed. A production restore is
+   therefore approved with that residual risk acknowledged, and the
+   remap verification below is mandatory before announcing recovery.
+7. **Dry-run review.** Run the B2 coverage dry-run and read the output
+   with the rollback owner:
+
+   ```bash
+   B2_KEY_ID=<b2-key-id> \
+   B2_APPLICATION_KEY=<b2-application-key> \
+   WORKSPACE_STORAGE_BUCKET_NAME=mentorship-workspace-storage \
+   node scripts/restore-convex-storage.mjs \
+     --manifest-deployment fine-bulldog-260 \
+     --target-deployment fine-bulldog-260 \
+     --scope referenced \
+     --dry-run \
+     --out /tmp/opencode/convex-storage-prod-restore
+   ```
+
+   Expected shape: `Selected blobs: <count> (<bytes>)`,
+   `B2 coverage check: OK`, and no `MISSING B2 copy`. The Dec 11 drill
+   baseline was **119 referenced blobs / 159,952,046 bytes**; use the
+   count from the current manifest, not the baseline, if storage has
+   grown. Do not proceed if any selected blob is missing or
+   size-mismatched.
+
+### 3. Blob restore — proven by the staging drill
+
+This phase only uploads bytes to Convex Storage. It does not patch
+documents.
+
+```bash
+CONVEX_DEPLOY_KEY=<production-fine-bulldog-260-key> \
+B2_KEY_ID=<b2-key-id> \
+B2_APPLICATION_KEY=<b2-application-key> \
+WORKSPACE_STORAGE_BUCKET_NAME=mentorship-workspace-storage \
+node scripts/restore-convex-storage.mjs \
+  --manifest-deployment fine-bulldog-260 \
+  --target-deployment fine-bulldog-260 \
+  --scope referenced \
+  --upload-only \
+  --apply \
+  --verify-urls \
+  --out /tmp/opencode/convex-storage-prod-restore
+```
+
+Inputs:
+
+- `--manifest-deployment fine-bulldog-260` selects the latest manifest.
+  Use `--date YYYY-MM-DD` with the same flag for a dated manifest, or
+  `--manifest <exact-key>` for a specific object.
+- `--target-deployment fine-bulldog-260` is the production deployment.
+  No `--allow-deployment-mismatch` is needed for a production-to-
+  production restore.
+- `--scope referenced` restores the live reference set. `--scope all`
+  is only for a full storage rebuild and needs separate approval.
+
+Expected output:
+
+- `Selected blobs: <count> (<bytes>)`
+- `B2 coverage check: OK`
+- `Upload-only drill: <count> blob(s) uploaded; no documents were remapped.`
+- `Verified <count> re-uploaded blob URL(s)`
+- Mapping file under `--out` (`mapping.json`)
+
+Any non-zero exit, `MISSING B2 copy`, sha256/size mismatch, upload
+failure, or URL verification failure is a stop condition. Do not run
+the remap phase.
+
+### 4. Document remap — designed, NOT yet drill-proven
+
+This phase re-points every known document/field from the old storage
+ids to the new production storage ids produced by the blob phase. It
+uses the mapping file, so it does **not** re-upload blobs.
+
+```bash
+CONVEX_DEPLOY_KEY=<production-fine-bulldog-260-key> \
+B2_KEY_ID=<b2-key-id> \
+B2_APPLICATION_KEY=<b2-application-key> \
+WORKSPACE_STORAGE_BUCKET_NAME=mentorship-workspace-storage \
+node scripts/restore-convex-storage.mjs \
+  --mapping /tmp/opencode/convex-storage-prod-restore/mapping.json \
+  --target-deployment fine-bulldog-260 \
+  --apply \
+  --verify-urls
+```
+
+What it changes (`convex/storageRestore.ts`, `applyStorageIdRemap`):
+
+- `instructors.profileImageStorageId` + `profileImageUrl`
+- `instructors.portfolioImageStorageIds` + `portfolioImages`
+- `studentResults.imageStorageId` + `imageUrl`
+- `instructorResources.storageId`
+- `workspaceMessages.storageId` + embedded `/api/storage/<id>` URLs
+- `workspaceImages.storageId` + `imageUrl`
+- `workspaceNoteComments.storageId` + embedded URLs
+- `workspaceNotes.content` embedded URLs
+- `fileUploads.storageId`
+- `studentOnboardingSubmissions.imageStorageIds`
+- `studentOnboardingUploadRecords.storageIds`
+
+The remap is idempotent: rerunning it for the same mapping skips rows
+that already point at the new id. The script has no separate
+remap-only dry-run flag; the preflight is the upload-only dry-run plus
+the staging full remap drill (not yet run).
+
+Expected output:
+
+- `Remapping <count> storage id(s)`
+- one line per mapping: `<old> → <new>: <n> reference(s) patched`
+- `Verified <count> restored blob URL(s)`
+- `Restore complete: <count> blob(s) uploaded, <n> reference(s) patched.`
+
+The “uploaded” wording is script output; mapping mode skips the upload
+loop. The reference count is the real remap signal.
+
+### 5. Post-restore verification
+
+Do not announce recovery until all checks pass.
+
+1. **URLs:** `--verify-urls` must report every restored URL as
+   `Verified`, with no `NO URL` or non-200 responses.
+2. **Instructor surfaces:** open an affected instructor profile and
+   confirm the profile image and portfolio images render.
+3. **Student results:** open an affected student result image.
+4. **Workspace surfaces:** open a workspace resource, a chat image/file,
+   and a note image/attachment.
+5. **Counts:** compare the dry-run count with the manifest. The Dec 11
+   baseline is **119 referenced blobs**; the full backup is **359
+   blobs** (including orphans). If the current manifest has more
+   referenced blobs, expect the larger count.
+6. **Storage state:** the new blobs exist in the Convex dashboard file
+   storage; old blobs are still present and must not be deleted as part
+   of this restore.
+7. **Health:** after any environment redeploy, verify `/api/health`
+   serves the expected commit and reports healthy.
+
+Record the manifest key, mapping file, counts, timings, pages checked,
+and the rollback owner’s sign-off.
+
+### 6. Failure handling and rollback
+
+- **Stop at the first failed step.** Do not continue to the next phase.
+- **Blob phase fails partway:** rerun the same upload-only command with
+  the same `--out`; the mapping file lets it skip already-uploaded
+  blobs and resume the rest. Do not switch to a different manifest or
+  key.
+- **Remap phase fails partway:** stop writes and rerun the mapping-only
+  command with the same mapping. The remap is idempotent, so already
+  patched rows are skipped and remaining rows are retried.
+- **Remap verification fails:** do not announce recovery. Retain the
+  mapping and old blobs, take a fresh native backup, and investigate
+  the failing references. The script has no automatic reverse remap;
+  use the native backup/snapshot for row rollback and engineering
+  review for any manual repair.
+- **Never** delete old blobs, run `--replace-all`, or wipe production
+  data during recovery. Orphan cleanup is a separate, Dee-approved
+  operation after the Postgres/Drizzle cross-check.
+- If a fresh native backup exists, it is the primary rollback for
+  documents. B2 is the file-byte recovery source.
+
+### 7. Full remap drill follow-up
+
+The blob-only drill does not prove document remapping. Run a full remap
+drill on staging once staging holds documents with the same ids as the
+production manifest (a dedicated preview, a redacted copy, or a
+shared-staging import Dee explicitly approves).
+
+- Candidate cadence: **quarterly recovery drills starting 2027-04-01**.
+- Until that drill passes, treat Section 4 as designed and
+  unit-tested, not end-to-end proven.
+- After the drill, update this runbook with the observed counts,
+  timings, failures, and any command/flag changes, and re-validate the
+  production procedure before relying on it in an incident.
 
 ## Orphan report and deletion approval
 
