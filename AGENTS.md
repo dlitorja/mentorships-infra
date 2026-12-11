@@ -88,7 +88,8 @@ When deploying:
 - CI deploys must have all required secrets (`CONVEX_HTTP_KEY`, `B2_KEY_ID`, `B2_APPLICATION_KEY`, `B2_ENDPOINT`, `DAILY_API_KEY`, `RESEND_API_KEY`, `CONVEX_TRIGGER_CALLBACK_SECRET`, etc.) in the deploy environment.
 - Local deploys from a developer machine will only push the secrets that are present in their `.env.local`. Production secrets are not overwritten by missing local values.
 - **`NEXT_PUBLIC_URL` is validated, not passed through.** It is the base for every link in every email a task sends, and the CLI loads `.env.local` into `process.env` before deploying — so a deploy from a checkout whose `.env.local` is the redacted template pushed `NEXT_PUBLIC_URL="[SENSITIVE]"` into production and every email shipped `[SENSITIVE]/auth-redirect?…` (unclickable in every mail client). `syncEnvVars` now skips any value that is not an absolute http(s) URL (warning + dashboard value kept), and `getBaseUrl()` in `packages/emails/src/send.ts` throws rather than returning an unusable base, so a bad value fails the sending task loudly instead of emailing a dead link. Validation lives in `packages/emails/src/base-url.ts`.
-- To validate a deploy without actually deploying: `npx trigger.dev@4.5.15 deploy --dry-run` (must match the installed `@trigger.dev/sdk` version).
+- To validate a deploy without actually deploying: `npx trigger.dev@4.9.6 deploy --dry-run` (must match the installed `@trigger.dev/sdk` version, pinned exactly in `package.json`).
+- Staging-first deploy procedure, the short-lived deploy key, and the env-sync guardrails live in `docs/runbooks/trigger-deploy.md`. `trigger deploy` defaults to **prod** when no key/env is supplied, so always pass `--env staging` for the first deploy.
 
 Required env vars for the recording pipeline tasks (`transfer-daily-recording-to-b2`, `send-recording-retention-warning-page`):
 - `NEXT_PUBLIC_CONVEX_URL` (Convex deployment URL)
@@ -137,9 +138,9 @@ Current known version snapshots (verify before relying on these):
 | `@clerk/nextjs` (web) | `^6.36.5` | `7.6.4` | Major version behind; upgrade separately. |
 | `convex` | `^1.50.0` | `1.50.0` | Aligned across root, `apps/platform`, `apps/marketing`, `apps/huckleberry-drive` (was 1.43 / 1.45 / 1.46 split). |
 | `@supabase/supabase-js` | `^2.81.1` | `2.111.0` | Minor update available. |
-| `@trigger.dev/sdk` | `^4.5.9` | `4.5.9` | Aligned with Node 24 bump; older `4.4.6` lacked `node-24` runtime type. |
-| `@trigger.dev/build` | `^4.5.9` | `4.5.9` | Aligned with Node 24 bump. |
-| `@trigger.dev/cli` | not installed | `3.3.12` | Not currently in project; add if needed. |
+| `@trigger.dev/sdk` | `4.9.6` | `4.9.7` | Pinned exactly. 4.9.6 ships the Node.js December 2026 security releases (Node 24.24.0 on `node-24`), fixing a high-severity HTTP/2 use-after-free. Bump the OTEL log exporter with it. |
+| `@trigger.dev/build` | `4.9.6` | `4.9.7` | Pinned exactly; keep in lockstep with the SDK. |
+| `trigger.dev` CLI | not installed | `4.9.7` | Run via `npx trigger.dev@4.9.6`. `@trigger.dev/cli@3.3.12` is the legacy package and is not used. Deploy-only auth keys are short-lived; see `docs/runbooks/trigger-deploy.md`. |
 
 When an upgrade is needed:
 1. Update the relevant `package.json`.
