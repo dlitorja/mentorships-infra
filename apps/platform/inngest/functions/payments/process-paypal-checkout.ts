@@ -4,6 +4,7 @@ import { convexServerCall } from "@/lib/convex-server-call";
 import { sendEmail } from "@/lib/email";
 import { reportInfo } from "@/lib/observability";
 import { sendOpsAlert } from "@/lib/ops-alerts";
+import { purchaseConfirmationFailureContext } from "@/lib/purchase-confirmation-alert";
 import { createSignInUrlForUser } from "@/lib/clerk-magic-links";
 import { onboardingFlow } from "../onboarding";
 import {
@@ -423,11 +424,12 @@ export const processPayPalCheckout = inngest.createFunction(
           source: "inngest:process-paypal-checkout",
           entityId: orderId,
           dedupeKey: `email.purchase_confirmation.failed:${orderId}`,
-          context: {
+          context: purchaseConfirmationFailureContext({
             orderId,
             provider: "paypal",
-            error: "error" in res ? res.error : res.reason ?? null,
-          },
+            email,
+            errorReason: "error" in res ? res.error : res.reason ?? null,
+          }),
         });
       }
 

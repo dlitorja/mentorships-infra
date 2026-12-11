@@ -5,6 +5,7 @@ import { stripe } from "@/lib/stripe";
 import { sendEmail } from "@/lib/email";
 import { reportError, reportInfo } from "@/lib/observability";
 import { sendOpsAlert } from "@/lib/ops-alerts";
+import { purchaseConfirmationFailureContext } from "@/lib/purchase-confirmation-alert";
 import { createSignInUrlForUser } from "@/lib/clerk-magic-links";
 import { onboardingFlow } from "../onboarding";
 import {
@@ -582,11 +583,12 @@ export const processStripeCheckout = inngest.createFunction(
           source: "inngest:process-stripe-checkout",
           entityId: orderId,
           dedupeKey: `email.purchase_confirmation.failed:${orderId}`,
-          context: {
+          context: purchaseConfirmationFailureContext({
             orderId,
             provider: "stripe",
-            error: "error" in res ? res.error : res.reason ?? null,
-          },
+            email,
+            errorReason: "error" in res ? res.error : res.reason ?? null,
+          }),
         });
       }
 
