@@ -29,11 +29,15 @@ node scripts/dmarc-report.mjs /tmp/dmarc-reports --json > /tmp/dmarc-summary.jso
 
 Output: per-domain pass/fail counts, disposition counts, and a table of failing
 source IPs with the DKIM/SPF domains seen. Unit tests live in
-`tests/unit/dmarc-report.test.mjs`.
+`tests/unit/dmarc-report.test.mjs`. Truncated or unrelated XML files are
+skipped with a named warning; if every file is unreadable the command exits
+non-zero instead of printing a zero-traffic summary.
 
 Read it as:
 
-- **Pass rate** is per message, not per report. `passed / messages`.
+- **Pass rate** is per message, not per report (`passed / messages`), and it
+  uses the receiver's `policy_evaluated` outcome — the same result their DMARC
+  engine acted on. Raw DKIM/SPF entries are shown only to explain a failure.
 - **Failing sources** are the decision input. A failing source that is a known
   provider with a misconfigured subdomain is a fix; an unknown IP is abuse.
 - **Dispositions** show what receivers already did. On `p=none`, everything is

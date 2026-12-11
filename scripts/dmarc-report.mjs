@@ -21,6 +21,7 @@
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Last two labels. Enough for `*.huckleberry.art`; not a public-suffix list. */
 export function orgDomain(domain) {
@@ -37,6 +38,19 @@ function blocks(block, name) {
   return [...block.matchAll(new RegExp(`<${name}[^>]*>[\\s\\S]*?</${name}>`, "g"))].map(
     (match) => match[0],
   );
+}
+
+/**
+ * Minimal shape check: a truncated export, a ZIP directory listing, or an
+ * unrelated XML file must not silently contribute zero traffic to a batch.
+ * Returns a reason string, or null when the document looks like an aggregate
+ * report.
+ */
+export function validateReport(xml) {
+  if (!/<feedback[\s>]/.test(xml)) return "missing <feedback> root";
+  if (!/<policy_published[\s>]/.test(xml)) return "missing <policy_published>";
+  if (!/<record[\s>]/.test(xml)) return "no <record> entries";
+  return null;
 }
 
 export function parseDmarcXml(xml) {
@@ -67,7 +81,8 @@ export function parseDmarcXml(xml) {
       result: tag(entry, "result") ?? "",
     }));
 
-    const headerFrom = tag(row, "header_from") ?? policy.domain;
+    const identifiers = tag(recordBlock, "identifiers") ?? "";
+    const headerFrom = tag(identifiers, "header_from") ?? policy.domain;
     const relaxed = orgDomain(headerFrom);
     const passFor = (entries) =>
       entries.some(
@@ -78,19 +93,26 @@ export function parseDmarcXml(xml) {
 
     const dkimAligned = passFor(authDkim);
     const spfAligned = passFor(authSpf);
+    const evaluatedDkim = tag(evaluated, "dkim") ?? "";
+    const evaluatedSpf = tag(evaluated, "spf") ?? "";
 
     return {
       sourceIp: tag(row, "source_ip") ?? "",
       count: Number.parseInt(tag(row, "count") ?? "0", 10) || 0,
       disposition: tag(evaluated, "disposition") ?? "none",
-      evaluatedDkim: tag(evaluated, "dkim") ?? "",
-      evaluatedSpf: tag(evaluated, "spf") ?? "",
+      evaluatedDkim,
+      evaluatedSpf,
       headerFrom,
       authDkim,
       authSpf,
       dkimAligned,
       spfAligned,
-      dmarcPass: dkimAligned || spfAligned,
+      // The receiver's policy_evaluated result is the DMARC outcome. Raw
+      // auth results are kept to explain *why* a message failed; recalculating
+      // alignment here would ignore strict adkim/aspf and HELO-scoped SPF.
+      dmarcPass:
+        evaluatedDkim.toLowerCase() === "pass" ||
+        evaluatedSpf.toLowerCase() === "pass",
     };
   });
 
@@ -118,22 +140,24 @@ export function summarizeReports(reports) {
   const failingSources = new Map();
 
   for (const report of reports) {
-    const domain = report.policy.domain || report.records[0]?.headerFrom || "unknown";
-    const entry =
-      byDomain.get(domain) ??
-      {
-        domain,
-        policy: report.policy.p,
-        subdomainPolicy: report.policy.sp,
-        pct: report.policy.pct ?? "100",
-        messages: 0,
-        passed: 0,
-        failed: 0,
-        failingSources: new Set(),
-      };
-    byDomain.set(domain, entry);
-
     for (const record of report.records) {
+      // Group by the actual sender domain, not the policy domain: a report can
+      // cover a subdomain evaluated under an inherited parent policy.
+      const domain =
+        record.headerFrom || report.policy.domain || "unknown";
+      const entry =
+        byDomain.get(domain) ??
+        {
+          domain,
+          policy: report.policy.p,
+          subdomainPolicy: report.policy.sp,
+          pct: report.policy.pct ?? "100",
+          messages: 0,
+          passed: 0,
+          failed: 0,
+          failingSources: new Set(),
+        };
+      byDomain.set(domain, entry);
       totals.messages += record.count;
       entry.messages += record.count;
       if (record.dmarcPass) {
@@ -262,8 +286,31 @@ function main() {
     process.exit(1);
   }
 
-  const reports = files.map((file) => parseDmarcXml(readFileSync(file, "utf8")));
+  const reports = [];
+  const rejected = [];
+  for (const file of files) {
+    const xml = readFileSync(file, "utf8");
+    const reason = validateReport(xml);
+    if (reason) {
+      rejected.push({ file: basename(file), reason });
+      continue;
+    }
+    reports.push(parseDmarcXml(xml));
+  }
+
+  if (rejected.length > 0) {
+    console.error(
+      `Skipped ${rejected.length} unreadable file(s): ` +
+        rejected.map((entry) => `${entry.file} (${entry.reason})`).join(", "),
+    );
+  }
+  if (reports.length === 0) {
+    console.error("No readable DMARC aggregate reports in the input.");
+    process.exit(1);
+  }
+
   const summary = summarizeReports(reports);
+  summary.rejected = rejected;
 
   if (json) {
     console.log(JSON.stringify(summary, null, 2));
@@ -276,6 +323,6 @@ function main() {
   );
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   main();
 }

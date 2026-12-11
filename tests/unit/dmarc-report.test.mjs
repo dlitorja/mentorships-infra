@@ -4,6 +4,7 @@ import {
   parseDmarcXml,
   renderMarkdown,
   summarizeReports,
+  validateReport,
 } from "../../scripts/dmarc-report.mjs";
 
 const REPORT = `<?xml version="1.0" encoding="UTF-8"?>
@@ -44,6 +45,36 @@ const REPORT = `<?xml version="1.0" encoding="UTF-8"?>
     <auth_results>
       <dkim><domain>spoof.example</domain><result>fail</result></dkim>
       <spf><domain>spoof.example</domain><result>fail</result></spf>
+    </auth_results>
+  </record>
+</feedback>`;
+
+const EVALUATED_REPORT = `<?xml version="1.0" encoding="UTF-8"?>
+<feedback>
+  <report_metadata><org_name>example.net</org_name><report_id>report-2</report_id></report_metadata>
+  <policy_published><domain>huckleberry.art</domain><p>none</p></policy_published>
+  <record>
+    <row>
+      <source_ip>203.0.113.20</source_ip>
+      <count>5</count>
+      <policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated>
+    </row>
+    <identifiers><header_from>app.huckleberry.art</header_from></identifiers>
+    <auth_results>
+      <dkim><domain>app.huckleberry.art</domain><result>pass</result></dkim>
+      <spf><domain>app.huckleberry.art</domain><result>pass</result></spf>
+    </auth_results>
+  </record>
+  <record>
+    <row>
+      <source_ip>203.0.113.21</source_ip>
+      <count>2</count>
+      <policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>fail</spf></policy_evaluated>
+    </row>
+    <identifiers><header_from>huckleberry.art</header_from></identifiers>
+    <auth_results>
+      <dkim><domain>huckleberry.art</domain><result>fail</result></dkim>
+      <spf><domain>huckleberry.art</domain><result>fail</result></spf>
     </auth_results>
   </record>
 </feedback>`;
@@ -103,6 +134,42 @@ describe("dmarc-report", () => {
       count: 3,
     });
     expect(summary.failingSources[0].dkim).toEqual(["spoof.example:fail"]);
+  });
+
+  it("uses the receiver's policy_evaluated outcome, not recalculated alignment", () => {
+    const summary = summarizeReports([parseDmarcXml(EVALUATED_REPORT)]);
+
+    // First record: raw auth passes but the receiver evaluated both as fail.
+    // Second record: raw auth fails but the receiver evaluated DKIM as pass.
+    expect(summary.totals).toMatchObject({ messages: 7, passed: 2, failed: 5 });
+    expect(summary.failingSources).toHaveLength(1);
+    expect(summary.failingSources[0]).toMatchObject({
+      sourceIp: "203.0.113.20",
+      count: 5,
+    });
+  });
+
+  it("groups an inherited-policy report under the sender domain", () => {
+    const summary = summarizeReports([parseDmarcXml(EVALUATED_REPORT)]);
+    expect(summary.byDomain.map((entry) => entry.domain).sort()).toEqual([
+      "app.huckleberry.art",
+      "huckleberry.art",
+    ]);
+    const app = summary.byDomain.find((entry) => entry.domain === "app.huckleberry.art");
+    expect(app).toMatchObject({ messages: 5, failed: 5 });
+  });
+
+  it("rejects truncated or unrelated XML instead of counting it as a report", () => {
+    expect(validateReport(REPORT)).toBeNull();
+    expect(validateReport("<html><body>not a report</body></html>")).toMatch(
+      /missing <feedback>/,
+    );
+    expect(validateReport("<feedback><report_metadata/></feedback>")).toMatch(
+      /missing <policy_published>/,
+    );
+    expect(
+      validateReport("<feedback><policy_published><domain>x</domain></policy_published></feedback>"),
+    ).toMatch(/no <record>/);
   });
 
   it("renders an 80.0% pass rate without collapsing counts", () => {
