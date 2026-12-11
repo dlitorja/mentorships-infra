@@ -18,6 +18,7 @@ Commands: `dig +short TXT _dmarc.<domain> <domain>`.
 | --- | --- |
 | `_dmarc.huckleberry.art` | `v=DMARC1; p=none; rua=mailto:<id>@dmarc-reports.cloudflare.net` |
 | `_dmarc.mentorships.huckleberry.art` | `v=DMARC1; p=none;` (no `rua`, no `sp`, no `pct`) |
+| `_dmarc.staging.mentorships.huckleberry.art` | `v=DMARC1; p=none;` (no `rua`) |
 | `_dmarc.dev.mentorships.huckleberry.art` | none |
 | `huckleberry.art` TXT | two `google-site-verification=` records only |
 | `mentorships.huckleberry.art` TXT | Vercel verification record only |
@@ -63,7 +64,9 @@ reports for messages evaluated against the root policy.
 
 `dev.mentorships.huckleberry.art` has no record of its own; per RFC 7489 it
 falls back to the **organizational** domain (`_dmarc.huckleberry.art`), not to
-`_dmarc.mentorships...`.
+`_dmarc.mentorships...`. `staging.mentorships.huckleberry.art` has its own
+`p=none` record with no `rua`, so staging also produces no aggregate reports
+(and should stay loose — it sends with test credentials).
 
 ### F4 — Application mail looks aligned, but this is inference, not report data
 
