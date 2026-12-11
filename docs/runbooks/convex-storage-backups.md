@@ -1,9 +1,19 @@
 # Convex Storage → B2 backup, restore, and orphan report
 
-Status: **build complete, staging drill not yet run** (2026-12-10). This
-runbook covers the scheduled B2 copy of Convex Storage and the manual
-restore tool. The production restore procedure is intentionally gated
-until the staging drill passes (see [Production restore gate](#production-restore-gate)).
+Status: **build complete, staging drill not yet run** (2026-12-11).
+This runbook covers the scheduled B2 copy of Convex Storage and the
+manual restore tool. The production restore procedure is intentionally
+gated until the staging drill passes (see
+[Production restore gate](#production-restore-gate)).
+
+**Decisions (Dee, 2026-12-11):**
+
+- Restore scope defaults to **referenced blobs only** (`--scope referenced`).
+  `--scope all` remains available for a full rebuild but is not the default.
+- An unreferenced blob becomes an orphan-report candidate after **30 days**
+  (`CONVEX_STORAGE_ORPHAN_MIN_AGE_DAYS=30`). The report still deletes
+  nothing; deletion needs Dee's per-batch approval after the Postgres
+  cross-check.
 
 Scope for this work:
 
@@ -209,9 +219,9 @@ backup first and escalate to Dee before running the B2 script.
 - the matching `.csv`
 
 It selects blobs with **no live reference** and age ≥
-`CONVEX_STORAGE_ORPHAN_MIN_AGE_DAYS` (default 30), then verifies each
-content-addressed B2 copy exists. It sends an email when a recipient is
-configured. It **never deletes**.
+`CONVEX_STORAGE_ORPHAN_MIN_AGE_DAYS` (Dee's decision: 30 days), then
+verifies each content-addressed B2 copy exists. It sends an email when a
+recipient is configured. It **never deletes**.
 
 The immediate 240-orphan cleanup is a separate decision:
 
