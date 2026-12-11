@@ -3,16 +3,17 @@ import { logger, schedules } from "@trigger.dev/sdk";
 const PRODUCTION_HEALTH_URL =
   "https://dev.mentorships.huckleberry.art/api/health";
 
-type HealthResponseBody = {
+type HealthPayload = {
   status?: string;
-  data?: {
-    status?: string;
-    environment?: string;
-    commit?: string | null;
-  };
+  environment?: string;
+  commit?: string | null;
 };
 
-function unwrapHealthBody(body: unknown): HealthResponseBody | null {
+type HealthResponseBody = HealthPayload & {
+  data?: HealthPayload;
+};
+
+function unwrapHealthBody(body: unknown): HealthPayload | null {
   if (!body || typeof body !== "object") return null;
   const candidate = body as HealthResponseBody;
   return candidate.data && typeof candidate.data === "object"
