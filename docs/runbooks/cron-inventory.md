@@ -56,6 +56,17 @@ not scheduled.
 | `backfill-video-editor-storage-counter` | hourly | Storage counter backfill | Keep (idempotent; remove once settled) |
 | `ops-stuck-fulfilment` | 10 min | Paid-but-unfinished order alerts | Keep (gated; replaces the Inngest cron) |
 
+## Trigger.dev scheduled tasks (storage)
+
+| Task | Schedule | Purpose | Deletes? |
+| --- | --- | --- | --- |
+| `convex-database-backup` | `0 2 * * *` | Convex table export → B2 (`convex-backups/`) | Old backup versions only |
+| `convex-storage-backup` | `15 3 * * *` | Every Convex Storage blob → B2 (`convex-storage-backup/sha256/`) + manifest | No |
+| `convex-storage-orphan-report` | `0 5 * * 1` | Weekly unreferenced-blob report + B2 coverage check | No |
+
+See `docs/runbooks/convex-storage-backups.md` for the manifest, restore
+drill, and the approval gate on deletion.
+
 ## Vercel crons
 
 None: no `crons` key in `apps/platform/vercel.json`, `apps/web/vercel.json`, or

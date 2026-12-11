@@ -119,6 +119,17 @@ export default defineConfig({
           "CONVEX_BACKUP_ALERT_EMAIL",
           process.env.CONVEX_BACKUP_ALERT_EMAIL
         );
+        // Storage-specific alert recipient + orphan-report grace window.
+        // Neither is a secret; the recipient falls back to the shared
+        // backup alert address when unset.
+        pushIfPresent(
+          "CONVEX_STORAGE_BACKUP_ALERT_EMAIL",
+          process.env.CONVEX_STORAGE_BACKUP_ALERT_EMAIL
+        );
+        pushIfPresent(
+          "CONVEX_STORAGE_ORPHAN_MIN_AGE_DAYS",
+          process.env.CONVEX_STORAGE_ORPHAN_MIN_AGE_DAYS
+        );
         pushIfPresent("B2_KEY_ID", process.env.B2_KEY_ID);
         pushIfPresent("B2_APPLICATION_KEY", process.env.B2_APPLICATION_KEY);
         // B2_ENDPOINT is bucket configuration — emitted only in the
@@ -193,6 +204,10 @@ export default defineConfig({
           pushIfPresent(
             "WORKSPACE_STORAGE_BUCKET_NAME",
             process.env.WORKSPACE_STORAGE_BUCKET_NAME
+          );
+          pushIfPresent(
+            "CONVEX_STORAGE_BACKUP_BUCKET",
+            process.env.CONVEX_STORAGE_BACKUP_BUCKET
           );
           pushIfPresent(
             "WORKSPACE_STORAGE_BUCKET_REGION",

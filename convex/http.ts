@@ -5350,6 +5350,30 @@ http.route({
 });
 
 /**
+ * Read-only inventory for the Convex Storage → B2 backup and orphan
+ * report tasks. Returns storage metadata, a temporary download URL, and
+ * the table/document/field references for each blob. Gated by
+ * `CONVEX_HTTP_KEY` like every other internal caller; the response
+ * contains no document bodies or credentials.
+ */
+const httpGetConvexStorageInventory = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const inventory = await ctx.runAction(
+    internal.storageInventory.buildStorageInventory,
+    {}
+  );
+  return new Response(JSON.stringify(inventory), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/storage-backup/inventory",
+  method: "POST",
+  handler: httpGetConvexStorageInventory,
+});
+
+/**
  * Sender config for the Convex-side scheduled jobs (access-review notices,
  * digests). The web app's Resend vars are separate: a Convex deployment can be
  * fully missing them while the app is configured, which made the access-review
