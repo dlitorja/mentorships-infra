@@ -141,8 +141,13 @@ async function runConvexFunction(functionName, functionArgs) {
     functionName,
     JSON.stringify(functionArgs),
   ];
+  // A deploy key already selects its deployment. Passing an explicit
+  // --deployment alongside CONVEX_DEPLOY_KEY makes the Convex CLI reject
+  // the key with UnexpectedAuthHeaderFormat.
   const deployment = targetDeploymentArg();
-  if (deployment) argv.push("--deployment", deployment);
+  if (deployment && !process.env.CONVEX_DEPLOY_KEY) {
+    argv.push("--deployment", deployment);
+  }
   try {
     const { stdout, stderr } = await execFileAsync(cli.command, argv, {
       env: process.env,
@@ -233,6 +238,48 @@ function deploymentFromConvexUrl() {
   }
 }
 
+/**
+ * The Dec 10 audit manifest uses `entries` (object keyed by Convex
+ * storage id), while the scheduled backup writes a `blobs` array.
+ * Read either shape in place; never rewrite the source manifest.
+ *
+ * Dec 10 classification: `cohort === null` is the referenced set
+ * (119 entries). Cohorts A/B/C/E are the 240 orphan entries.
+ */
+function manifestBlobEntries(manifest) {
+  if (Array.isArray(manifest.blobs)) return manifest.blobs;
+  if (
+    manifest.entries &&
+    typeof manifest.entries === "object" &&
+    !Array.isArray(manifest.entries)
+  ) {
+    return Object.entries(manifest.entries).map(([key, entry]) => {
+      if (!entry || typeof entry !== "object") {
+        throw new Error(`Manifest entry ${key} is not an object`);
+      }
+      return {
+        storageId: entry.convexStorageId || key,
+        sha256: String(entry.sha256Hex || "").trim().toLowerCase(),
+        size: Number(entry.size ?? entry.b2Size ?? 0),
+        contentType: entry.contentType,
+        // Dec 10 classification, confirmed against the audit counts:
+        // cohort null = referenced (119); A/B/C/E = orphan (240).
+        status: entry.cohort === null ? "referenced" : "orphan",
+        b2Key: entry.b2Key,
+        b2Size: entry.b2Size,
+        cohort: entry.cohort,
+      };
+    });
+  }
+  throw new Error(
+    "Unsupported manifest schema: expected a blobs[] array or an entries{} object"
+  );
+}
+
+function blobB2Key(blob) {
+  return blob.b2Key || `convex-storage-backup/sha256/${blob.sha256}`;
+}
+
 function selectBlobs(manifest) {
   const scope = value("scope") || "referenced";
   if (scope !== "referenced" && scope !== "all") {
@@ -242,7 +289,7 @@ function selectBlobs(manifest) {
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === "--storage-id" && args[i + 1]) only.add(args[i + 1]);
   }
-  return (manifest.blobs ?? []).filter((blob) => {
+  return manifestBlobEntries(manifest).filter((blob) => {
     if (only.size > 0 && !only.has(blob.storageId)) return false;
     if (scope === "all") return true;
     return blob.status === "referenced";
@@ -317,6 +364,13 @@ async function main() {
     const loaded = await loadManifest(client, bucket);
     manifestKey = loaded.key;
     manifest = loaded.manifest;
+    if (manifest.entries && !manifest.blobs) {
+      const all = manifestBlobEntries(manifest);
+      const referenced = all.filter((entry) => entry.cohort === null).length;
+      console.log(
+        `Manifest entries: ${all.length}; cohort null (referenced): ${referenced}; A/B/C/E (orphan): ${all.length - referenced}`
+      );
+    }
     blobs = selectBlobs(manifest);
   }
 
@@ -347,7 +401,7 @@ async function main() {
     let missing = 0;
     for (const blob of blobs) {
       blob.sha256 = String(blob.sha256).trim().toLowerCase();
-      const key = `convex-storage-backup/sha256/${blob.sha256}`;
+      const key = blobB2Key(blob);
       const head = await objectExists(client, bucket, key);
       if (!head.exists || (blob.size && head.size !== blob.size)) {
         missing += 1;
@@ -402,7 +456,7 @@ async function main() {
     for (const blob of blobs) {
       if (existing.has(blob.storageId)) continue;
       blob.sha256 = String(blob.sha256).trim().toLowerCase();
-      const key = `convex-storage-backup/sha256/${blob.sha256}`;
+      const key = blobB2Key(blob);
       const localPath = join(outDir, `${blob.sha256}.blob`);
       console.log(`Downloading ${blob.storageId} (${blob.size} bytes)`);
       await downloadToFile(client, bucket, key, localPath);
@@ -448,6 +502,7 @@ async function main() {
         size: blob.size,
         status: blob.status,
         contentType: blob.contentType,
+        b2Key: blob.b2Key,
       });
       await writeMapping(outDir, mapping);
       console.log(
