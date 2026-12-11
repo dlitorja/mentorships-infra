@@ -71,8 +71,14 @@ export async function updateInstructor(
   data: Partial<InstructorFormData>,
   deactivateProducts: boolean = false
 ): Promise<UpdateInstructorResponse> {
+  // A slug-less legacy/test record loads `slug: ""`. Sending that would fail
+  // the API's non-empty slug validator and block unrelated flag edits.
+  const { slug, ...rest } = data;
   const payload = {
-    ...data,
+    ...rest,
+    ...(typeof slug === "string" && slug.trim().length > 0
+      ? { slug: slug.trim() }
+      : {}),
     deactivateProducts,
   };
 

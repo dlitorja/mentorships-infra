@@ -28,7 +28,10 @@ function sanitizeSocials(value: unknown): Record<string, string> {
 
 const updateInstructorSchema = z.object({
   name: z.string().min(1, "Name is required").max(200).optional(),
-  slug: z.string().min(1, "Slug is required").max(200).regex(/^[a-z0-9-]+$/, "Slug must be lowercase alphanumeric with dashes").optional(),
+  slug: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().min(1, "Slug is required").max(200).regex(/^[a-z0-9-]+$/, "Slug must be lowercase alphanumeric with dashes").optional()
+  ),
   email: z.string().email().optional().or(z.literal("")).nullable(),
   tagline: z.string().optional(),
   bio: z.string().optional(),
