@@ -148,23 +148,59 @@ procedure is written. It uses a **production manifest** against the
 **staging deployment**; that mismatch is expected and must be allowed
 explicitly.
 
-The remap patches documents by their Convex document id, so staging must
-hold a copy of the production tables from the same snapshot (import the
-native backup / database export first). If staging has different
-document ids, the drill still proves the upload and URL path but cannot
-prove that the documents resolve; do not sign off on that weaker run.
+The remap patches documents by their Convex document id, so a full
+restore drill requires staging to hold the production tables from the
+same snapshot. Importing that snapshot into shared staging is
+destructive and needs Dee's explicit approval. Without it, use the
+blob-only drill: it proves the B2 download, Convex re-upload, and URL
+path, but not document remapping.
 
-1. Pick a dated production manifest and confirm its B2 coverage:
+### Blob-only drill (no staging wipe, no document remap)
+
+No application tables are touched. The dry-run first checks B2 coverage,
+then `--apply --upload-only` re-uploads the selected blobs and verifies
+their new URLs.
+
+```bash
+# Dry-run: B2 coverage only
+node scripts/restore-convex-storage.mjs \
+  --manifest <prod-dated-manifest-key> \
+  --target-deployment <staging-deployment> \
+  --allow-deployment-mismatch \
+  --scope referenced \
+  --dry-run
+
+# Upload bytes to staging and verify URLs; no document remap
+CONVEX_DEPLOY_KEY=<staging-deploy-key> \
+node scripts/restore-convex-storage.mjs \
+  --manifest <prod-dated-manifest-key> \
+  --target-deployment <staging-deployment> \
+  --allow-deployment-mismatch \
+  --scope referenced \
+  --upload-only \
+  --apply \
+  --verify-urls \
+  --out /tmp/opencode/convex-storage-blob-drill
+```
+
+### Full restore drill (requires matching staging documents)
+
+Only use this when staging contains the same document ids as the
+manifest (a dedicated preview, a redacted copy, or a shared-staging wipe
+Dee explicitly approved).
+
+1. Dry-run and confirm B2 coverage:
 
    ```bash
    node scripts/restore-convex-storage.mjs \
      --manifest <prod-dated-manifest-key> \
      --target-deployment <staging-deployment> \
      --allow-deployment-mismatch \
+     --scope referenced \
      --dry-run
    ```
 
-2. Apply the referenced-blob restore to staging:
+2. Upload and remap:
 
    ```bash
    CONVEX_DEPLOY_KEY=<staging-deploy-key> \
@@ -172,6 +208,7 @@ prove that the documents resolve; do not sign off on that weaker run.
      --manifest <prod-dated-manifest-key> \
      --target-deployment <staging-deployment> \
      --allow-deployment-mismatch \
+     --scope referenced \
      --apply \
      --verify-urls \
      --out /tmp/opencode/convex-storage-drill

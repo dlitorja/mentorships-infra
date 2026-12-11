@@ -287,6 +287,7 @@ async function writeMapping(outDir, mapping) {
 
 async function main() {
   const apply = flag("apply");
+  const uploadOnly = flag("upload-only");
   const outDir = value("out") || "/tmp/opencode/convex-storage-restore";
   await mkdir(outDir, { recursive: true });
 
@@ -338,7 +339,9 @@ async function main() {
   console.log(`Manifest deployment: ${manifest.deployment ?? "(unknown)"}`);
   console.log(`Target deployment: ${targetDeployment ?? "(deploy key default)"}`);
   console.log(`Selected blobs: ${blobs.length} (${totalBytes} bytes)`);
-  console.log(`Mode: ${apply ? "APPLY" : "dry-run"}`);
+  console.log(
+    `Mode: ${apply ? "APPLY" : "dry-run"}${uploadOnly ? " (upload-only: no document remap)" : ""}`
+  );
 
   if (!mappingFile) {
     let missing = 0;
@@ -451,6 +454,43 @@ async function main() {
         `  uploaded → ${payload.storageId} (mapping ${mapping.mappings.length}/${blobs.length})`
       );
     }
+  }
+
+  if (uploadOnly) {
+    console.log(
+      `\nUpload-only drill: ${mapping.mappings.length} blob(s) uploaded; no documents were remapped.`
+    );
+    if (flag("verify-urls")) {
+      console.log("\nVerifying new storage URLs");
+      let failed = 0;
+      for (const entry of mapping.mappings) {
+        const url = await runConvexFunction(
+          "storageRestore:getRestoreStorageUrl",
+          { storageId: entry.newStorageId }
+        );
+        if (!url) {
+          failed += 1;
+          console.error(`NO URL for ${entry.newStorageId}`);
+          continue;
+        }
+        const response = await fetch(url, { method: "GET" });
+        if (!response.ok) {
+          failed += 1;
+          console.error(`HTTP ${response.status} for ${entry.newStorageId}`);
+        } else {
+          await response.arrayBuffer();
+        }
+      }
+      if (failed > 0) {
+        throw new Error(`${failed} restored blob URL(s) did not resolve`);
+      }
+      console.log(`Verified ${mapping.mappings.length} re-uploaded blob URL(s)`);
+    }
+    console.log(`Mapping file: ${mappingPath(outDir)}`);
+    console.log(
+      "Blob-only drill complete. No Convex documents were patched and no shared staging tables were replaced."
+    );
+    return;
   }
 
   console.log(`\nRemapping ${mapping.mappings.length} storage id(s)`);
