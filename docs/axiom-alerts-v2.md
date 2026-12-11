@@ -335,3 +335,44 @@ Professional plan and an Axiom log stream is configured.
 3. **Channel:** confirm the existing `ALERT_WEBHOOK_URL` target channel and whether staging and production share it.
 4. **Axiom access:** dataset names + API token with monitor permissions.
 5. **Cron heartbeat:** decide whether to add heartbeat logs for Convex/Trigger crons before promising Tier 3 cron monitors. Trigger.dev log export is implemented but blocked on the Axiom token in its environment; Convex log streaming is blocked on the Convex plan (`docs/runbooks/axiom-convex-trigger-logs.md`).
+
+---
+
+## 8. Remaining work: Inngest diagnostics and new-value monitors (A7–A9)
+
+A1–A6 are live and must not be re-provisioned. The remaining gaps are the
+"silent" cases A1–A6 cannot see: **no data at all** (the job stopped running)
+and **a new value** (a new producer or exception class that no existing
+threshold names).
+
+Definitions live in `scripts/axiom-monitors.mjs`. The script is idempotent: it
+lists monitors and skips any exact-name match, so running it does not update
+or duplicate A1–A6.
+
+```bash
+AXIOM_TOKEN=... AXIOM_DATASET=... node scripts/axiom-monitors.mjs          # dry run
+AXIOM_TOKEN=... AXIOM_DATASET=... node scripts/axiom-monitors.mjs --apply
+```
+
+| ID | Name | Type | Query / rule | Frequency / range |
+| --- | --- | --- | --- | --- |
+| A7 | Inngest cron heartbeats stopped | Threshold `Below 1` | `where event == "cron.heartbeat" and ['context.runtime'] == "inngest" \| summarize heartbeats = count()` | every 60m, range 75m |
+| A8 | New log source value | NewValues | `where isnotempty(source) \| project source`, `trackedValue: source` | every 30m, 30-day lookback/backfill |
+| A9 | New error type value | NewValues | `where level == "error" \| project error_name = ['context.errorName']`, `trackedValue: error_name` | every 30m, 30-day lookback/backfill |
+
+Why A7 is one monitor and not four: an event-dataset `count()` with no matching
+events returns `0`, so `Below 1` is a true silence check. A `group by cron`
+query drops the row for a silent cron, and a threshold cannot compare a row that
+does not exist. Per-cron triage is a query, documented in
+[`runbooks/inngest-diagnostics.md`](runbooks/inngest-diagnostics.md), not a
+monitor per job.
+
+A8/A9 are the "new value" class: they answer "what changed?" rather than "how
+many?". A8 catches a renamed/added ingest source that would bypass the
+source-scoped A1–A6 queries. A9 catches a first-seen `context.errorName` before
+it accumulates enough volume to cross A1/A6.
+
+**Status:** not provisioned. `AXIOM_TOKEN` and `AXIOM_DATASET` are not
+available in the agent environment, so only the definitions and the idempotent
+script are committed. The existing notifier id (`M4xrzemJqn90Vk72qP`) is the
+default; override with `AXIOM_NOTIFIER_ID` if the notifier is recreated.

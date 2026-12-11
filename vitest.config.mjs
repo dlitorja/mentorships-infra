@@ -159,6 +159,7 @@ export default defineConfig({
       "@mentorships/db": path.resolve(__dirname, "./packages/db/src"),
       "@mentorships/payments": path.resolve(__dirname, "./packages/payments/src"),
       "@mentorships/security": path.resolve(__dirname, "./packages/security/src"),
+      "@mentorships/storage": path.resolve(__dirname, "./packages/storage/src"),
     },
   },
 });
