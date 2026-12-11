@@ -55,7 +55,7 @@ Trigger.dev dashboard (the CLI also pushes it when present).
 - **No key:** logs a warning and returns `{ skipped: true, reason: "PAGESPEED_API_KEY not configured" }`. The run succeeds so the schedule does not page every six hours before the key exists.
 - **Per-URL failure:** records the failure, continues with the other URLs. If **every** URL fails, the task throws — that is a real key/API outage, not "no data".
 - **No LCP value:** a URL with neither lab nor field data is reported as `unknown`, not treated as a regression.
-- **Regression:** one email per run listing every URL above the threshold, with lab value, field value, performance score, and source.
+- **Regression:** one email per run listing every URL above the threshold, with lab value, field value, performance score, and source. If Resend rejects or the send throws, the task **fails** so its retry runs; a silently dropped alert is worse than a duplicate one.
 - **Return value:** `{ checked, failed, failures, regressions, results }`, retained in Trigger.dev run history.
 
 ## 5. Setup (operator)

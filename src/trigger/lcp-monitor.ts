@@ -117,14 +117,17 @@ async function sendRegressionEmail(args: {
       `,
     });
     if (result.error) {
-      logger.error("LCP alert email was rejected", {
-        error: result.error.message ?? String(result.error),
-      });
+      // Throw so the task fails and its configured retry runs: a silently
+      // dropped regression email means ops never learn about the regression.
+      throw new Error(
+        `LCP alert email was rejected: ${result.error.message ?? String(result.error)}`,
+      );
     }
   } catch (error) {
     logger.error("LCP alert email failed", {
       error: error instanceof Error ? error.message : String(error),
     });
+    throw error;
   }
 }
 

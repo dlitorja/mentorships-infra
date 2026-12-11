@@ -141,7 +141,11 @@ export default defineConfig({
         // that placeholder would make every PSI request 400, so skip it the
         // same way NEXT_PUBLIC_URL is skipped.
         const pageSpeedKey = process.env.PAGESPEED_API_KEY?.trim();
-        if (pageSpeedKey && pageSpeedKey !== "[SENSITIVE]") {
+        const pageSpeedPlaceholders = new Set([
+          "[SENSITIVE]",
+          "your_pagespeed_insights_key",
+        ]);
+        if (pageSpeedKey && !pageSpeedPlaceholders.has(pageSpeedKey)) {
           emitted.push({ name: "PAGESPEED_API_KEY", value: pageSpeedKey });
         }
         // Non-secret LCP monitor configuration. Safe to sync when present;
