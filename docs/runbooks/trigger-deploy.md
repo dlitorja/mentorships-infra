@@ -13,9 +13,9 @@ Related: [`deploy-promotion.md`](./deploy-promotion.md) (the app-side flow),
 
 | Piece | Version |
 | --- | --- |
-| `@trigger.dev/sdk` | `4.9.6` (pinned exactly in `package.json` and `src/trigger/package.json`) |
-| `@trigger.dev/build` | `4.9.6` |
-| CLI | `npx trigger.dev@4.9.6` — must match the SDK |
+| `@trigger.dev/sdk` | `4.9.7` (pinned exactly in `package.json` and `src/trigger/package.json`) |
+| `@trigger.dev/build` | `4.9.7` |
+| CLI | `npx trigger.dev@4.9.7` — must match the SDK; requires Node.js >= 22.22 |
 | Runtime | `node-24` (Node 24.24.0 since 4.9.6) |
 
 The SDK and build packages use exact versions, not `^`, so a deploy cannot pick
@@ -23,7 +23,7 @@ up a newer release than the one that was tested. The CLI version is passed on
 the command line for the same reason.
 
 `@opentelemetry/exporter-logs-otlp-http` is also pinned exactly and must match
-the version `@trigger.dev/core` depends on. 4.9.6 uses OTEL `0.219.0`; the
+the version `@trigger.dev/core` depends on. 4.9.6/4.9.7 use OTEL `0.219.0`; the
 exporter was `0.218.0` on 4.5.x. Bump both together — an exporter built against
 a different `sdk-logs` instance breaks the `LogRecordExporter` type and the log
 parity with Axiom.
@@ -56,7 +56,7 @@ cd /path/to/mentorships-infra
 git switch staging
 git pull
 
-npx trigger.dev@4.9.6 deploy --env staging \
+npx trigger.dev@4.9.7 deploy --env staging \
   --external-id "$(git rev-parse HEAD)" \
   --dry-run
 ```
@@ -67,7 +67,7 @@ and synced env names. It needs a valid key and still contacts the API.
 Then the real deploy:
 
 ```bash
-npx trigger.dev@4.9.6 deploy --env staging \
+npx trigger.dev@4.9.7 deploy --env staging \
   --external-id "$(git rev-parse HEAD)"
 ```
 
@@ -99,7 +99,7 @@ Only after the staging deploy is verified and the code is merged to `main`
 through the normal `staging` → `main` promotion:
 
 ```bash
-npx trigger.dev@4.9.6 deploy --env prod \
+npx trigger.dev@4.9.7 deploy --env prod \
   --external-id "$(git rev-parse HEAD)"
 ```
 
