@@ -99,6 +99,7 @@ type HarnessProps = {
   sessionId: string | null;
   roomName: string | null;
   enabled?: boolean;
+  sessionStatus?: "active" | "joinable" | "scheduled" | null;
 };
 
 const activeSessionRow = (id: string, overrides: Record<string, unknown> = {}) => ({
@@ -117,6 +118,7 @@ function renderHarness(initial: HarnessProps) {
       workspaceId: "ws_test" as never,
       sessionId: props.sessionId as never,
       roomName: props.roomName,
+      sessionStatus: props.sessionStatus ?? null,
     });
     return null;
   };
@@ -218,7 +220,9 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     });
     setMeetingState("joined-meeting");
 
-    mocks.joinedSession = null;
+    mocks.joinedSession = activeSessionRow("session_old", {
+      deletedAt: Date.now(),
+    });
     rerender({ sessionId: null, roomName: null, enabled: false });
 
     await waitFor(() => expect(mocks.dailyLeave).toHaveBeenCalledTimes(1));
@@ -234,6 +238,7 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     const { ref, rerender, setMeetingState } = renderHarness({
       sessionId: "session_old",
       roomName: "mentorship-session_old",
+      sessionStatus: "active",
     });
 
     await act(async () => {
@@ -253,6 +258,59 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     expect(mocks.dailyLeave).not.toHaveBeenCalled();
     expect(ref.current.status).toBe("joined");
     expect(ref.current.staleRoomNotice).toBeNull();
+  });
+
+  it("does not eject on an ambiguous null joined row while no new call is active (auth refresh)", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
+      sessionId: "session_old",
+      roomName: "mentorship-session_old",
+      sessionStatus: "active",
+    });
+
+    await act(async () => {
+      await ref.current.join();
+    });
+    setMeetingState("joined-meeting");
+
+    // `getSessionById` also returns null when the caller is briefly
+    // unauthenticated. Without a new active session there is no proof
+    // the call ended, so stay joined.
+    mocks.joinedSession = null;
+    rerender({ sessionId: null, roomName: null, enabled: false });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.dailyLeave).not.toHaveBeenCalled();
+    expect(ref.current.status).toBe("joined");
+    expect(ref.current.staleRoomNotice).toBeNull();
+  });
+
+  it("leaves when the joined row is gone and a different active call replaced it", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
+      sessionId: "session_old",
+      roomName: "mentorship-session_old",
+      sessionStatus: "active",
+    });
+
+    await act(async () => {
+      await ref.current.join();
+    });
+    setMeetingState("joined-meeting");
+
+    mocks.joinedSession = null;
+    rerender({
+      sessionId: "session_new",
+      roomName: "mentorship-session_new",
+      sessionStatus: "active",
+    });
+
+    await waitFor(() => expect(mocks.dailyLeave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(ref.current.status).toBe("idle"));
+    expect(ref.current.staleRoomNotice).toEqual({
+      previousSessionId: "session_old",
+      currentSessionId: "session_new",
+    });
   });
 
   it("resets to idle even when daily.leave() rejects", async () => {

@@ -338,6 +338,7 @@ function VideoCallProviderInner({
     workspaceId,
     sessionId: session?.sessionId ?? null,
     roomName: session?.videoRoomName ?? null,
+    sessionStatus: session?.status ?? null,
   });
 
   const requestJoin = useCallback(

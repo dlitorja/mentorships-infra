@@ -43,6 +43,14 @@ export type UseVideoCallOptions = {
   workspaceId: Id<"workspaces"> | null;
   sessionId: Id<"sessions"> | null;
   roomName: string | null;
+  /**
+   * Status of the workspace's current/upcoming session. Used by the
+   * stale-room cleanup to distinguish "the joined session was deleted
+   * and a new call replaced it" (leave) from "the joined-session query
+   * transiently returned null while authenticated data is unavailable"
+   * (stay). Joining does not require this value; it defaults to null.
+   */
+  sessionStatus?: "active" | "joinable" | "scheduled" | null;
 };
 
 /**
@@ -148,7 +156,8 @@ const SCREEN_SHARE_START_WATCHDOG_MS = 8_000;
 export function useVideoCall(
   options: UseVideoCallOptions
 ): UseVideoCallResult {
-  const { enabled, workspaceId, sessionId, roomName } = options;
+  const { enabled, workspaceId, sessionId, roomName, sessionStatus = null } =
+    options;
   const daily = useDaily();
   const meetingState = useMeetingState();
 
@@ -449,19 +458,31 @@ export function useVideoCall(
   // window. The workspace selector can therefore stop returning the
   // session we are legitimately still in (Greptile P1 on this PR).
   // Subscribe to the joined session's own row and require an
-  // authoritative `callEndedAt` (or a deleted row) before forcing the
+  // authoritative `callEndedAt` / `deletedAt` before forcing the
   // departure.
+  //
+  // `null` is ambiguous: `api.sessions.getSessionById` also returns
+  // null when `ctx.auth.getUserIdentity()` is empty (transient token
+  // refresh / expiry), so a null row alone must not eject a live call.
+  // Treat it as "row is gone" only when the workspace selector has
+  // already moved to a DIFFERENT active call, which means a new session
+  // replaced the deleted one.
   const joinedSessionQuery = useQuery(
     convexQuery(
       api.sessions.getSessionById,
       joinedSessionId ? { id: joinedSessionId } : "skip"
     )
   );
+  const joinedSessionDoc = joinedSessionQuery.data;
   const joinedSessionEnded =
-    joinedSessionQuery.data === null ||
-    (joinedSessionQuery.data !== undefined &&
-      (joinedSessionQuery.data.callEndedAt !== undefined ||
-        joinedSessionQuery.data.deletedAt !== undefined));
+    (joinedSessionDoc !== undefined &&
+      joinedSessionDoc !== null &&
+      (joinedSessionDoc.callEndedAt !== undefined ||
+        joinedSessionDoc.deletedAt !== undefined)) ||
+    (joinedSessionDoc === null &&
+      sessionStatus === "active" &&
+      sessionId !== null &&
+      String(sessionId) !== String(joinedSessionId));
 
   // Track the latest session/workspace for the unmount cleanup path,
   // which runs after React has cleared local state. Without refs, the
@@ -638,7 +659,7 @@ export function useVideoCall(
         staleRoomLeaveInFlightRef.current = false;
       }
     })();
-  }, [daily, hasProgrammaticallyLeft, joinedSessionEnded, joinedSessionId, sessionId, status, workspaceId]);
+  }, [daily, hasProgrammaticallyLeft, joinedSessionEnded, joinedSessionId, sessionId, sessionStatus, status, workspaceId]);
 
   // Reset per-session state when the session changes (e.g. switching
   // workspaces or after a previous call ended).
