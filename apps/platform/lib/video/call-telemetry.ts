@@ -127,13 +127,15 @@ export async function reportCallFailure(args: {
   error?: unknown;
   message: string;
   level?: ObservabilityLevel;
+  /** Explicit cause for paths whose error text is not diagnostic. */
+  failureKind?: ScreenShareFailureKind;
   context?: Record<string, string | number | boolean | null>;
 }): Promise<void> {
   const error = normaliseError(args.error, args.message);
   const kind: ScreenShareFailureKind | null = args.stage.startsWith(
     "screen-share"
   )
-    ? classifyScreenShareFailure(args.error ?? error)
+    ? (args.failureKind ?? classifyScreenShareFailure(args.error ?? error))
     : null;
   const permission = args.stage.startsWith("screen-share")
     ? await getDisplayCapturePermission()

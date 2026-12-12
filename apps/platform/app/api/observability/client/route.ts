@@ -31,12 +31,15 @@ const MAX_BODY_BYTES = 32 * 1024;
 // values. `reportError` re-serializes and redacts at depth on the server.
 const contextValueSchema = z.record(z.string(), z.unknown());
 
+// Every client-side reporter in the call UI lives in one of these
+// namespaces (including videoCallProvider and the call components). An
+// authenticated user must not be able to spoof a server source such as
+// `webhooks/stripe`, so the allowlist stays explicit.
+const CLIENT_SOURCE_PATTERN =
+  /^(?:(?:useVideoCall|video-call|videoCall|videoCallProvider|useMidCallRecording|CallStatusPill|WaitingRoom)\.[A-Za-z0-9_.:-]+|StartAdhocButton)$/;
+
 const bodySchema = z.object({
-  source: z
-    .string()
-    .min(1)
-    .max(120)
-    .regex(/^(useVideoCall|video-call|videoCall)\./),
+  source: z.string().min(1).max(120).regex(CLIENT_SOURCE_PATTERN),
   message: z.string().min(1).max(500),
   level: z.enum(["debug", "info", "warn", "error"]).default("error"),
   timestamp: z.string().max(40).optional(),

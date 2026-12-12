@@ -47,6 +47,21 @@ describe("POST /api/observability/client", () => {
     expect(mocks.reportError).not.toHaveBeenCalled();
   });
 
+  it("accepts the other client call-reporting namespaces", async () => {
+    for (const source of [
+      "videoCallProvider.join.markCallStarted",
+      "CallStatusPill.handleConsentResolved",
+      "useMidCallRecording.start",
+      "StartAdhocButton",
+    ]) {
+      const response = await POST(
+        request({ source, message: "boom", level: "warn", context: {} })
+      );
+      expect(response.status).toBe(204);
+    }
+    expect(mocks.reportError).toHaveBeenCalledTimes(4);
+  });
+
   it("forwards a valid event server-side and preserves the error name", async () => {
     const response = await POST(
       request({
