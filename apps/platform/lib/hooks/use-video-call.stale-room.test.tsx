@@ -5,10 +5,11 @@
 // `"joined"` forever. Auto-join and deep links only run from `"idle"`,
 // so the student could never rejoin (only a hard reload recovered).
 //
-// These tests pin the fix: when the hook's `sessionId` no longer
-// matches the session we joined, it leaves the old room, does NOT call
-// `endCall` (the session is already over server-side), resets to idle,
-// and exposes a notice for the workspace banner.
+// These tests pin the fix: when the joined session is confirmed ended
+// (or deleted) and the workspace has moved on, the hook leaves the old
+// room, does NOT call `endCall`, resets to idle, and exposes a notice
+// for the workspace banner. A still-active call must survive a
+// workspace-selector swap (Greptile P1 on PR #1222).
 import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, cleanup, act, waitFor } from "@testing-library/react";
@@ -26,6 +27,16 @@ const mocks = vi.hoisted(() => ({
   useScreenShare: vi.fn(),
   reportError: vi.fn(),
   getVideoToken: vi.fn(),
+  // Return value for `useQuery(api.sessions.getSessionById)`.
+  joinedSession: undefined as
+    | {
+        _id: string;
+        scheduledAt: number;
+        callEndedAt?: number;
+        deletedAt?: number;
+      }
+    | null
+    | undefined,
 }));
 
 vi.mock("@daily-co/daily-react", () => ({
@@ -53,6 +64,7 @@ vi.mock("@tanstack/react-query", () => ({
     if (idx === 1) return mutationRegistry.prepareCallPresenceMessage;
     return mutationRegistry.recordCallPresenceMessage;
   },
+  useQuery: () => ({ data: mocks.joinedSession }),
   useQueryClient: () => ({
     invalidateQueries: vi.fn(),
   }),
@@ -60,6 +72,7 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("@convex-dev/react-query", () => ({
   useConvexMutation: (fn: unknown) => () => fn,
+  convexQuery: (fn: unknown, args: unknown) => ({ fn, args }),
 }));
 
 vi.mock("sonner", () => ({
@@ -88,27 +101,45 @@ type HarnessProps = {
   enabled?: boolean;
 };
 
+const activeSessionRow = (id: string, overrides: Record<string, unknown> = {}) => ({
+  _id: id,
+  scheduledAt: Date.now() - 60 * 60 * 1000,
+  ...overrides,
+});
+
 function renderHarness(initial: HarnessProps) {
   const ref = { current: null as ReturnType<typeof useVideoCall> | null };
-  const Harness = ({ sessionId, roomName, enabled = true }: HarnessProps) => {
+  let current = initial;
+  const Harness = (props: HarnessProps) => {
+    current = props;
     ref.current = useVideoCall({
-      enabled,
+      enabled: props.enabled ?? true,
       workspaceId: "ws_test" as never,
-      sessionId: sessionId as never,
-      roomName,
+      sessionId: props.sessionId as never,
+      roomName: props.roomName,
     });
     return null;
   };
-  const result = render(<Harness {...initial} />);
+  const result = render(<Harness {...current} />);
   return {
     ref: ref as { current: ReturnType<typeof useVideoCall> },
     rerender: (next: HarnessProps) => result.rerender(<Harness {...next} />),
+    setMeetingState: (state: string) => {
+      mocks.useMeetingState.mockReturnValue(state);
+      mocks.meetingState.mockReturnValue(state);
+      result.rerender(<Harness {...current} />);
+    },
+    setJoinedSession: (row: typeof mocks.joinedSession) => {
+      mocks.joinedSession = row;
+      result.rerender(<Harness {...current} />);
+    },
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   mutationRegistry.callIndex = 0;
+  mocks.joinedSession = activeSessionRow("session_old");
   mocks.dailyJoin.mockResolvedValue(undefined);
   mocks.dailyLeave.mockResolvedValue(undefined);
   mocks.localAudio.mockReturnValue(false);
@@ -140,8 +171,8 @@ afterEach(() => {
 });
 
 describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
-  it("leaves the old room, does not end the session, and resets to idle when the session changes", async () => {
-    const { ref, rerender } = renderHarness({
+  it("leaves the ended room, does not end the session again, and resets to idle", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
       sessionId: "session_old",
       roomName: "mentorship-session_old",
     });
@@ -149,10 +180,14 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     await act(async () => {
       await ref.current.join();
     });
-    expect(mocks.dailyJoin).toHaveBeenCalledTimes(1);
+    setMeetingState("joined-meeting");
+    expect(ref.current.status).toBe("joined");
 
-    // The instructor ends the call and a new ad-hoc call (session_new)
-    // becomes the workspace's current session.
+    // The instructor ends the call: the joined session row carries
+    // `callEndedAt`, and the workspace moves to a new active session.
+    mocks.joinedSession = activeSessionRow("session_old", {
+      callEndedAt: Date.now(),
+    });
     rerender({
       sessionId: "session_new",
       roomName: "mentorship-session_new",
@@ -161,8 +196,7 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     await waitFor(() => expect(mocks.dailyLeave).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(ref.current.status).toBe("idle"));
 
-    // The old session is already over (or belongs to a different call):
-    // the client must NOT double-end it.
+    // The old session is already over: the client must NOT double-end it.
     expect(mutationRegistry.endCall.mutateAsync).not.toHaveBeenCalled();
     expect(ref.current.staleRoomNotice).toEqual({
       previousSessionId: "session_old",
@@ -173,8 +207,8 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     expect(ref.current.hasProgrammaticallyLeft).toBe(false);
   });
 
-  it("leaves the old room when the session disappears entirely (call ended, nothing next)", async () => {
-    const { ref, rerender } = renderHarness({
+  it("leaves when the joined session row disappears (deleted session)", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
       sessionId: "session_old",
       roomName: "mentorship-session_old",
     });
@@ -182,7 +216,9 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     await act(async () => {
       await ref.current.join();
     });
+    setMeetingState("joined-meeting");
 
+    mocks.joinedSession = null;
     rerender({ sessionId: null, roomName: null, enabled: false });
 
     await waitFor(() => expect(mocks.dailyLeave).toHaveBeenCalledTimes(1));
@@ -194,8 +230,8 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     });
   });
 
-  it("clears the notice when the user joins the new session", async () => {
-    const { ref, rerender } = renderHarness({
+  it("does NOT eject a still-active call when the workspace selector swaps sessions (Greptile P1)", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
       sessionId: "session_old",
       roomName: "mentorship-session_old",
     });
@@ -203,14 +239,87 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     await act(async () => {
       await ref.current.join();
     });
+    setMeetingState("joined-meeting");
 
+    // The query window can drop the still-active session (scheduled >4h
+    // ago) and return a future/null session. The joined row has no
+    // `callEndedAt`, so the call is still live and must not be ended.
+    mocks.joinedSession = activeSessionRow("session_old");
+    rerender({ sessionId: null, roomName: null, enabled: false });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.dailyLeave).not.toHaveBeenCalled();
+    expect(ref.current.status).toBe("joined");
+    expect(ref.current.staleRoomNotice).toBeNull();
+  });
+
+  it("resets to idle even when daily.leave() rejects", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
+      sessionId: "session_old",
+      roomName: "mentorship-session_old",
+    });
+
+    await act(async () => {
+      await ref.current.join();
+    });
+    setMeetingState("joined-meeting");
+
+    mocks.dailyLeave.mockRejectedValue(new Error("leave failed"));
+    mocks.joinedSession = activeSessionRow("session_old", {
+      callEndedAt: Date.now(),
+    });
+    rerender({ sessionId: null, roomName: null, enabled: false });
+
+    await waitFor(() => expect(ref.current.status).toBe("idle"));
+    expect(mocks.reportError).toHaveBeenCalled();
+    expect(mutationRegistry.endCall.mutateAsync).not.toHaveBeenCalled();
+    expect(ref.current.staleRoomNotice).not.toBeNull();
+  });
+
+  it("does not show the ended banner for a voluntary leave", async () => {
+    const { ref, setMeetingState } = renderHarness({
+      sessionId: "session_old",
+      roomName: "mentorship-session_old",
+    });
+
+    await act(async () => {
+      await ref.current.join();
+    });
+    setMeetingState("joined-meeting");
+
+    await act(async () => {
+      await ref.current.leave();
+    });
+
+    expect(mocks.dailyLeave).toHaveBeenCalledTimes(1);
+    expect(mutationRegistry.endCall.mutateAsync).toHaveBeenCalledWith({
+      sessionId: "session_old",
+    });
+    expect(ref.current.staleRoomNotice).toBeNull();
+  });
+
+  it("clears the notice when the user joins the new session", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
+      sessionId: "session_old",
+      roomName: "mentorship-session_old",
+    });
+
+    await act(async () => {
+      await ref.current.join();
+    });
+    setMeetingState("joined-meeting");
+
+    mocks.joinedSession = activeSessionRow("session_old", {
+      callEndedAt: Date.now(),
+    });
     rerender({
       sessionId: "session_new",
       roomName: "mentorship-session_new",
     });
-    await waitFor(() =>
-      expect(ref.current.staleRoomNotice).not.toBeNull()
-    );
+    await waitFor(() => expect(ref.current.staleRoomNotice).not.toBeNull());
+    await waitFor(() => expect(ref.current.status).toBe("idle"));
 
     await act(async () => {
       await ref.current.join();
@@ -220,7 +329,41 @@ describe("useVideoCall — stale-room rejoin (P1, Tech Queue id 33)", () => {
     expect(mocks.dailyJoin).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the leaving state until daily.leave() resolves", async () => {
+    const { ref, rerender, setMeetingState } = renderHarness({
+      sessionId: "session_old",
+      roomName: "mentorship-session_old",
+    });
+
+    await act(async () => {
+      await ref.current.join();
+    });
+    setMeetingState("joined-meeting");
+
+    let resolveLeave: (() => void) | null = null;
+    mocks.dailyLeave.mockImplementation(
+      () => new Promise<void>((resolve) => { resolveLeave = resolve; })
+    );
+    mocks.joinedSession = activeSessionRow("session_old", {
+      callEndedAt: Date.now(),
+    });
+    rerender({ sessionId: null, roomName: null, enabled: false });
+
+    await waitFor(() => expect(ref.current.status).toBe("leaving"));
+    expect(ref.current.staleRoomNotice).toBeNull();
+
+    await act(async () => {
+      resolveLeave?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(ref.current.status).toBe("idle"));
+    expect(ref.current.staleRoomNotice).not.toBeNull();
+  });
+
   it("does nothing when the session changes before the user ever joined", async () => {
+    mocks.joinedSession = activeSessionRow("session_old", {
+      callEndedAt: Date.now(),
+    });
     const { rerender } = renderHarness({
       sessionId: "session_old",
       roomName: "mentorship-session_old",

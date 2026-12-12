@@ -7,8 +7,8 @@ import {
   useMeetingState,
   useScreenShare,
 } from "@daily-co/daily-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useConvexMutation } from "@convex-dev/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useConvexMutation, convexQuery } from "@convex-dev/react-query";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -442,6 +442,27 @@ export function useVideoCall(
     setStaleRoomNotice(null);
   }, []);
 
+  // A `sessionId` change alone is NOT proof that the joined call ended:
+  // `getCurrentOrUpcomingSessionForWorkspace` drops a session once its
+  // `scheduledAt` is more than four hours in the past, even when the
+  // call started late and is still inside its `callStartedAt + 4h`
+  // window. The workspace selector can therefore stop returning the
+  // session we are legitimately still in (Greptile P1 on this PR).
+  // Subscribe to the joined session's own row and require an
+  // authoritative `callEndedAt` (or a deleted row) before forcing the
+  // departure.
+  const joinedSessionQuery = useQuery(
+    convexQuery(
+      api.sessions.getSessionById,
+      joinedSessionId ? { id: joinedSessionId } : "skip"
+    )
+  );
+  const joinedSessionEnded =
+    joinedSessionQuery.data === null ||
+    (joinedSessionQuery.data !== undefined &&
+      (joinedSessionQuery.data.callEndedAt !== undefined ||
+        joinedSessionQuery.data.deletedAt !== undefined));
+
   // Track the latest session/workspace for the unmount cleanup path,
   // which runs after React has cleared local state. Without refs, the
   // cleanup closure would capture the values from when the call
@@ -495,7 +516,14 @@ export function useVideoCall(
   // rapid leave + unmount double-fire cannot write two notices.
   useEffect(() => {
     if (meetingState === "joined-meeting") {
-      setStatus("joined");
+      // Only mirror Daily's `joined-meeting` while this hook still
+      // owns a joined session. During the stale-room cleanup below we
+      // clear `joinedSessionId` (and latch `hasProgrammaticallyLeft`)
+      // while Daily may briefly keep reporting `joined-meeting`; without
+      // these guards the cleanup's `leaving`/`idle` state is overwritten.
+      if (!hasProgrammaticallyLeft && joinedSessionId) {
+        setStatus("joined");
+      }
     } else if (meetingState === "joining-meeting") {
       setStatus("joining");
     } else if (meetingState === "left-meeting") {
@@ -528,7 +556,7 @@ export function useVideoCall(
       setJoinedSessionId(null);
       setStatus("idle");
     }
-  }, [meetingState, hasProgrammaticallyLeft, workspaceId, sessionId]);
+  }, [meetingState, hasProgrammaticallyLeft, joinedSessionId, workspaceId, sessionId]);
 
   // P1 video-call rejoin fix (Tech Queue id 33).
   //
@@ -557,6 +585,10 @@ export function useVideoCall(
     if (!joinedSessionId) return;
     if (String(joinedSessionId) === String(sessionId)) return;
     if (staleRoomLeaveInFlightRef.current) return;
+    // Only leave once the server says the joined session is over. See
+    // the `joinedSessionQuery` comment above: the workspace selector
+    // can legitimately stop returning a still-active session.
+    if (!joinedSessionEnded) return;
     // A user-initiated `leave()` (or one that is mid-flight) owns its
     // own teardown and already clears `joinedSessionId`. Don't treat it
     // as a stale room or show the "call ended" banner for a voluntary
@@ -606,7 +638,7 @@ export function useVideoCall(
         staleRoomLeaveInFlightRef.current = false;
       }
     })();
-  }, [daily, hasProgrammaticallyLeft, joinedSessionId, sessionId, status, workspaceId]);
+  }, [daily, hasProgrammaticallyLeft, joinedSessionEnded, joinedSessionId, sessionId, status, workspaceId]);
 
   // Reset per-session state when the session changes (e.g. switching
   // workspaces or after a previous call ended).
