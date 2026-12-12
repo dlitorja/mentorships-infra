@@ -126,10 +126,20 @@ function errorMessage(error: unknown): string {
   return typeof error === "string" ? error : "";
 }
 
-export function detectOperatingSystem(): "macos" | "windows" | "linux" | "other" {
+export function detectOperatingSystem():
+  | "macos"
+  | "ipados"
+  | "windows"
+  | "linux"
+  | "other" {
   if (typeof navigator === "undefined") return "other";
   const ua = navigator.userAgent;
-  if (/Macintosh|Mac OS X/i.test(ua)) return "macos";
+  // iPadOS 13+ reports a desktop Macintosh UA. Touch points distinguish
+  // an iPad from a real Mac, and the permission path differs (Settings,
+  // not System Settings), so do not send iPad users to macOS steps.
+  if (/Macintosh|Mac OS X/i.test(ua)) {
+    return (navigator.maxTouchPoints ?? 0) > 1 ? "ipados" : "macos";
+  }
   if (/Windows/i.test(ua)) return "windows";
   if (/Linux|X11/i.test(ua)) return "linux";
   return "other";
@@ -155,6 +165,9 @@ export function screenSharePermissionGuidance(): string {
   const os = detectOperatingSystem();
   if (os === "macos") {
     return `On macOS, open System Settings → Privacy & Security → Screen Recording, enable ${detectBrowserName()}, then quit and reopen the browser if macOS asks.`;
+  }
+  if (os === "ipados") {
+    return "On iPad, screen sharing needs iPadOS 27 or later. If it is blocked, check Settings → Privacy & Security → Screen Recording for your browser, then retry.";
   }
   if (os === "windows") {
     return `On Windows, open Settings → Privacy & security → Screen recording and allow desktop apps to access your screen, then retry ${detectBrowserName()}.`;

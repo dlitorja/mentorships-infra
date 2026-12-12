@@ -23,6 +23,8 @@ Two changes close that gap:
 2. Structured client telemetry for every screenshare and join/leave failure, so
    a silent failure is visible in Axiom with the fields needed to distinguish a
    permission block from a cancel, a missing device, or an unsupported browser.
+   Browser events POST to `/api/observability/client`, which re-emits them
+   server-side — the browser cannot read `AXIOM_TOKEN` itself.
 
 ## 2. Fields
 
@@ -36,6 +38,7 @@ Two changes close that gap:
 | `browser`, `operatingSystem` | Best-effort from the user agent (`Chrome`, `Safari`, `macos`, `windows`, `linux`, `other`). |
 | `touchDevice`, `screenShareSupported`, `secureContext`, `visibilityState` | Environment shape at the time of failure. |
 | `workspaceId`, `sessionId` | Correlate with the call. |
+| `clientReported`, `clientTimestamp` | Added by the ingest route; `clientTimestamp` is when the browser observed the failure. |
 
 `failureKind: "cancelled"` is reported at `warn`; everything else is `error`
 unless the call site says otherwise. A cancel is not a bug.

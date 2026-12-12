@@ -219,8 +219,16 @@ export function useVideoCall(
   }, [clearScreenShareWatchdog, stopOwnedScreenStream]);
 
   // A call left mid-request must not toast after the panel unmounts, and
-  // a self-captured stream must not keep recording.
-  useEffect(() => cancelPendingScreenShare, [cancelPendingScreenShare]);
+  // a self-captured stream must not keep recording. Dismiss the blocked
+  // toast too: the root Toaster outlives this hook, so a persistent
+  // "Try again" action would otherwise survive navigation.
+  useEffect(
+    () => () => {
+      cancelPendingScreenShare();
+      toast.dismiss("screen-share-permission-blocked");
+    },
+    [cancelPendingScreenShare]
+  );
 
   // Dedupe the "unsupported device" telemetry: one report per session is
   // enough to spot the pattern in Axiom, and repeated taps say nothing
@@ -285,7 +293,11 @@ export function useVideoCall(
         toast.error("Screen sharing is blocked", {
           id: SCREEN_SHARE_BLOCKED_TOAST_ID,
           description,
-          duration: Number.POSITIVE_INFINITY,
+          // Finite: a picker cancel also arrives as NotAllowedError in
+          // Chrome/Firefox/Safari, so the guidance must not persist forever
+          // over a deliberate cancel. The action keeps recovery one click
+          // away; leaving or a successful share dismisses it sooner.
+          duration: 15_000,
           action: {
             label: "Try again",
             onClick: () => {

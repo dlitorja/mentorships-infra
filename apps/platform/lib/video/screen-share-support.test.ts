@@ -180,7 +180,32 @@ describe("screen-share failure classification", () => {
 
   it("gives an actionable permission path for the current OS", () => {
     expect(screenSharePermissionGuidance()).toMatch(
-      /System Settings|Privacy & security|desktop|site permissions/
+      /System Settings|Privacy & security|desktop|site permissions|iPad/
     );
+  });
+
+  it("sends an iPad to Settings, not macOS System Settings", () => {
+    const originalUserAgent = Object.getOwnPropertyDescriptor(navigator, "userAgent");
+    const originalTouch = Object.getOwnPropertyDescriptor(navigator, "maxTouchPoints");
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value:
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/27.0 Safari/605.1.15",
+    });
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      configurable: true,
+      value: 5,
+    });
+    try {
+      expect(screenSharePermissionGuidance()).toContain("On iPad");
+      expect(screenSharePermissionGuidance()).not.toContain("System Settings");
+    } finally {
+      if (originalUserAgent) {
+        Object.defineProperty(navigator, "userAgent", originalUserAgent);
+      }
+      if (originalTouch) {
+        Object.defineProperty(navigator, "maxTouchPoints", originalTouch);
+      }
+    }
   });
 });

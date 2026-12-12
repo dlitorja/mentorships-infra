@@ -144,6 +144,28 @@ function warnIfAxiomMissing(): void {
   }
 }
 
+/**
+ * Browser-side events cannot read the server-only AXIOM_TOKEN, so
+ * `reportError` forwards them to `/api/observability/client`, which
+ * re-emits them server-side. Without this branch every client call
+ * failure was silently dropped (Greptile P1 on the screenshare PR).
+ */
+async function sendToClientEndpoint(event: ObservabilityEvent): Promise<void> {
+  await fetch("/api/observability/client", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: event.source,
+      message: event.message,
+      level: event.level,
+      timestamp: event.timestamp,
+      context: event.context ?? {},
+    }),
+    signal: timeoutSignal(3000),
+    keepalive: true,
+  });
+}
+
 async function sendToAxiom(event: ObservabilityEvent): Promise<void> {
   warnIfAxiomMissing();
   const token = process.env.AXIOM_TOKEN;
@@ -215,7 +237,11 @@ export async function reportError(args: {
   };
 
   try {
-    await sendToAxiom(event);
+    if (typeof window !== "undefined") {
+      await sendToClientEndpoint(event);
+    } else {
+      await sendToAxiom(event);
+    }
   } catch {
     // Fail closed: observability must never break production traffic.
   }
@@ -242,7 +268,11 @@ export async function reportInfo(args: {
   };
 
   try {
-    await sendToAxiom(event);
+    if (typeof window !== "undefined") {
+      await sendToClientEndpoint(event);
+    } else {
+      await sendToAxiom(event);
+    }
   } catch {
     // Fail closed: observability must never break production traffic.
   }

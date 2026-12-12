@@ -739,7 +739,7 @@ describe("useVideoCall — screen share capability", () => {
       expect.objectContaining({
         id: "screen-share-permission-blocked",
         description: expect.stringContaining("Allow screen recording"),
-        duration: Number.POSITIVE_INFINITY,
+        duration: 15_000,
         action: expect.objectContaining({ label: "Try again" }),
       })
     );
