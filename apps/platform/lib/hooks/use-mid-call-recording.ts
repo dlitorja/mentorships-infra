@@ -133,6 +133,15 @@ export function useMidCallRecording(): MidCallRecordingResult {
   const serverHasStarted = session?.recordingStartedAt != null;
   const hasStarted = localHasStarted || serverHasStarted;
 
+  // Only the session's student is excluded here; the server route
+  // independently enforces instructor-only (`getSessionParticipantForRecording`).
+  // The workspace query only returns sessions to the student owner or
+  // the instructor, so "authenticated and not the student" is the
+  // instructor for every session this surface can see.
+  const isInstructor = Boolean(
+    isLoaded && user && session && user.id !== session.studentId
+  );
+
   // A pending claim belongs to an in-flight start (possibly in another
   // tab). It blocks the button only while fresh; after the takeover TTL
   // a retry may take it over, so the button must come back.
@@ -306,26 +315,34 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // confirming the still-pending claim. This is the reload half of the
   // lost-confirm recovery: without it, the pending claim would expire
   // after the TTL even though the recording is running.
+  // Only the instructor can confirm a claim; students should stay
+  // silent and rely on the shared `isRecording` indicator.
   useEffect(() => {
-    if (!isRecording || serverHasStarted) return;
+    if (!isInstructor || !isRecording || serverHasStarted) return;
     const pendingClaim = session?.recordingStartClaimedAt ?? null;
     if (pendingClaim === null) return;
     if (restoredClaimRef.current === pendingClaim) return;
     restoredClaimRef.current = pendingClaim;
     void confirmStart(pendingClaim);
-  }, [confirmStart, isRecording, serverHasStarted, session?.recordingStartClaimedAt]);
+  }, [
+    confirmStart,
+    isInstructor,
+    isRecording,
+    serverHasStarted,
+    session?.recordingStartClaimedAt,
+  ]);
 
   // Retry a confirmation that failed before the page reloaded. The
   // stored value is only written after Daily's `recording-started`, so
   // this cannot promote a start that never happened.
   useEffect(() => {
-    if (!sessionId) return;
+    if (!isInstructor || !sessionId) return;
     const stored = readStoredConfirmedStart(sessionId);
     if (stored === null) return;
     if (restoredClaimRef.current === stored) return;
     restoredClaimRef.current = stored;
     void confirmStart(stored);
-  }, [confirmStart, sessionId]);
+  }, [confirmStart, isInstructor, sessionId]);
 
   // If Daily neither confirms nor errors, don't leave the button in a
   // permanent spinner. Release the claim so the instructor can retry.
@@ -349,15 +366,6 @@ export function useMidCallRecording(): MidCallRecordingResult {
       window.clearTimeout(timer);
     };
   }, [isAwaitingStart, releaseClaim, sessionId]);
-
-  // Only the session's student is excluded here; the server route
-  // independently enforces instructor-only (`getSessionParticipantForRecording`).
-  // The workspace query only returns sessions to the student owner or
-  // the instructor, so "authenticated and not the student" is the
-  // instructor for every session this surface can see.
-  const isInstructor = Boolean(
-    isLoaded && user && session && user.id !== session.studentId
-  );
 
   const isStarting = isPreparing || isAwaitingStart;
   const canStart =

@@ -234,6 +234,25 @@ describe("useMidCallRecording", () => {
     );
   });
 
+  it("does not send confirmation requests from the student side", () => {
+    mocks.useUser.mockReturnValue({
+      user: { id: "clerk_student_1" },
+      isLoaded: true,
+    });
+    mocks.dailyIsRecording = true;
+    mocks.useVideoCallContext.mockReturnValue(
+      instructorContext({ recordingStartClaimedAt: 1_700_000_000_000 })
+    );
+    window.sessionStorage.setItem(
+      "huckleberry:recording-start:sessions_1",
+      "1700000000000"
+    );
+
+    renderRecordingHook();
+
+    expect(mocks.confirmVideoRecordingStart).not.toHaveBeenCalled();
+  });
+
   it("does not latch a permanent local flag for a 409 pending claim", async () => {
     mocks.startVideoRecording.mockRejectedValueOnce(
       new mocks.ApiFetchError("pending", 409, {
