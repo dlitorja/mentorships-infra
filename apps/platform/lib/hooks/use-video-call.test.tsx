@@ -471,13 +471,14 @@ describe("useVideoCall — screen share capability", () => {
     }
   });
 
-  it("explains the limitation and does not call Daily when getDisplayMedia is missing (iPadOS <= 26)", () => {
+  it("explains the limitation and does not call Daily when getDisplayMedia is missing (iPadOS <= 26)", async () => {
     setMediaDevices({});
     const { ref } = renderHook();
 
     act(() => {
       ref.current!.toggleScreenShare();
     });
+    await act(async () => {});
 
     expect(mocks.startScreenShare).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(
@@ -489,13 +490,13 @@ describe("useVideoCall — screen share capability", () => {
     );
     expect(mocks.reportError).toHaveBeenCalledWith(
       expect.objectContaining({
-        source: "useVideoCall.toggleScreenShare.unsupported",
+        source: "useVideoCall.screen-share.unsupported",
         level: "warn",
       })
     );
   });
 
-  it("reports the unsupported environment only once per session but re-toasts each tap", () => {
+  it("reports the unsupported environment only once per session but re-toasts each tap", async () => {
     setMediaDevices({});
     const { ref } = renderHook();
 
@@ -505,11 +506,12 @@ describe("useVideoCall — screen share capability", () => {
     act(() => {
       ref.current!.toggleScreenShare();
     });
+    await act(async () => {});
 
     const unsupportedReports = mocks.reportError.mock.calls.filter(
       ([arg]) =>
         (arg as { source?: string }).source ===
-        "useVideoCall.toggleScreenShare.unsupported"
+        "useVideoCall.screen-share.unsupported"
     );
     expect(unsupportedReports).toHaveLength(1);
     // The user still needs feedback on every tap.
@@ -590,7 +592,7 @@ describe("useVideoCall — screen share capability", () => {
     expect(track.stop).toHaveBeenCalled();
     expect(mocks.reportError).toHaveBeenCalledWith(
       expect.objectContaining({
-        source: "useVideoCall.toggleScreenShare.timeout",
+        source: "useVideoCall.screen-share.timeout",
         level: "warn",
       })
     );
@@ -622,7 +624,7 @@ describe("useVideoCall — screen share capability", () => {
     );
     expect(mocks.reportError).toHaveBeenCalledWith(
       expect.objectContaining({
-        source: "useVideoCall.toggleScreenShare.captureTimeout",
+        source: "useVideoCall.screen-share.capture-timeout",
       })
     );
   });
@@ -679,11 +681,11 @@ describe("useVideoCall — screen share capability", () => {
     );
   });
 
-  it("treats a dismissed picker as a cancellation, not an error", async () => {
+  it("treats an AbortError picker cancel as a cancellation, not an error", async () => {
     vi.useFakeTimers();
     const getDisplayMedia = vi
       .fn()
-      .mockRejectedValue(new DOMException("dismissed", "NotAllowedError"));
+      .mockRejectedValue(new DOMException("cancelled", "AbortError"));
     setMediaDevices({ getDisplayMedia });
     setTouchPrimaryDevice();
     const { ref } = renderHook();
@@ -695,13 +697,14 @@ describe("useVideoCall — screen share capability", () => {
 
     expect(mocks.startScreenShare).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalledWith(
-      "Screen share failed",
+      "Screen sharing is blocked",
       expect.anything()
     );
     expect(mocks.reportError).toHaveBeenCalledWith(
       expect.objectContaining({
-        source: "useVideoCall.toggleScreenShare.capture.dismissed",
+        source: "useVideoCall.screen-share.capture",
         level: "warn",
+        context: expect.objectContaining({ failureKind: "cancelled" }),
       })
     );
 
@@ -713,6 +716,134 @@ describe("useVideoCall — screen share capability", () => {
     expect(toast.error).not.toHaveBeenCalledWith(
       "Screen sharing hasn't started",
       expect.anything()
+    );
+  });
+
+  it("shows permission guidance and structured telemetry when the touch picker is blocked", async () => {
+    const getDisplayMedia = vi
+      .fn()
+      .mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+    setMediaDevices({ getDisplayMedia });
+    setTouchPrimaryDevice();
+    const { ref } = renderHook();
+
+    await act(async () => {
+      ref.current!.toggleScreenShare();
+    });
+    await act(async () => {});
+    await act(async () => {});
+
+    expect(mocks.startScreenShare).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Screen sharing is blocked",
+      expect.objectContaining({
+        id: "screen-share-permission-blocked",
+        description: expect.stringContaining("Allow screen recording"),
+        duration: 15_000,
+        action: expect.objectContaining({ label: "Try again" }),
+      })
+    );
+    expect(mocks.reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "useVideoCall.screen-share.capture",
+        context: expect.objectContaining({
+          stage: "screen-share.capture",
+          failureKind: "permission-blocked",
+          errorName: "NotAllowedError",
+          event: "call.failure",
+          browser: expect.any(String),
+          operatingSystem: expect.any(String),
+        }),
+      })
+    );
+  });
+
+  it("shows permission guidance when Daily's desktop start is blocked", async () => {
+    setMediaDevices({ getDisplayMedia: vi.fn() });
+    mocks.startScreenShare.mockRejectedValueOnce(
+      new DOMException("Permission denied", "NotAllowedError")
+    );
+    const { ref } = renderHook();
+
+    await act(async () => {
+      ref.current!.toggleScreenShare();
+    });
+    await act(async () => {});
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Screen sharing is blocked",
+      expect.objectContaining({
+        id: "screen-share-permission-blocked",
+        action: expect.objectContaining({ label: "Try again" }),
+      })
+    );
+    expect(mocks.reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "useVideoCall.screen-share.start",
+        context: expect.objectContaining({
+          failureKind: "permission-blocked",
+          stage: "screen-share.start",
+        }),
+      })
+    );
+  });
+
+  it("retries from the permission toast after the user grants access", async () => {
+    setMediaDevices({ getDisplayMedia: vi.fn() });
+    mocks.startScreenShare
+      .mockRejectedValueOnce(
+        new DOMException("Permission denied", "NotAllowedError")
+      )
+      .mockResolvedValueOnce(undefined);
+    const { ref } = renderHook();
+
+    await act(async () => {
+      ref.current!.toggleScreenShare();
+    });
+    await act(async () => {});
+
+    const blockedCall = (toast.error as unknown as ReturnType<typeof vi.fn>).mock.calls.find(
+      ([title]) => title === "Screen sharing is blocked"
+    ) as [string, { action: { onClick: () => void } }];
+    expect(blockedCall?.[1].action.label).toBe("Try again");
+
+    await act(async () => {
+      blockedCall[1].action.onClick();
+    });
+    await act(async () => {});
+
+    expect(toast.dismiss).toHaveBeenCalledWith(
+      "screen-share-permission-blocked"
+    );
+    expect(mocks.startScreenShare).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows permission guidance when Daily emits a permission error", async () => {
+    setMediaDevices({ getDisplayMedia: vi.fn() });
+    const { ref } = renderHook();
+
+    await act(async () => {
+      ref.current!.toggleScreenShare();
+    });
+    await act(async () => {});
+    await act(async () => {
+      mocks.screenShareOnError?.({
+        errorMsg: "NotAllowedError: Permission denied by system",
+      });
+    });
+    await act(async () => {});
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Screen sharing is blocked",
+      expect.objectContaining({ id: "screen-share-permission-blocked" })
+    );
+    expect(mocks.reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "useVideoCall.screen-share.daily-event",
+        context: expect.objectContaining({
+          failureKind: "permission-blocked",
+        }),
+      })
     );
   });
 
@@ -837,7 +968,7 @@ describe("useVideoCall — screen share capability", () => {
     );
     expect(mocks.reportError).not.toHaveBeenCalledWith(
       expect.objectContaining({
-        source: "useVideoCall.toggleScreenShare.timeout",
+        source: "useVideoCall.screen-share.timeout",
       })
     );
   });
@@ -861,7 +992,7 @@ describe("useVideoCall — screen share capability", () => {
     );
     expect(mocks.reportError).not.toHaveBeenCalledWith(
       expect.objectContaining({
-        source: "useVideoCall.toggleScreenShare.timeout",
+        source: "useVideoCall.screen-share.timeout",
       })
     );
   });

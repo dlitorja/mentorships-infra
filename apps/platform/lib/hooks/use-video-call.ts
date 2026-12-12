@@ -16,15 +16,18 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { DEFAULT_DAILY_DOMAIN } from "@/lib/daily";
 import { reportError, reportInfo } from "@/lib/observability";
+import { reportCallFailure } from "@/lib/video/call-telemetry";
 import { getVideoToken } from "@/lib/queries/api-client";
 import {
   ENABLE_TOUCH_SCREEN_SHARE_FALLBACK,
   SCREEN_SHARE_DID_NOT_START_MESSAGE,
   SCREEN_SHARE_PICKER_DID_NOT_OPEN_MESSAGE,
   SCREEN_SHARE_UNSUPPORTED_MESSAGE,
+  classifyScreenShareFailure,
   isScreenSharePickerDismissal,
   isScreenShareSupported,
   isTouchPrimaryDevice,
+  screenShareFailureDescription,
 } from "@/lib/video/screen-share-support";
 
 export type VideoCallStatus =
@@ -216,8 +219,16 @@ export function useVideoCall(
   }, [clearScreenShareWatchdog, stopOwnedScreenStream]);
 
   // A call left mid-request must not toast after the panel unmounts, and
-  // a self-captured stream must not keep recording.
-  useEffect(() => cancelPendingScreenShare, [cancelPendingScreenShare]);
+  // a self-captured stream must not keep recording. Dismiss the blocked
+  // toast too: the root Toaster outlives this hook, so a persistent
+  // "Try again" action would otherwise survive navigation.
+  useEffect(
+    () => () => {
+      cancelPendingScreenShare();
+      toast.dismiss("screen-share-permission-blocked");
+    },
+    [cancelPendingScreenShare]
+  );
 
   // Dedupe the "unsupported device" telemetry: one report per session is
   // enough to spot the pattern in Axiom, and repeated taps say nothing
@@ -235,8 +246,80 @@ export function useVideoCall(
   // "leaving"/"idle"), so unmount is not the last word either. A share
   // that was swallowed must not toast after the user left the call.
   useEffect(() => {
-    if (status !== "joined") cancelPendingScreenShare();
+    if (status !== "joined") {
+      cancelPendingScreenShare();
+      toast.dismiss("screen-share-permission-blocked");
+    }
   }, [cancelPendingScreenShare, status]);
+
+  // Persistent permission toast: dismissing it is explicit, and its
+  // "Try again" action re-enters the normal capture path so the user can
+  // grant the OS permission and retry without leaving the call.
+  const SCREEN_SHARE_BLOCKED_TOAST_ID = "screen-share-permission-blocked";
+  const screenShareRetryRef = useRef<() => void>(() => {});
+
+  const showScreenShareFailure = useCallback(
+    (args: {
+      error: unknown;
+      stage:
+        | "screen-share.start"
+        | "screen-share.capture"
+        | "screen-share.start-from-stream"
+        | "screen-share.stop"
+        | "screen-share.daily-event"
+        | "screen-share.track-ended";
+      message: string;
+      description?: string;
+      level?: "warn" | "error";
+    }): void => {
+      const kind = classifyScreenShareFailure(args.error);
+      // A deliberate picker cancel is not an error. Keep the breadcrumb
+      // (the Dec 11 failure was diagnosable only once we distinguished
+      // cancel from denial) but do not toast.
+      if (kind === "cancelled") {
+        void reportCallFailure({
+          stage: args.stage,
+          error: args.error,
+          message: args.message,
+          level: "warn",
+          context: { workspaceId, sessionId, failureKind: "cancelled" },
+        });
+        return;
+      }
+
+      const description =
+        args.description ?? screenShareFailureDescription(kind);
+      if (kind === "permission-blocked") {
+        toast.error("Screen sharing is blocked", {
+          id: SCREEN_SHARE_BLOCKED_TOAST_ID,
+          description,
+          // Finite: a picker cancel also arrives as NotAllowedError in
+          // Chrome/Firefox/Safari, so the guidance must not persist forever
+          // over a deliberate cancel. The action keeps recovery one click
+          // away; leaving or a successful share dismisses it sooner.
+          duration: 15_000,
+          action: {
+            label: "Try again",
+            onClick: () => {
+              toast.dismiss(SCREEN_SHARE_BLOCKED_TOAST_ID);
+              screenShareRetryRef.current();
+            },
+          },
+        });
+      } else {
+        toast.error("Screen share failed", { description });
+      }
+
+      void reportCallFailure({
+        stage: args.stage,
+        error: args.error,
+        message: args.message,
+        level: args.level ?? "error",
+        context: { workspaceId, sessionId, failureKind: kind },
+      });
+    },
+    [sessionId, workspaceId]
+  );
 
   const handleScreenShareError = useCallback(
     (ev: { errorMsg?: string | { message?: string } }) => {
@@ -249,19 +332,13 @@ export function useVideoCall(
         typeof ev.errorMsg === "string"
           ? ev.errorMsg
           : ev.errorMsg?.message ?? "Screen share failed";
-      // Screen-share failures are nonfatal in daily-js: the call stays
-      // joined. Surface the failure as a toast so the user gets feedback
-      // without tearing down the active video call.
-      toast.error("Screen share failed", { description: message });
-      void reportError({
-        source: "useVideoCall.toggleScreenShare",
+      showScreenShareFailure({
         error: new Error(message),
-        level: "error",
-        message: "Screen share failed",
-        context: { workspaceId, sessionId },
+        stage: "screen-share.daily-event",
+        message: "Daily emitted screen-share-error",
       });
     },
-    [cancelPendingScreenShare, sessionId, workspaceId]
+    [cancelPendingScreenShare, showScreenShareFailure]
   );
 
   const { isSharingScreen, startScreenShare, stopScreenShare } =
@@ -286,9 +363,9 @@ export function useVideoCall(
     try {
       stopScreenShare();
     } catch (err) {
-      void reportError({
-        source: "useVideoCall.toggleScreenShare.trackEnded",
-        error: err instanceof Error ? err : new Error(String(err)),
+      void reportCallFailure({
+        stage: "screen-share.track-ended",
+        error: err,
         level: "warn",
         message:
           "Failed to stop the Daily screen share after the captured track ended",
@@ -634,10 +711,9 @@ export function useVideoCall(
       try {
         await daily.leave();
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        await reportError({
-          source: "useVideoCall.staleRoom.leave",
-          error: err instanceof Error ? err : new Error(message),
+        await reportCallFailure({
+          stage: "stale-room.leave",
+          error: err,
           level: "warn",
           message:
             "Failed to leave the previous session's Daily room; forcing local state reset",
@@ -797,9 +873,9 @@ export function useVideoCall(
       // synchronous fallback for the in-between window.
       statusRef.current = "error";
       setStatus("error");
-      await reportError({
-        source: "useVideoCall.join",
-        error: err instanceof Error ? err : new Error(message),
+      await reportCallFailure({
+        stage: "join",
+        error: err,
         level: "error",
         message: "Failed to join video call",
         context: { workspaceId, sessionId, roomName },
@@ -927,9 +1003,9 @@ export function useVideoCall(
       setStatus("idle");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      await reportError({
-        source: "useVideoCall.leave",
-        error: err instanceof Error ? err : new Error(message),
+      await reportCallFailure({
+        stage: "leave",
+        error: err,
         level: "error",
         message: "Failed to leave video call cleanly",
         context: { workspaceId, sessionId },
@@ -1047,23 +1123,18 @@ export function useVideoCall(
   }, [daily]);
 
   const toggleScreenShare = useCallback((): void => {
-    const reportScreenShareError = (source: string, err: unknown): void => {
-      const message = err instanceof Error ? err.message : String(err);
-      void reportError({
-        source,
-        error: err instanceof Error ? err : new Error(message),
-        level: "error",
-        message,
-        context: { workspaceId, sessionId },
-      });
-    };
     if (isSharingScreen) {
       cancelPendingScreenShare();
       (async () => {
         try {
           await stopScreenShare();
         } catch (err) {
-          reportScreenShareError("useVideoCall.toggleScreenShare.stop", err);
+          showScreenShareFailure({
+            error: err,
+            stage: "screen-share.stop",
+            message: "Failed to stop the screen share",
+            level: "warn",
+          });
         }
       })();
       return;
@@ -1089,21 +1160,14 @@ export function useVideoCall(
       // each tap is the same environment fact.
       if (!unsupportedScreenShareReportedRef.current) {
         unsupportedScreenShareReportedRef.current = true;
-        void reportError({
-          source: "useVideoCall.toggleScreenShare.unsupported",
+        void reportCallFailure({
+          stage: "screen-share.unsupported",
           error: new Error(
             "getDisplayMedia is not available in this browser"
           ),
           level: "warn",
           message: "Screen share requested on an unsupported device",
-          context: {
-            workspaceId,
-            sessionId,
-            userAgent:
-              typeof navigator === "undefined"
-                ? null
-                : navigator.userAgent,
-          },
+          context: { workspaceId, sessionId },
         });
       }
       return;
@@ -1133,8 +1197,11 @@ export function useVideoCall(
           description,
           duration: 8_000,
         });
-        void reportError({
-          source,
+        void reportCallFailure({
+          stage:
+            source === "useVideoCall.toggleScreenShare.captureTimeout"
+              ? "screen-share.capture-timeout"
+              : "screen-share.timeout",
           error: new Error(
             "No screen-share event within the watchdog window"
           ),
@@ -1181,10 +1248,11 @@ export function useVideoCall(
         capture = mediaDevices.getDisplayMedia({ video: true });
       } catch (err) {
         cancelPendingScreenShare();
-        reportScreenShareError(
-          "useVideoCall.toggleScreenShare.capture",
-          err
-        );
+        showScreenShareFailure({
+          error: err,
+          stage: "screen-share.capture",
+          message: "getDisplayMedia threw before returning a stream",
+        });
         return;
       }
       capture
@@ -1200,17 +1268,12 @@ export function useVideoCall(
           if (!videoTrack) {
             for (const track of stream.getTracks()) track.stop();
             cancelPendingScreenShare();
-            toast.error("Screen share failed", {
-              description:
-                "This device did not return a screen video track.",
-            });
-            void reportError({
-              source:
-                "useVideoCall.toggleScreenShare.capture.noVideoTrack",
+            showScreenShareFailure({
               error: new Error("getDisplayMedia returned no video track"),
-              level: "error",
+              stage: "screen-share.capture",
               message: "Screen capture returned no video track",
-              context: { workspaceId, sessionId },
+              description:
+                "This device did not return a screen video track. Check that a display is connected, then try again.",
             });
             return;
           }
@@ -1231,10 +1294,11 @@ export function useVideoCall(
             });
           } catch (err) {
             cancelPendingScreenShare();
-            reportScreenShareError(
-              "useVideoCall.toggleScreenShare.startFromStream",
-              err
-            );
+            showScreenShareFailure({
+              error: err,
+              stage: "screen-share.start-from-stream",
+              message: "Daily rejected the captured screen stream",
+            });
             return;
           }
           // Stream is handed over; now wait for Daily to confirm it is
@@ -1265,28 +1329,24 @@ export function useVideoCall(
           }
           cancelPendingScreenShare();
           if (isScreenSharePickerDismissal(err)) {
-            // The user tapped Cancel or denied permission. No error toast;
-            // keep a breadcrumb so "nothing happens" reports stay
-            // diagnosable without blaming the app.
-            void reportError({
-              source:
-                "useVideoCall.toggleScreenShare.capture.dismissed",
-              error: err instanceof Error ? err : new Error(String(err)),
+            // Only a deliberate AbortError lands here now. Permission
+            // denials (NotAllowedError) fall through to the blocked toast
+            // below — treating them as a dismissal is what made the Dec 11
+            // failure silent.
+            void reportCallFailure({
+              stage: "screen-share.capture",
+              error: err,
               level: "warn",
-              message:
-                "Screen share picker dismissed or permission denied",
-              context: { workspaceId, sessionId },
+              message: "Screen share picker dismissed",
+              context: { workspaceId, sessionId, failureKind: "cancelled" },
             });
             return;
           }
-          toast.error("Screen share failed", {
-            description:
-              err instanceof Error ? err.message : "Unknown capture error",
+          showScreenShareFailure({
+            error: err,
+            stage: "screen-share.capture",
+            message: "getDisplayMedia rejected",
           });
-          reportScreenShareError(
-            "useVideoCall.toggleScreenShare.capture",
-            err
-          );
         });
       return;
     }
@@ -1296,7 +1356,11 @@ export function useVideoCall(
         await startScreenShare();
       } catch (err) {
         clearScreenShareWatchdog();
-        reportScreenShareError("useVideoCall.toggleScreenShare.start", err);
+        showScreenShareFailure({
+          error: err,
+          stage: "screen-share.start",
+          message: "Daily startScreenShare rejected",
+        });
       }
     })();
   }, [
@@ -1304,12 +1368,19 @@ export function useVideoCall(
     cancelPendingScreenShare,
     handleOwnedScreenTrackEnded,
     isSharingScreen,
+    showScreenShareFailure,
     startScreenShare,
     stopOwnedScreenStream,
     stopScreenShare,
     sessionId,
     workspaceId,
   ]);
+
+  // The permission toast's "Try again" action must invoke the latest
+  // toggle handler (the callback closes over the current share state).
+  useEffect(() => {
+    screenShareRetryRef.current = toggleScreenShare;
+  }, [toggleScreenShare]);
 
   // Any recorded outcome means the user got feedback from the platform:
   // stop the watchdog so it cannot toast over a successful share or a
@@ -1319,6 +1390,7 @@ export function useVideoCall(
     useCallback(() => {
       screenSharePendingRef.current = false;
       clearScreenShareWatchdog();
+      toast.dismiss("screen-share-permission-blocked");
     }, [clearScreenShareWatchdog])
   );
 
