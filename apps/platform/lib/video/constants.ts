@@ -31,10 +31,17 @@ export const DEFAULT_HORIZONTAL_SPLIT_RATIO = 70;
 /** localStorage key for the modal call overlay's horizontal split ratio. */
 export const HORIZONTAL_SPLIT_RATIO_STORAGE_KEY = "video-call-split-ratio:v3";
 
+/**
+ * Tech Queue id 34: how long a pending mid-call recording start stays
+ * owned before a later attempt may take it over. Mirrors
+ * `RECORDING_START_PENDING_TTL_MS` in `convex/sessions.ts`; a lost
+ * start response must not block recording for the rest of the call.
+ */
+export const RECORDING_START_PENDING_TTL_MS = 60_000;
+
 /** Keyboard shortcuts for video call controls (docs/plans/video-calling.md
  *  Phase 3). All require the call panel to be focused or hovered. */
-export const VIDEO_SHORTCUTS = {
-  toggleMute: "m",
+export const VIDEO_SHORTCUTS = {  toggleMute: "m",
   toggleCamera: "v",
   toggleScreenShare: "s",
   leaveCall: "Escape",

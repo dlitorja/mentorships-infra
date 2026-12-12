@@ -36,6 +36,16 @@ export type CurrentOrUpcomingSession = {
    * guessing.
    */
   recordingConsent: boolean | null;
+  /**
+   * Tech Queue id 34: confirmed mid-call recording start, or null.
+   * Keeps the record button closed across reloads/reconnects.
+   */
+  recordingStartedAt: number | null;
+  /**
+   * Tech Queue id 34: pending start attempt, or null. Fresh claims keep
+   * the button closed; after the takeover TTL a retry is allowed.
+   */
+  recordingStartClaimedAt: number | null;
 };
 
 /**

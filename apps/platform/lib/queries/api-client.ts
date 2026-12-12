@@ -970,6 +970,58 @@ export async function startAdhocCall(data: {
 }
 
 /**
+ * Start cloud recording on a live call (instructor only).
+ *
+ * Server-side prerequisites: instructor role, live call, combined
+ * recording consent, and the Daily room patched to
+ * `enable_recording: "cloud"`. The caller must then invoke Daily's
+ * client `startRecording({ type: "cloud" })`.
+ */
+export async function startVideoRecording(sessionId: string) {
+  return apiFetch<{
+    roomName: string;
+    recordingEnabled: boolean;
+    recordingStartedAt: number;
+  }>(ApiRoutes.videoRecordingStart(sessionId), { method: "POST" });
+}
+
+/**
+ * Releases a mid-call recording-start claim when Daily never confirmed
+ * the recording (error event or start watchdog timeout). Lets the
+ * instructor retry after a transient Daily failure.
+ */
+export async function releaseVideoRecordingStart(
+  sessionId: string,
+  startedAt: number
+) {
+  return apiFetch<{ released: boolean }>(
+    ApiRoutes.videoRecordingStartRelease(sessionId),
+    {
+      method: "POST",
+      body: JSON.stringify({ startedAt }),
+    }
+  );
+}
+
+/**
+ * Confirms a mid-call recording start after Daily emits
+ * `recording-started`. Promotes the pending claim to the permanent
+ * one-start marker so reloads cannot start a second recording.
+ */
+export async function confirmVideoRecordingStart(
+  sessionId: string,
+  startedAt: number
+) {
+  return apiFetch<{ confirmed: boolean }>(
+    ApiRoutes.videoRecordingStartConfirm(sessionId),
+    {
+      method: "POST",
+      body: JSON.stringify({ startedAt }),
+    }
+  );
+}
+
+/**
  * Retry recording transfer for a session
  */
 export async function retryRecordingTransfer(sessionId: string) {
