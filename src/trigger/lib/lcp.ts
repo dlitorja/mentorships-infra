@@ -46,6 +46,24 @@ export const DEFAULT_LCP_TARGETS = [
   "https://drive.huckleberry.art/",
 ] as const;
 
+/**
+ * Normalize the schedule payload timestamp. A manual Test-page trigger has no
+ * payload; falling back to now keeps the run from throwing before it can
+ * report its configuration state.
+ */
+export function resolveScheduledAt(
+  payload: { timestamp?: unknown } | undefined,
+): string {
+  const raw = payload?.timestamp;
+  const date =
+    raw instanceof Date
+      ? raw
+      : typeof raw === "string" || typeof raw === "number"
+        ? new Date(raw)
+        : new Date();
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
 export function parseMonitorUrls(raw: string | undefined): string[] {
   const values = (raw ?? "")
     .split(",")
