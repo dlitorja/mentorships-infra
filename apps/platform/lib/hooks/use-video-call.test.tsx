@@ -492,6 +492,7 @@ describe("useVideoCall — screen share capability", () => {
       expect.objectContaining({
         source: "useVideoCall.screen-share.unsupported",
         level: "warn",
+        context: expect.objectContaining({ failureKind: "unsupported" }),
       })
     );
   });

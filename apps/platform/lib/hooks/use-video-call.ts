@@ -271,8 +271,9 @@ export function useVideoCall(
       message: string;
       description?: string;
       level?: "warn" | "error";
+      failureKind?: ReturnType<typeof classifyScreenShareFailure>;
     }): void => {
-      const kind = classifyScreenShareFailure(args.error);
+      const kind = args.failureKind ?? classifyScreenShareFailure(args.error);
       // A deliberate picker cancel is not an error. Keep the breadcrumb
       // (the Dec 11 failure was diagnosable only once we distinguished
       // cancel from denial) but do not toast.
@@ -1165,6 +1166,7 @@ export function useVideoCall(
           error: new Error(
             "getDisplayMedia is not available in this browser"
           ),
+          failureKind: "unsupported",
           level: "warn",
           message: "Screen share requested on an unsupported device",
           context: { workspaceId, sessionId },
@@ -1271,6 +1273,7 @@ export function useVideoCall(
             showScreenShareFailure({
               error: new Error("getDisplayMedia returned no video track"),
               stage: "screen-share.capture",
+              failureKind: "device-unavailable",
               message: "Screen capture returned no video track",
               description:
                 "This device did not return a screen video track. Check that a display is connected, then try again.",

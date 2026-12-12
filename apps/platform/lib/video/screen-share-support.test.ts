@@ -176,6 +176,16 @@ describe("screen-share failure classification", () => {
     ).toBe("unsupported");
     expect(classifyScreenShareFailure(new Error("boom"))).toBe("unknown");
     expect(classifyScreenShareFailure(null)).toBe("unknown");
+    expect(
+      classifyScreenShareFailure(
+        new Error("No screen-share event within the watchdog window")
+      )
+    ).toBe("unknown");
+    expect(
+      classifyScreenShareFailure(
+        new Error("getDisplayMedia is not available in this browser")
+      )
+    ).toBe("unsupported");
   });
 
   it("gives an actionable permission path for the current OS", () => {

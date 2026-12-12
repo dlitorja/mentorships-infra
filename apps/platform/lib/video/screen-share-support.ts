@@ -216,7 +216,8 @@ export function classifyScreenShareFailure(
   if (
     message.includes("not supported") ||
     message.includes("unsupported") ||
-    message.includes("no screen")
+    message.includes("getdisplaymedia is not available") ||
+    message.includes("screen sharing isn't available")
   ) {
     return "unsupported";
   }
