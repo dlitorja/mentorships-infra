@@ -970,6 +970,21 @@ export async function startAdhocCall(data: {
 }
 
 /**
+ * Start cloud recording on a live call (instructor only).
+ *
+ * Server-side prerequisites: instructor role, live call, combined
+ * recording consent, and the Daily room patched to
+ * `enable_recording: "cloud"`. The caller must then invoke Daily's
+ * client `startRecording({ type: "cloud" })`.
+ */
+export async function startVideoRecording(sessionId: string) {
+  return apiFetch<{ roomName: string; recordingEnabled: boolean }>(
+    ApiRoutes.videoRecordingStart(sessionId),
+    { method: "POST" }
+  );
+}
+
+/**
  * Retry recording transfer for a session
  */
 export async function retryRecordingTransfer(sessionId: string) {
