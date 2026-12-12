@@ -101,6 +101,7 @@ function instructorContext(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.clear();
   mocks.dailyIsRecording = false;
   mocks.recordingStarted = null;
   mocks.recordingError = null;
@@ -194,6 +195,43 @@ describe("useMidCallRecording", () => {
     rerender();
 
     expect(ref.current.canStart).toBe(true);
+  });
+
+  it("does not treat an already-expired pending claim as active after a reconnect", () => {
+    mocks.useVideoCallContext.mockReturnValue(
+      instructorContext({
+        recordingStartClaimedAt: Date.now() - 5 * 60_000,
+      })
+    );
+    const { ref } = renderRecordingHook();
+
+    expect(ref.current.canStart).toBe(true);
+  });
+
+  it("restores confirmation from Daily after reloading mid-recording", () => {
+    mocks.dailyIsRecording = true;
+    mocks.useVideoCallContext.mockReturnValue(
+      instructorContext({ recordingStartClaimedAt: 1_700_000_000_000 })
+    );
+    renderRecordingHook();
+
+    expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      1_700_000_000_000
+    );
+  });
+
+  it("retries a stored confirmation after a reload", () => {
+    window.sessionStorage.setItem(
+      "huckleberry:recording-start:sessions_1",
+      "1700000000000"
+    );
+    renderRecordingHook();
+
+    expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      1_700_000_000_000
+    );
   });
 
   it("does not latch a permanent local flag for a 409 pending claim", async () => {

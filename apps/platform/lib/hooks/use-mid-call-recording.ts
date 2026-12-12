@@ -24,6 +24,52 @@ import { reportError } from "@/lib/observability";
  */
 const RECORDING_START_WATCHDOG_MS = 20_000;
 
+/**
+ * Per-tab record of a Daily-confirmed start whose server confirmation
+ * may still be in flight. Session storage survives a reload, so a
+ * failed confirm request can be retried even if the recording stopped
+ * before the page came back. Only written after `recording-started`,
+ * so it can never mark a start that Daily never confirmed.
+ */
+const RECORDING_CONFIRM_STORAGE_PREFIX = "huckleberry:recording-start:";
+
+function readStoredConfirmedStart(sessionId: string): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(
+      `${RECORDING_CONFIRM_STORAGE_PREFIX}${sessionId}`
+    );
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredConfirmedStart(sessionId: string, startedAt: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      `${RECORDING_CONFIRM_STORAGE_PREFIX}${sessionId}`,
+      String(startedAt)
+    );
+  } catch {
+    /* storage unavailable — retries still run in memory */
+  }
+}
+
+function clearStoredConfirmedStart(sessionId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(
+      `${RECORDING_CONFIRM_STORAGE_PREFIX}${sessionId}`
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
 export type MidCallRecordingResult = {
   /** Daily reports an active cloud recording for this room. */
   isRecording: boolean;
@@ -81,6 +127,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // confirmed the start yet; cleared on `recording-started` (the claim
   // becomes permanent) or released on error/timeout for a retry.
   const claimStartedAtRef = useRef<number | null>(null);
+  const restoredClaimRef = useRef<number | null>(null);
 
   const sessionId = session?.sessionId ?? null;
   const serverHasStarted = session?.recordingStartedAt != null;
@@ -90,6 +137,13 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // tab). It blocks the button only while fresh; after the takeover TTL
   // a retry may take it over, so the button must come back.
   const claimedAt = session?.recordingStartClaimedAt ?? null;
+  // Refresh the clock whenever the claim changes — including when a
+  // stale/expired claim arrives after a reconnect. Without this, an old
+  // `pendingClock` can mark an already-expired claim as active and the
+  // button stays disabled until a reload (Greptile P2).
+  useEffect(() => {
+    setPendingClock(Date.now());
+  }, [claimedAt]);
   useEffect(() => {
     if (claimedAt === null) return;
     const remaining =
@@ -115,6 +169,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
     setErrorMessage(null);
     setPendingClock(Date.now());
     claimStartedAtRef.current = null;
+    restoredClaimRef.current = null;
   }, [sessionId]);
 
   const releaseClaim = useCallback(
@@ -140,19 +195,23 @@ export function useMidCallRecording(): MidCallRecordingResult {
     []
   );
 
-  const handleRecordingStarted = useCallback((): void => {
-    // Daily confirmed the recording: promote the pending claim to the
-    // permanent marker so reloads cannot start a second recording, and
-    // close the one-shot latch locally.
-    const startedAt = claimStartedAtRef.current;
-    claimStartedAtRef.current = null;
-    setLocalHasStarted(true);
-    setIsAwaitingStart(false);
-    setErrorMessage(null);
-    if (startedAt !== null && sessionId) {
-      void confirmVideoRecordingStart(sessionId, startedAt)
-        .then((result) => {
+  /**
+   * Confirms the pending claim after Daily's `recording-started`.
+   * Retries transient failures (3 attempts) so a successful recording
+   * is not lost when the first confirm request fails, and so the
+   * permanent marker is in place before the pending TTL expires.
+   */
+  const confirmStart = useCallback(
+    async (startedAt: number): Promise<void> => {
+      if (!sessionId) return;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const result = await confirmVideoRecordingStart(
+            sessionId,
+            startedAt
+          );
           if (!result.confirmed) {
+            clearStoredConfirmedStart(sessionId);
             void reportError({
               source: "useMidCallRecording.confirmStart",
               error: new Error(
@@ -163,19 +222,45 @@ export function useMidCallRecording(): MidCallRecordingResult {
                 "Daily started the recording but the pending claim was not confirmed",
               context: { sessionId, startedAt },
             });
+          } else {
+            clearStoredConfirmedStart(sessionId);
           }
-        })
-        .catch((err) => {
-          void reportError({
-            source: "useMidCallRecording.confirmStart",
-            error: err instanceof Error ? err : new Error(String(err)),
-            level: "warn",
-            message: "Failed to confirm the mid-call recording start",
-            context: { sessionId, startedAt },
+          return;
+        } catch (err) {
+          if (attempt === 2) {
+            void reportError({
+              source: "useMidCallRecording.confirmStart",
+              error: err instanceof Error ? err : new Error(String(err)),
+              level: "warn",
+              message: "Failed to confirm the mid-call recording start",
+              context: { sessionId, startedAt },
+            });
+            return;
+          }
+          await new Promise((resolve) => {
+            window.setTimeout(resolve, 500 * (attempt + 1));
           });
-        });
+        }
+      }
+    },
+    [sessionId]
+  );
+
+  const handleRecordingStarted = useCallback((): void => {
+    // Daily confirmed the recording: promote the pending claim to the
+    // permanent marker so reloads cannot start a second recording, and
+    // close the one-shot latch locally. The claim id is captured before
+    // clearing the ref because confirmation is retried asynchronously.
+    const startedAt = claimStartedAtRef.current;
+    claimStartedAtRef.current = null;
+    setLocalHasStarted(true);
+    setIsAwaitingStart(false);
+    setErrorMessage(null);
+    if (startedAt !== null && sessionId) {
+      writeStoredConfirmedStart(sessionId, startedAt);
+      void confirmStart(startedAt);
     }
-  }, [sessionId]);
+  }, [confirmStart, sessionId]);
 
   const handleRecordingError = useCallback(
     (ev?: { errorMsg?: string }): void => {
@@ -214,8 +299,33 @@ export function useMidCallRecording(): MidCallRecordingResult {
     if (!isRecording) return;
     setLocalHasStarted(true);
     setIsAwaitingStart(false);
-    claimStartedAtRef.current = null;
   }, [isRecording]);
+
+  // If the page reloads (or reconnects) while Daily is already
+  // recording, restore the permanent marker from Daily's live state by
+  // confirming the still-pending claim. This is the reload half of the
+  // lost-confirm recovery: without it, the pending claim would expire
+  // after the TTL even though the recording is running.
+  useEffect(() => {
+    if (!isRecording || serverHasStarted) return;
+    const pendingClaim = session?.recordingStartClaimedAt ?? null;
+    if (pendingClaim === null) return;
+    if (restoredClaimRef.current === pendingClaim) return;
+    restoredClaimRef.current = pendingClaim;
+    void confirmStart(pendingClaim);
+  }, [confirmStart, isRecording, serverHasStarted, session?.recordingStartClaimedAt]);
+
+  // Retry a confirmation that failed before the page reloaded. The
+  // stored value is only written after Daily's `recording-started`, so
+  // this cannot promote a start that never happened.
+  useEffect(() => {
+    if (!sessionId) return;
+    const stored = readStoredConfirmedStart(sessionId);
+    if (stored === null) return;
+    if (restoredClaimRef.current === stored) return;
+    restoredClaimRef.current = stored;
+    void confirmStart(stored);
+  }, [confirmStart, sessionId]);
 
   // If Daily neither confirms nor errors, don't leave the button in a
   // permanent spinner. Release the claim so the instructor can retry.
