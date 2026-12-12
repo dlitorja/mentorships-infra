@@ -33,6 +33,7 @@ import { WorkspaceTabsList } from "@/components/workspace/workspace-tabs-list";
 import { WorkspaceRenameTitle } from "@/components/workspace/workspace-rename-title";
 import { VideoCallProvider } from "@/components/video/video-call-provider";
 import { CallStatusPill } from "@/components/video/call-status-pill";
+import { CallRejoinBanner } from "@/components/video/call-rejoin-banner";
 import { CallOverlay } from "@/components/video/call-overlay";
 import { StartAdhocButton } from "@/components/video/start-adhoc-button";
 import { WaitingRoom } from "@/components/video/waiting-room";
@@ -603,6 +604,14 @@ function WorkspaceInner({
                   </div>
                 </div>
               </CardHeader>
+
+              {/* P1 rejoin fix: explains a forced departure from a call
+               * whose session ended (or was replaced) while this client
+               * was still joined. Hidden by the component outside the
+               * idle state, so it never competes with the call overlay. */}
+              <div className="px-6">
+                <CallRejoinBanner />
+              </div>
 
               {/* Action row: call status pill + start call button
                * (instructor only) + session-count pill (instructor only)
