@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  classifyScreenShareFailure,
   isScreenSharePickerDismissal,
   isScreenShareSupported,
   isTouchPrimaryDevice,
+  screenSharePermissionGuidance,
 } from "@/lib/video/screen-share-support";
 
 /**
@@ -129,30 +131,56 @@ describe("isTouchPrimaryDevice", () => {
 });
 
 /**
- * `isScreenSharePickerDismissal` decides whether a rejected
- * `getDisplayMedia()` deserves an error toast. Safari rejects with
- * NotAllowedError both when the user dismisses the picker and when they
- * deny permission; neither should look like an app failure.
+ * `isScreenSharePickerDismissal` now only treats a deliberate
+ * `AbortError` as a cancellation. Safari also uses `NotAllowedError`
+ * for a real permission block; treating that as a dismissal is what
+ * made the Dec 11 screenshare failure silent.
  */
-describe("isScreenSharePickerDismissal", () => {
-  it("treats NotAllowedError and AbortError as dismissals", () => {
+describe("screen-share failure classification", () => {
+  it("treats only AbortError as a dismissal", () => {
+    expect(
+      isScreenSharePickerDismissal(new DOMException("aborted", "AbortError"))
+    ).toBe(true);
     expect(
       isScreenSharePickerDismissal(
         new DOMException("denied", "NotAllowedError")
       )
-    ).toBe(true);
-    expect(
-      isScreenSharePickerDismissal(new DOMException("aborted", "AbortError"))
-    ).toBe(true);
+    ).toBe(false);
   });
 
-  it("does not treat real capture failures as dismissals", () => {
+  it("classifies a permission block as permission-blocked", () => {
     expect(
-      isScreenSharePickerDismissal(
-        new DOMException("unsupported", "NotSupportedError")
+      classifyScreenShareFailure(
+        new DOMException("Permission denied", "NotAllowedError")
       )
-    ).toBe(false);
-    expect(isScreenSharePickerDismissal(new Error("boom"))).toBe(false);
-    expect(isScreenSharePickerDismissal(null)).toBe(false);
+    ).toBe("permission-blocked");
+    expect(
+      classifyScreenShareFailure(new DOMException("blocked", "SecurityError"))
+    ).toBe("permission-blocked");
+    expect(
+      classifyScreenShareFailure(
+        new Error("getDisplayMedia: screen recording permission denied")
+      )
+    ).toBe("permission-blocked");
+  });
+
+  it("classifies device and unsupported failures separately", () => {
+    expect(
+      classifyScreenShareFailure(new DOMException("gone", "NotFoundError"))
+    ).toBe("device-unavailable");
+    expect(
+      classifyScreenShareFailure(new DOMException("not supported", "NotSupportedError"))
+    ).toBe("unknown");
+    expect(
+      classifyScreenShareFailure(new Error("screen sharing is not supported"))
+    ).toBe("unsupported");
+    expect(classifyScreenShareFailure(new Error("boom"))).toBe("unknown");
+    expect(classifyScreenShareFailure(null)).toBe("unknown");
+  });
+
+  it("gives an actionable permission path for the current OS", () => {
+    expect(screenSharePermissionGuidance()).toMatch(
+      /System Settings|Privacy & security|desktop|site permissions/
+    );
   });
 });
