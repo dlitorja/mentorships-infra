@@ -9,6 +9,7 @@ import {
   evaluateLcp,
   extractLcpResult,
   parseMonitorUrls,
+  resolveScheduledAt,
   type LcpRegression,
   type PageSpeedLcpResult,
 } from "./lib/lcp";
@@ -137,10 +138,7 @@ export const lcpMonitor = schedules.task({
   maxDuration: 600,
   retry: { maxAttempts: 2 },
   run: async (payload) => {
-    // Manual Test-page triggers have no schedule payload; a scheduled run does.
-    // Without this fallback, the manual verification run fails on
-    // `payload.timestamp` before it can even report the missing-key state.
-    const scheduledAt = new Date(payload?.timestamp ?? Date.now()).toISOString();
+    const scheduledAt = resolveScheduledAt(payload);
     const apiKey = process.env.PAGESPEED_API_KEY?.trim();
     const urls = parseMonitorUrls(process.env.LCP_MONITOR_URLS);
     const thresholdMs = thresholdFromEnv();

@@ -7,6 +7,7 @@ import {
   evaluateLcp,
   extractLcpResult,
   parseMonitorUrls,
+  resolveScheduledAt,
 } from "../../src/trigger/lib/lcp";
 
 const PSI_PAYLOAD = {
@@ -122,5 +123,30 @@ describe("lcp monitor helpers", () => {
       thresholdMs: 3000,
     });
     expect(unknown).toEqual([noData]);
+  });
+});
+
+
+describe("resolveScheduledAt", () => {
+  it("falls back to now for a manual trigger with no payload", () => {
+    const before = Date.now();
+    const iso = resolveScheduledAt(undefined);
+    expect(Date.parse(iso)).toBeGreaterThanOrEqual(before - 1000);
+    expect(Date.parse(iso)).toBeLessThanOrEqual(Date.now() + 1000);
+  });
+
+  it("preserves a Date timestamp from a schedule payload", () => {
+    expect(
+      resolveScheduledAt({ timestamp: new Date("2026-12-12T06:00:00.000Z") }),
+    ).toBe("2026-12-12T06:00:00.000Z");
+  });
+
+  it("accepts a string timestamp and never returns an invalid date", () => {
+    expect(resolveScheduledAt({ timestamp: "2026-12-12T06:00:00.000Z" })).toBe(
+      "2026-12-12T06:00:00.000Z",
+    );
+    expect(Number.isNaN(Date.parse(resolveScheduledAt({ timestamp: "nope" })))).toBe(
+      false,
+    );
   });
 });
