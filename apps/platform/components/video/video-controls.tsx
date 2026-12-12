@@ -7,10 +7,13 @@ import {
   VideoOff,
   ScreenShare,
   PhoneOff,
+  Circle,
+  Loader2,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useVideoCallContext } from "@/lib/video/video-context";
+import { useMidCallRecording } from "@/lib/hooks/use-mid-call-recording";
 
 /**
  * Bottom-center control bar for the in-call VideoPanel.
@@ -34,7 +37,22 @@ export function VideoControls() {
     leave,
   } = useVideoCallContext();
 
+  const {
+    isRecording,
+    isStarting: isStartingRecording,
+    hasStarted: hasStartedRecording,
+    isInstructor,
+    canStart: canStartRecording,
+    start: startRecording,
+  } = useMidCallRecording();
+
   const disabled = status === "joining" || status === "leaving" || status === "idle";
+  const recordingDisabled =
+    disabled ||
+    isStartingRecording ||
+    isRecording ||
+    hasStartedRecording ||
+    !canStartRecording;
 
   return (
     <div className="flex items-center justify-center gap-2 rounded-full border bg-background/95 px-3 py-2 shadow-sm backdrop-blur">
@@ -60,6 +78,47 @@ export function VideoControls() {
       >
         {isCameraOff ? <VideoOff className="h-4 w-4" /> : <Video className="h-4 w-4" />}
       </Button>
+      {isInstructor && (
+        <Button
+          type="button"
+          variant={
+            isRecording || hasStartedRecording ? "destructive" : "secondary"
+          }
+          size="icon"
+          onClick={() => void startRecording()}
+          disabled={recordingDisabled}
+          title={
+            isRecording
+              ? "Recording in progress"
+              : hasStartedRecording
+                ? "Recording already started for this call"
+                : isStartingRecording
+                  ? "Starting recording…"
+                  : "Start recording"
+          }
+          aria-label={
+            isRecording
+              ? "Recording in progress"
+              : hasStartedRecording
+                ? "Recording already started for this call"
+                : isStartingRecording
+                  ? "Starting recording"
+                  : "Start recording"
+          }
+        >
+          {isStartingRecording ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Circle
+              className={
+                isRecording || hasStartedRecording
+                  ? "h-4 w-4 fill-current"
+                  : "h-4 w-4"
+              }
+            />
+          )}
+        </Button>
+      )}
       <Button
         type="button"
         variant={isScreenSharing ? "default" : "secondary"}

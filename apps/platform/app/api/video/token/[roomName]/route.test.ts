@@ -62,15 +62,25 @@ function mockSession({
   role,
   recordingConsent,
   roomRecordingEnabled,
+  recordingStartedAt = null,
+  recordingStartClaimedAt = null,
   profile = { firstName: "Test", lastName: "User", email: "test@example.com" },
 }: {
   role: "owner" | "participant";
   recordingConsent: boolean;
   roomRecordingEnabled: boolean | null | undefined;
+  recordingStartedAt?: number | null;
+  recordingStartClaimedAt?: number | null;
   profile?: { firstName?: string; lastName?: string; email?: string } | null;
 }): void {
   mockFetchQuery
-    .mockResolvedValueOnce({ role, recordingConsent, roomRecordingEnabled })
+    .mockResolvedValueOnce({
+      role,
+      recordingConsent,
+      roomRecordingEnabled,
+      recordingStartedAt,
+      recordingStartClaimedAt,
+    })
     .mockResolvedValueOnce(profile);
 }
 
@@ -198,6 +208,40 @@ describe("GET /api/video/token/[roomName]", () => {
         isOwner: true,
         startCloudRecording: true,
       })
+    );
+  });
+
+  it("does not auto-start recording after a mid-call start was confirmed", async () => {
+    mockSession({
+      role: "owner",
+      recordingConsent: true,
+      roomRecordingEnabled: true,
+      recordingStartedAt: 1_700_000_000_000,
+    });
+
+    await GET(tokenRequest("room-1"), {
+      params: Promise.resolve({ roomName: "room-1" }),
+    });
+
+    expect(mockCreateMeetingToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startCloudRecording: false })
+    );
+  });
+
+  it("does not auto-start recording while a mid-call start is pending", async () => {
+    mockSession({
+      role: "owner",
+      recordingConsent: true,
+      roomRecordingEnabled: true,
+      recordingStartClaimedAt: 1_700_000_000_000,
+    });
+
+    await GET(tokenRequest("room-1"), {
+      params: Promise.resolve({ roomName: "room-1" }),
+    });
+
+    expect(mockCreateMeetingToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startCloudRecording: false })
     );
   });
 

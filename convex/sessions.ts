@@ -2261,6 +2261,15 @@ export type SessionRoleForVideo = {
    * legacy sessions that predate the `roomRecordingEnabled` snapshot.
    */
   recordingConsent: boolean | null;
+  /**
+   * Tech Queue id 34: mid-call recording start state. Both null for a
+   * normal join; set once an instructor uses the in-call record
+   * button. The token route must NOT auto-start recording when either
+   * is present — otherwise a reconnect/reload would start a second
+   * recording and bypass the one-start gate.
+   */
+  recordingStartedAt: number | null;
+  recordingStartClaimedAt: number | null;
 };
 
 /**
@@ -2380,6 +2389,8 @@ export const getSessionByVideoRoomName = query({
       role,
       roomRecordingEnabled: session.roomRecordingEnabled ?? null,
       recordingConsent: session.recordingConsent ?? null,
+      recordingStartedAt: session.recordingStartedAt ?? null,
+      recordingStartClaimedAt: session.recordingStartClaimedAt ?? null,
     };
   },
 });
@@ -2922,6 +2933,19 @@ export type CurrentOrUpcomingSession = {
    * guessing.
    */
   recordingConsent: boolean | null;
+  /**
+   * Tech Queue id 34: confirmed mid-call recording start, or null.
+   * Persists across reloads/reconnects so the record button stays
+   * closed after the first confirmed recording.
+   */
+  recordingStartedAt: number | null;
+  /**
+   * Tech Queue id 34: a start attempt currently in flight (or an
+   * abandoned one inside its takeover TTL), or null. The UI keeps the
+   * button closed while this is fresh; after the TTL a retry can take
+   * the claim over.
+   */
+  recordingStartClaimedAt: number | null;
 };
 
 /**
@@ -3051,6 +3075,8 @@ async function getCurrentOrUpcomingSessionForWorkspaceHelper(
       windowOpensAt: active.scheduledAt - JOIN_WINDOW_BEFORE_MS,
       windowClosesAt: active.callStartedAt + JOIN_WINDOW_AFTER_MS,
       recordingConsent: active.recordingConsent ?? null,
+      recordingStartedAt: active.recordingStartedAt ?? null,
+      recordingStartClaimedAt: active.recordingStartClaimedAt ?? null,
     };
   }
 
@@ -3106,6 +3132,8 @@ async function getCurrentOrUpcomingSessionForWorkspaceHelper(
     windowOpensAt,
     windowClosesAt,
     recordingConsent: upcoming.recordingConsent ?? null,
+    recordingStartedAt: upcoming.recordingStartedAt ?? null,
+    recordingStartClaimedAt: upcoming.recordingStartClaimedAt ?? null,
   };
 }
 
@@ -3802,8 +3830,7 @@ export const confirmRoomRecording = mutation({
   args: {
     sessionId: v.id("sessions"),
     enableRecording: v.boolean(),
-  },
-  handler: async (
+  },  handler: async (
     ctx,
     args
   ): Promise<{ updated: boolean }> => {
@@ -3843,5 +3870,205 @@ export const confirmRoomRecording = mutation({
       roomRecordingEnabled: args.enableRecording,
     });
     return { updated: true };
+  },
+});
+
+/**
+ * How long a pending mid-call recording start may sit unconfirmed
+ * before another attempt can take it over. Must mirror
+ * `RECORDING_START_PENDING_TTL_MS` in
+ * `apps/platform/lib/video/constants.ts`.
+ */
+const RECORDING_START_PENDING_TTL_MS = 60_000;
+
+/**
+ * Tech Queue id 34: two-phase claim for the single mid-call recording
+ * start on a session.
+ *
+ * Phase 1 (this mutation) writes `recordingStartClaimedAt` before the
+ * client calls Daily. Convex serializes mutations, so concurrent
+ * tabs/reloads cannot both start. Because the claim is only *pending*,
+ * a lost HTTP response (client never receives `startedAt`) is
+ * recoverable: after `RECORDING_START_PENDING_TTL_MS` a later request
+ * may take the claim over instead of being blocked forever.
+ *
+ * Phase 2 (`confirmRecordingStarted`, called on Daily's
+ * `recording-started` event) promotes the pending claim to the
+ * permanent `recordingStartedAt`, which survives reloads/reconnects and
+ * enforces "one recording per session" for the rest of the call.
+ *
+ * Auth: instructor only. Students must not be able to start a cloud
+ * recording even though they can record consent.
+ */
+export const markRecordingStarted = mutation({
+  args: { sessionId: v.id("sessions") },
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    startedAt: number;
+    alreadyStarted: boolean;
+    pending: boolean;
+  }> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new ConvexError({
+        code: "VIDEO_UNAUTHORIZED",
+        message: "Unauthorized",
+      });
+    }
+
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) {
+      throw new ConvexError({
+        code: "VIDEO_SESSION_NOT_FOUND",
+        message: "Session not found",
+      });
+    }
+
+    const instructor = await ctx.db.get(session.instructorId);
+    if (!instructor || instructor.userId !== identity.subject) {
+      throw new ConvexError({
+        code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR",
+        message: "Forbidden: only the session's instructor can start recording",
+      });
+    }
+
+    if (session.callEndedAt !== undefined) {
+      throw new ConvexError({
+        code: "VIDEO_CALL_ENDED",
+        message: "This call has already ended",
+      });
+    }
+
+    if (session.recordingStartedAt !== undefined) {
+      return {
+        startedAt: session.recordingStartedAt,
+        alreadyStarted: true,
+        pending: false,
+      };
+    }
+
+    // Recheck consent at claim time. The route read consent before
+    // PATCHing the Daily room; a student decline can land in between
+    // (the consent route updates this same row). Without this check the
+    // room could be left recording-enabled against a fresh decline.
+    if (session.recordingConsent !== true) {
+      throw new ConvexError({
+        code: "VIDEO_RECORDING_CONSENT_REQUIRED",
+        message:
+          "Recording needs both participants' consent. Your student has not consented to recording.",
+      });
+    }
+
+    const now = Date.now();
+    const claimedAt = session.recordingStartClaimedAt;
+    if (
+      claimedAt !== undefined &&
+      now - claimedAt < RECORDING_START_PENDING_TTL_MS
+    ) {
+      return { startedAt: claimedAt, alreadyStarted: false, pending: true };
+    }
+
+    await ctx.db.patch(args.sessionId, { recordingStartClaimedAt: now });
+    return { startedAt: now, alreadyStarted: false, pending: false };
+  },
+});
+
+/**
+ * Promotes a pending claim to a confirmed mid-call recording start.
+ * Called by `POST /api/video/recording/[sessionId]/start/confirm` when
+ * Daily emits `recording-started`. Idempotent for the same timestamp;
+ * refuses a timestamp that belongs to a different (taken-over) claim.
+ */
+export const confirmRecordingStarted = mutation({
+  args: {
+    sessionId: v.id("sessions"),
+    startedAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ confirmed: boolean }> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new ConvexError({
+        code: "VIDEO_UNAUTHORIZED",
+        message: "Unauthorized",
+      });
+    }
+
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) {
+      return { confirmed: false };
+    }
+
+    const instructor = await ctx.db.get(session.instructorId);
+    if (!instructor || instructor.userId !== identity.subject) {
+      throw new ConvexError({
+        code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR",
+        message:
+          "Forbidden: only the session's instructor can confirm a recording start",
+      });
+    }
+
+    if (session.recordingStartedAt !== undefined) {
+      return { confirmed: session.recordingStartedAt === args.startedAt };
+    }
+
+    if (session.recordingStartClaimedAt !== args.startedAt) {
+      return { confirmed: false };
+    }
+
+    await ctx.db.patch(args.sessionId, {
+      recordingStartedAt: args.startedAt,
+      recordingStartClaimedAt: undefined,
+    });
+    return { confirmed: true };
+  },
+});
+
+/**
+ * Releases a pending claim when Daily reported an error or the client
+ * watchdog expired, so the instructor can retry. Only clears the exact
+ * pending claim (`startedAt` must match) and never clears a confirmed
+ * recording — an error after `recording-started` must not reopen the
+ * one-start gate.
+ */
+export const releaseRecordingStart = mutation({
+  args: {
+    sessionId: v.id("sessions"),
+    startedAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<{ released: boolean }> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) {
+      throw new ConvexError({
+        code: "VIDEO_UNAUTHORIZED",
+        message: "Unauthorized",
+      });
+    }
+
+    const session = await ctx.db.get(args.sessionId);
+    if (!session) {
+      return { released: false };
+    }
+
+    const instructor = await ctx.db.get(session.instructorId);
+    if (!instructor || instructor.userId !== identity.subject) {
+      throw new ConvexError({
+        code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR",
+        message:
+          "Forbidden: only the session's instructor can release a recording start",
+      });
+    }
+
+    if (session.recordingStartedAt !== undefined) {
+      return { released: false };
+    }
+
+    if (session.recordingStartClaimedAt !== args.startedAt) {
+      return { released: false };
+    }
+
+    await ctx.db.patch(args.sessionId, { recordingStartClaimedAt: undefined });
+    return { released: true };
   },
 });

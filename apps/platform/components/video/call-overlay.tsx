@@ -16,6 +16,7 @@ import {
 } from "@/lib/video/constants";
 import { VideoCall } from "@/components/video/video-call";
 import { CallStatusPill } from "@/components/video/call-status-pill";
+import { RecordingIndicator } from "@/components/video/recording-indicator";
 import { ParticipantIndicator } from "@/components/video/participant-indicator";
 import { WaitingRoom } from "@/components/video/waiting-room";
 import { TabContent } from "@/components/workspace/workspace-client-page";
@@ -155,8 +156,9 @@ export function CallOverlay({
              * on the existing `<VideoControls>` bar inside the video
              * panel — we intentionally don't duplicate it here so
              * the user has exactly one way to leave the call. */}
-            <div className="flex items-center gap-3 px-4 py-2 border-b shrink-0">
+            <div className="flex flex-wrap items-center gap-3 px-4 py-2 border-b shrink-0">
               <CallStatusPill />
+              <RecordingIndicator />
               <ParticipantIndicator />
               <WaitingRoom role={role} />
             </div>

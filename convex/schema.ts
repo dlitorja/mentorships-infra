@@ -113,6 +113,16 @@ export default defineSchema({
     // consent change — if the new combined consent differs, the consent
     // route calls Daily's PATCH /rooms endpoint to reconcile.
     roomRecordingEnabled: v.optional(v.boolean()),
+    // Tech Queue id 34: two-phase mid-call recording start.
+    // `recordingStartClaimedAt` is the pending attempt (set before the
+    // client calls Daily; stale claims can be taken over after
+    // PENDING_TTL_MS), and `recordingStartedAt` is the permanent
+    // confirmation written when Daily emits `recording-started`.
+    // Keeping them separate means a lost HTTP response cannot leave the
+    // session permanently unusable, while confirmed recordings still
+    // survive reloads/reconnects.
+    recordingStartClaimedAt: v.optional(v.number()),
+    recordingStartedAt: v.optional(v.number()),
     recordingUrl: v.optional(v.string()),
     recordingExpiresAt: v.optional(v.number()),
     videoRoomUrl: v.optional(v.string()),
