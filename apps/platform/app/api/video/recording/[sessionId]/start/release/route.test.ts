@@ -48,7 +48,7 @@ describe("POST /api/video/recording/[sessionId]/start/release", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mockAuthenticated();
-    mockFetchMutation.mockResolvedValue({ cleared: true });
+    mockFetchMutation.mockResolvedValue({ released: true });
   });
 
   it("returns 401 when unauthenticated", async () => {
@@ -76,14 +76,14 @@ describe("POST /api/video/recording/[sessionId]/start/release", () => {
     expect(mockFetchMutation).not.toHaveBeenCalled();
   });
 
-  it("releases the exact claim and reports whether it was cleared", async () => {
+  it("releases the exact claim and reports whether it was released", async () => {
     const res = await POST(releaseRequest({ startedAt: 1_700_000_000_000 }), {
       params,
     });
     const body = await res.json();
 
     expect(res.status).toBe(200);
-    expect(body).toEqual({ cleared: true });
+    expect(body).toEqual({ released: true });
     expect(mockFetchMutation).toHaveBeenCalledWith(
       expect.anything(),
       { sessionId: "sessions_1", startedAt: 1_700_000_000_000 },

@@ -8,10 +8,12 @@ import { toast } from "sonner";
 import { useVideoCallContext } from "@/lib/video/video-context";
 import {
   ApiFetchError,
+  confirmVideoRecordingStart,
   postVideoConsent,
   releaseVideoRecordingStart,
   startVideoRecording,
 } from "@/lib/queries/api-client";
+import { RECORDING_START_PENDING_TTL_MS } from "@/lib/video/constants";
 import { reportError } from "@/lib/observability";
 
 /**
@@ -73,6 +75,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
   const [isAwaitingStart, setIsAwaitingStart] = useState(false);
   const [localHasStarted, setLocalHasStarted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingClock, setPendingClock] = useState<number>(() => Date.now());
 
   // Claim id returned by the start route. Non-null means Daily has not
   // confirmed the start yet; cleared on `recording-started` (the claim
@@ -83,6 +86,26 @@ export function useMidCallRecording(): MidCallRecordingResult {
   const serverHasStarted = session?.recordingStartedAt != null;
   const hasStarted = localHasStarted || serverHasStarted;
 
+  // A pending claim belongs to an in-flight start (possibly in another
+  // tab). It blocks the button only while fresh; after the takeover TTL
+  // a retry may take it over, so the button must come back.
+  const claimedAt = session?.recordingStartClaimedAt ?? null;
+  useEffect(() => {
+    if (claimedAt === null) return;
+    const remaining =
+      claimedAt + RECORDING_START_PENDING_TTL_MS - Date.now();
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => {
+      setPendingClock(Date.now());
+    }, remaining + 50);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [claimedAt, pendingClock]);
+  const pendingClaimActive =
+    claimedAt !== null &&
+    pendingClock - claimedAt < RECORDING_START_PENDING_TTL_MS;
+
   // A new call starts with a clean recording UI. The hook instance may
   // survive across sessions inside the same provider, so reset lazily.
   useEffect(() => {
@@ -90,6 +113,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
     setIsAwaitingStart(false);
     setLocalHasStarted(false);
     setErrorMessage(null);
+    setPendingClock(Date.now());
     claimStartedAtRef.current = null;
   }, [sessionId]);
 
@@ -117,13 +141,41 @@ export function useMidCallRecording(): MidCallRecordingResult {
   );
 
   const handleRecordingStarted = useCallback((): void => {
-    // Daily confirmed the recording: the claim is now permanent and the
-    // one-shot latch closes.
+    // Daily confirmed the recording: promote the pending claim to the
+    // permanent marker so reloads cannot start a second recording, and
+    // close the one-shot latch locally.
+    const startedAt = claimStartedAtRef.current;
     claimStartedAtRef.current = null;
     setLocalHasStarted(true);
     setIsAwaitingStart(false);
     setErrorMessage(null);
-  }, []);
+    if (startedAt !== null && sessionId) {
+      void confirmVideoRecordingStart(sessionId, startedAt)
+        .then((result) => {
+          if (!result.confirmed) {
+            void reportError({
+              source: "useMidCallRecording.confirmStart",
+              error: new Error(
+                "Server did not confirm the recording-start claim"
+              ),
+              level: "warn",
+              message:
+                "Daily started the recording but the pending claim was not confirmed",
+              context: { sessionId, startedAt },
+            });
+          }
+        })
+        .catch((err) => {
+          void reportError({
+            source: "useMidCallRecording.confirmStart",
+            error: err instanceof Error ? err : new Error(String(err)),
+            level: "warn",
+            message: "Failed to confirm the mid-call recording start",
+            context: { sessionId, startedAt },
+          });
+        });
+    }
+  }, [sessionId]);
 
   const handleRecordingError = useCallback(
     (ev?: { errorMsg?: string }): void => {
@@ -203,10 +255,19 @@ export function useMidCallRecording(): MidCallRecordingResult {
     status === "joined" &&
     !isRecording &&
     !hasStarted &&
+    !pendingClaimActive &&
     !isStarting;
 
   const start = useCallback(async (): Promise<void> => {
-    if (!session || isStarting || isRecording || hasStarted) return;
+    if (
+      !session ||
+      isStarting ||
+      isRecording ||
+      hasStarted ||
+      pendingClaimActive
+    ) {
+      return;
+    }
     setIsPreparing(true);
     setErrorMessage(null);
     try {
@@ -233,18 +294,29 @@ export function useMidCallRecording(): MidCallRecordingResult {
       setIsAwaitingStart(true);
       startRecording({ type: "cloud" });
     } catch (err) {
-      const alreadyStarted =
+      const errorCode =
         err instanceof ApiFetchError &&
         typeof err.data === "object" &&
-        err.data !== null &&
-        (err.data as { code?: unknown }).code ===
-          "VIDEO_RECORDING_ALREADY_STARTED";
-      if (alreadyStarted) {
-        // Another tab / a previous page load already claimed the one
+        err.data !== null
+          ? (err.data as { code?: unknown }).code
+          : null;
+      if (errorCode === "VIDEO_RECORDING_ALREADY_STARTED") {
+        // Another tab / a previous page load already confirmed the one
         // start. Close the latch without treating it as a failure.
         claimStartedAtRef.current = null;
         setLocalHasStarted(true);
         setErrorMessage("Recording was already started for this call.");
+        return;
+      }
+      if (errorCode === "VIDEO_RECORDING_START_PENDING") {
+        // Another tab holds a fresh pending claim. Do NOT set a
+        // permanent local flag: if that tab fails and releases, the
+        // session query clears and this button must become usable
+        // again without a reload.
+        setErrorMessage(
+          "A recording start is already in progress. Please wait a moment and try again."
+        );
+        setPendingClock(Date.now());
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -260,7 +332,14 @@ export function useMidCallRecording(): MidCallRecordingResult {
     } finally {
       setIsPreparing(false);
     }
-  }, [hasStarted, isRecording, isStarting, session, startRecording]);
+  }, [
+    hasStarted,
+    isRecording,
+    isStarting,
+    pendingClaimActive,
+    session,
+    startRecording,
+  ]);
 
   return {
     isRecording,

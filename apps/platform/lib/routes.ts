@@ -148,6 +148,8 @@ export const ApiRoutes = {
   videoRecordingStart: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}/start`,
   videoRecordingStartRelease: (sessionId: string) =>
     `/api/video/recording/${encodeURIComponent(sessionId)}/start/release`,
+  videoRecordingStartConfirm: (sessionId: string) =>
+    `/api/video/recording/${encodeURIComponent(sessionId)}/start/confirm`,
   videoRecordingDeleteDaily: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}/delete-daily`,
   videoRecording: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}`,
 

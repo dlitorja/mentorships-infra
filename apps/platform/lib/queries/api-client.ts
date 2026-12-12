@@ -994,8 +994,26 @@ export async function releaseVideoRecordingStart(
   sessionId: string,
   startedAt: number
 ) {
-  return apiFetch<{ cleared: boolean }>(
+  return apiFetch<{ released: boolean }>(
     ApiRoutes.videoRecordingStartRelease(sessionId),
+    {
+      method: "POST",
+      body: JSON.stringify({ startedAt }),
+    }
+  );
+}
+
+/**
+ * Confirms a mid-call recording start after Daily emits
+ * `recording-started`. Promotes the pending claim to the permanent
+ * one-start marker so reloads cannot start a second recording.
+ */
+export async function confirmVideoRecordingStart(
+  sessionId: string,
+  startedAt: number
+) {
+  return apiFetch<{ confirmed: boolean }>(
+    ApiRoutes.videoRecordingStartConfirm(sessionId),
     {
       method: "POST",
       body: JSON.stringify({ startedAt }),

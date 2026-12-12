@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => {
     postVideoConsent: vi.fn(),
     startVideoRecording: vi.fn(),
     releaseVideoRecordingStart: vi.fn(),
+    confirmVideoRecordingStart: vi.fn(),
     reportError: vi.fn(),
     toastError: vi.fn(),
     startRecording: vi.fn(),
@@ -57,6 +58,7 @@ vi.mock("@/lib/queries/api-client", () => ({
   postVideoConsent: mocks.postVideoConsent,
   startVideoRecording: mocks.startVideoRecording,
   releaseVideoRecordingStart: mocks.releaseVideoRecordingStart,
+  confirmVideoRecordingStart: mocks.confirmVideoRecordingStart,
 }));
 
 vi.mock("@/lib/observability", () => ({
@@ -90,6 +92,7 @@ function instructorContext(overrides: Record<string, unknown> = {}) {
       sessionId: "sessions_1",
       studentId: "clerk_student_1",
       recordingStartedAt: null,
+      recordingStartClaimedAt: null,
       ...overrides,
     },
     status: "joined",
@@ -115,7 +118,8 @@ beforeEach(() => {
     recordingEnabled: true,
     recordingStartedAt: 1_700_000_000_000,
   });
-  mocks.releaseVideoRecordingStart.mockResolvedValue({ cleared: true });
+  mocks.releaseVideoRecordingStart.mockResolvedValue({ released: true });
+  mocks.confirmVideoRecordingStart.mockResolvedValue({ confirmed: true });
   mocks.startRecording.mockReset();
   cleanup();
 });
@@ -154,9 +158,12 @@ describe("useMidCallRecording", () => {
     act(() => {
       mocks.recordingStarted?.();
     });
-
     expect(ref.current.isStarting).toBe(false);
     expect(ref.current.hasStarted).toBe(true);
+    expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      1_700_000_000_000
+    );
   });
 
   it("hides the action when the session already recorded a mid-call start", () => {
@@ -167,6 +174,42 @@ describe("useMidCallRecording", () => {
 
     expect(ref.current.hasStarted).toBe(true);
     expect(ref.current.canStart).toBe(false);
+  });
+
+  it("blocks the action while another tab holds a fresh pending claim, then re-enables after release", () => {
+    const claimedAt = Date.now();
+    mocks.useVideoCallContext.mockReturnValue(
+      instructorContext({ recordingStartClaimedAt: claimedAt })
+    );
+    const { ref, rerender } = renderRecordingHook();
+
+    expect(ref.current.hasStarted).toBe(false);
+    expect(ref.current.canStart).toBe(false);
+
+    // The other tab released (or its claim expired and was cleared):
+    // the button comes back without a reload.
+    mocks.useVideoCallContext.mockReturnValue(
+      instructorContext({ recordingStartClaimedAt: null })
+    );
+    rerender();
+
+    expect(ref.current.canStart).toBe(true);
+  });
+
+  it("does not latch a permanent local flag for a 409 pending claim", async () => {
+    mocks.startVideoRecording.mockRejectedValueOnce(
+      new mocks.ApiFetchError("pending", 409, {
+        code: "VIDEO_RECORDING_START_PENDING",
+      })
+    );
+    const { ref } = renderRecordingHook();
+
+    await act(async () => {
+      await ref.current.start();
+    });
+
+    expect(ref.current.hasStarted).toBe(false);
+    expect(ref.current.errorMessage).toMatch(/already in progress/i);
   });
 
   it("closes the latch when the server reports an existing claim", async () => {

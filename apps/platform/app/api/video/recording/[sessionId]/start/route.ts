@@ -6,6 +6,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { convexIdSchema } from "@/lib/validators";
 import { DailyApiError, patchDailyRoomProperties } from "@/lib/daily";
+import { RECORDING_START_PENDING_TTL_MS } from "@/lib/video/constants";
 import { reportError } from "@/lib/observability";
 
 export const runtime = "nodejs";
@@ -197,7 +198,11 @@ export async function POST(
     // before its client ever calls Daily's `startRecording()`. The
     // claim is released by the client (release route) when Daily fails
     // to confirm the start, so a retry still works.
-    let claim: { startedAt: number; alreadyStarted: boolean };
+    let claim: {
+      startedAt: number;
+      alreadyStarted: boolean;
+      pending: boolean;
+    };
     try {
       claim = await fetchMutation(
         api.sessions.markRecordingStarted,
@@ -237,6 +242,17 @@ export async function POST(
         {
           error: "Recording was already started for this call",
           code: "VIDEO_RECORDING_ALREADY_STARTED",
+        },
+        { status: 409 }
+      );
+    }
+    if (claim.pending) {
+      return NextResponse.json(
+        {
+          error:
+            "A recording start is already in progress. Please wait a moment and try again.",
+          code: "VIDEO_RECORDING_START_PENDING",
+          retryAfterMs: RECORDING_START_PENDING_TTL_MS,
         },
         { status: 409 }
       );

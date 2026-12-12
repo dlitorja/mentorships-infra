@@ -231,6 +231,22 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
     expect(mockPatchDailyRoomProperties).toHaveBeenCalled();
   });
 
+  it("returns 409 when another start is still pending", async () => {
+    mockParticipantAndSession("instructor", liveSession());
+    mockFetchMutation.mockResolvedValueOnce({
+      startedAt: 1_700_000_000_000,
+      alreadyStarted: false,
+      pending: true,
+    });
+
+    const res = await POST(startRequest(), { params });
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("VIDEO_RECORDING_START_PENDING");
+    expect(mockFetchMutation).toHaveBeenCalledTimes(1);
+  });
+
   it("returns 502 when the Daily room PATCH fails without claiming a start", async () => {
     mockParticipantAndSession("instructor", liveSession());
     mockPatchDailyRoomProperties.mockRejectedValue(

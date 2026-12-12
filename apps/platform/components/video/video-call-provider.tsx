@@ -55,6 +55,7 @@ function deriveCurrentOrUpcomingSession(raw: Doc<"sessions">): {
   windowClosesAt: number;
   recordingConsent: boolean | null;
   recordingStartedAt: number | null;
+  recordingStartClaimedAt: number | null;
 } | null {
   if (raw.callEndedAt !== undefined) return null;
   const now = Date.now();
@@ -74,6 +75,7 @@ function deriveCurrentOrUpcomingSession(raw: Doc<"sessions">): {
       windowClosesAt: raw.callStartedAt + JOIN_WINDOW_AFTER_MS,
       recordingConsent: raw.recordingConsent ?? null,
       recordingStartedAt: raw.recordingStartedAt ?? null,
+      recordingStartClaimedAt: raw.recordingStartClaimedAt ?? null,
     };
   }
 
@@ -94,6 +96,7 @@ function deriveCurrentOrUpcomingSession(raw: Doc<"sessions">): {
     windowClosesAt,
     recordingConsent: raw.recordingConsent ?? null,
     recordingStartedAt: raw.recordingStartedAt ?? null,
+    recordingStartClaimedAt: raw.recordingStartClaimedAt ?? null,
   };
 }
 

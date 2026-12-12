@@ -654,26 +654,28 @@ test("startAdhocCall: blocks the OTHER party when student already started a call
   });
 });
 
-test("markRecordingStarted allows one claim and clearRecordingStarted releases only the same claim", async () => {
+test("mid-call recording start claims once, confirms after Daily, and releases only matching pending claims", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seedWorkspacePair(t);
 
-  const sessionId = await t.run(async (ctx) => {
-    return await ctx.db.insert("sessions", {
-      instructorId: seeded.instructorId,
-      studentId: "user_student_sessions",
-      workspaceId: seeded.workspaceId,
-      scheduledAt: Date.now(),
-      status: "scheduled",
-      recordingConsent: true,
-      callStartedAt: Date.now(),
-      videoRoomName: "mentorship-recording-start",
-      videoRoomUrl: "https://example.daily.co/mentorship-recording-start",
+  const insertLiveSession = async (roomName: string) =>
+    await t.run(async (ctx) => {
+      return await ctx.db.insert("sessions", {
+        instructorId: seeded.instructorId,
+        studentId: "user_student_sessions",
+        workspaceId: seeded.workspaceId,
+        scheduledAt: Date.now(),
+        status: "scheduled",
+        recordingConsent: true,
+        callStartedAt: Date.now(),
+        videoRoomName: roomName,
+        videoRoomUrl: `https://example.daily.co/${roomName}`,
+      });
     });
-  });
 
   const instructor = t.withIdentity({ subject: "user_instructor_sessions" });
   const student = t.withIdentity({ subject: "user_student_sessions" });
+  const sessionId = await insertLiveSession("mentorship-recording-start");
 
   await expect(
     student.mutation(api.sessions.markRecordingStarted, { sessionId })
@@ -681,34 +683,72 @@ test("markRecordingStarted allows one claim and clearRecordingStarted releases o
     data: { code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" },
   });
 
-  const first = await instructor.mutation(api.sessions.markRecordingStarted, {
+  const claim = await instructor.mutation(api.sessions.markRecordingStarted, {
     sessionId,
   });
-  expect(first.alreadyStarted).toBe(false);
+  expect(claim.alreadyStarted).toBe(false);
+  expect(claim.pending).toBe(false);
 
-  const second = await instructor.mutation(api.sessions.markRecordingStarted, {
-    sessionId,
+  // A second request inside the pending TTL must not take the claim.
+  await expect(
+    instructor.mutation(api.sessions.markRecordingStarted, { sessionId })
+  ).resolves.toEqual({
+    startedAt: claim.startedAt,
+    alreadyStarted: false,
+    pending: true,
   });
-  expect(second).toEqual({
-    startedAt: first.startedAt,
+
+  // Only the exact pending claim can confirm.
+  await expect(
+    instructor.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId,
+      startedAt: claim.startedAt + 1,
+    })
+  ).resolves.toEqual({ confirmed: false });
+
+  await expect(
+    instructor.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId,
+      startedAt: claim.startedAt,
+    })
+  ).resolves.toEqual({ confirmed: true });
+
+  const confirmed = await t.run(async (ctx) => await ctx.db.get(sessionId));
+  expect(confirmed?.recordingStartedAt).toBe(claim.startedAt);
+  expect(confirmed?.recordingStartClaimedAt).toBeUndefined();
+
+  // Confirmed starts are permanent: a retry is rejected and a late
+  // release cannot reopen the gate.
+  await expect(
+    instructor.mutation(api.sessions.markRecordingStarted, { sessionId })
+  ).resolves.toEqual({
+    startedAt: claim.startedAt,
     alreadyStarted: true,
+    pending: false,
   });
-
-  // A mismatched release leaves the claim intact.
   await expect(
-    instructor.mutation(api.sessions.clearRecordingStarted, {
+    instructor.mutation(api.sessions.releaseRecordingStart, {
       sessionId,
-      startedAt: first.startedAt + 1,
+      startedAt: claim.startedAt,
     })
-  ).resolves.toEqual({ cleared: false });
+  ).resolves.toEqual({ released: false });
 
+  // A pending (unconfirmed) claim can be released and reclaimed.
+  const session2 = await insertLiveSession("mentorship-recording-release");
+  const pending = await instructor.mutation(api.sessions.markRecordingStarted, {
+    sessionId: session2,
+  });
   await expect(
-    instructor.mutation(api.sessions.clearRecordingStarted, {
-      sessionId,
-      startedAt: first.startedAt,
+    instructor.mutation(api.sessions.releaseRecordingStart, {
+      sessionId: session2,
+      startedAt: pending.startedAt,
     })
-  ).resolves.toEqual({ cleared: true });
+  ).resolves.toEqual({ released: true });
 
-  const released = await t.run(async (ctx) => await ctx.db.get(sessionId));
-  expect(released?.recordingStartedAt).toBeUndefined();
+  const reclaimed = await instructor.mutation(
+    api.sessions.markRecordingStarted,
+    { sessionId: session2 }
+  );
+  expect(reclaimed.pending).toBe(false);
+  expect(reclaimed.alreadyStarted).toBe(false);
 });

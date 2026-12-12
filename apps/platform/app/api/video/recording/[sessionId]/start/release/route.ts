@@ -71,7 +71,7 @@ export async function POST(
     }
 
     const result = await fetchMutation(
-      api.sessions.clearRecordingStarted,
+      api.sessions.releaseRecordingStart,
       {
         sessionId: parsedSessionId.data as Id<"sessions">,
         startedAt: parsed.data.startedAt,
@@ -79,7 +79,7 @@ export async function POST(
       { token }
     );
 
-    return NextResponse.json({ cleared: result.cleared });
+    return NextResponse.json({ released: result.released });
   } catch (err) {
     if (err instanceof ConvexError && typeof err.data === "object" && err.data) {
       const code = (err.data as { code?: unknown }).code;
