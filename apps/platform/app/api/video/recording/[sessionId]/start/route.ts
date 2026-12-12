@@ -15,7 +15,8 @@ type RecordingStartConvexErrorCode =
   | "VIDEO_UNAUTHORIZED"
   | "VIDEO_SESSION_NOT_FOUND"
   | "VIDEO_FORBIDDEN_NOT_INSTRUCTOR"
-  | "VIDEO_CALL_ENDED";
+  | "VIDEO_CALL_ENDED"
+  | "VIDEO_RECORDING_CONSENT_REQUIRED";
 
 function getRecordingStartConvexErrorCode(
   error: unknown
@@ -30,12 +31,41 @@ function getRecordingStartConvexErrorCode(
       code === "VIDEO_UNAUTHORIZED" ||
       code === "VIDEO_SESSION_NOT_FOUND" ||
       code === "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" ||
-      code === "VIDEO_CALL_ENDED"
+      code === "VIDEO_CALL_ENDED" ||
+      code === "VIDEO_RECORDING_CONSENT_REQUIRED"
     ) {
       return code;
     }
   }
   return null;
+}
+
+/**
+ * Best-effort release of a pending claim after a Daily failure so the
+ * instructor can retry. A release failure leaves the claim to expire
+ * after the pending TTL; the recording never started.
+ */
+async function releaseClaimForRetry(
+  sessionId: Id<"sessions">,
+  startedAt: number,
+  token: string
+): Promise<void> {
+  try {
+    await fetchMutation(
+      api.sessions.releaseRecordingStart,
+      { sessionId, startedAt },
+      { token }
+    );
+  } catch (err) {
+    await reportError({
+      source: "api/video/recording/start",
+      error: err instanceof Error ? err : new Error(String(err)),
+      message:
+        "Failed to release a recording claim after a Daily failure; it will expire",
+      level: "warn",
+      context: { sessionId, startedAt },
+    });
+  }
 }
 
 /**
@@ -158,46 +188,13 @@ export async function POST(
       );
     }
 
-    // Enable the room first. This is idempotent, and doing it before
-    // the claim means a Daily failure cannot burn the one allowed
-    // start.
-    try {
-      await patchDailyRoomProperties(session.videoRoomName, {
-        enable_recording: "cloud",
-      });
-    } catch (err) {
-      const message =
-        err instanceof DailyApiError
-          ? err.info ?? err.message
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      await reportError({
-        source: "api/video/recording/start",
-        error: err instanceof Error ? err : new Error(message),
-        message: "Failed to enable Daily room recording for mid-call start",
-        level: "error",
-        context: {
-          sessionId: sessionIdTyped,
-          roomName: session.videoRoomName,
-          statusCode: err instanceof DailyApiError ? err.statusCode : undefined,
-        },
-      });
-      return NextResponse.json(
-        {
-          error: "Failed to enable recording on the call",
-          code: "VIDEO_RECORDING_ROOM_PATCH_FAILED",
-          details: message,
-        },
-        { status: 502 }
-      );
-    }
-
-    // Claim the single start. Convex serializes mutations, so
-    // concurrent tabs/reloads cannot both proceed; the loser gets 409
-    // before its client ever calls Daily's `startRecording()`. The
-    // claim is released by the client (release route) when Daily fails
-    // to confirm the start, so a retry still works.
+    // Claim the single start BEFORE touching Daily. Convex serializes
+    // mutations, so concurrent tabs/reloads cannot both proceed; the
+    // loser gets 409 before its client ever calls Daily's
+    // `startRecording()`. The claim also rechecks combined consent
+    // atomically with the write (Greptile P1). The claim is released
+    // below if the Daily PATCH fails, and by the client when Daily
+    // fails to confirm, so failures remain retryable.
     let claim: {
       startedAt: number;
       alreadyStarted: boolean;
@@ -223,6 +220,20 @@ export async function POST(
       if (code === "VIDEO_CALL_ENDED") {
         return NextResponse.json(
           { error: "This call has already ended", code: "VIDEO_CALL_ENDED" },
+          { status: 409 }
+        );
+      }
+      if (code === "VIDEO_RECORDING_CONSENT_REQUIRED") {
+        // Consent changed between the pre-check and the claim (the
+        // student declined). No Daily write happened yet, so there is
+        // nothing to undo and no older rollback that could clobber a
+        // newer successful start.
+        return NextResponse.json(
+          {
+            error:
+              "Recording needs both participants' consent. Your student has not consented to recording.",
+            code: "VIDEO_RECORDING_CONSENT_REQUIRED",
+          },
           { status: 409 }
         );
       }
@@ -253,6 +264,82 @@ export async function POST(
             "A recording start is already in progress. Please wait a moment and try again.",
           code: "VIDEO_RECORDING_START_PENDING",
           retryAfterMs: RECORDING_START_PENDING_TTL_MS,
+        },
+        { status: 409 }
+      );
+    }
+
+    try {
+      await patchDailyRoomProperties(session.videoRoomName, {
+        enable_recording: "cloud",
+      });
+    } catch (err) {
+      // The claim is held but no recording can start: release it so a
+      // retry works.
+      await releaseClaimForRetry(sessionIdTyped, claim.startedAt, token);
+      const message =
+        err instanceof DailyApiError
+          ? err.info ?? err.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      await reportError({
+        source: "api/video/recording/start",
+        error: err instanceof Error ? err : new Error(message),
+        message: "Failed to enable Daily room recording for mid-call start",
+        level: "error",
+        context: {
+          sessionId: sessionIdTyped,
+          roomName: session.videoRoomName,
+          statusCode: err instanceof DailyApiError ? err.statusCode : undefined,
+        },
+      });
+      return NextResponse.json(
+        {
+          error: "Failed to enable recording on the call",
+          code: "VIDEO_RECORDING_ROOM_PATCH_FAILED",
+          details: message,
+        },
+        { status: 502 }
+      );
+    }
+
+    // Recheck consent AFTER the PATCH. The claim above checked it
+    // atomically, but a decline can land between that read and Daily's
+    // write. Because this request holds the pending claim, no newer
+    // start can race this rollback.
+    const freshSession = await fetchQuery(
+      api.sessions.getSessionById,
+      { id: sessionIdTyped },
+      { token }
+    );
+    if (!freshSession || freshSession.recordingConsent !== true) {
+      try {
+        await patchDailyRoomProperties(session.videoRoomName, {
+          enable_recording: false,
+        });
+      } catch (patchErr) {
+        await reportError({
+          source: "api/video/recording/start",
+          error:
+            patchErr instanceof Error
+              ? patchErr
+              : new Error(String(patchErr)),
+          message:
+            "Failed to disable Daily room recording after a consent decline",
+          level: "warn",
+          context: {
+            sessionId: sessionIdTyped,
+            roomName: session.videoRoomName,
+          },
+        });
+      }
+      await releaseClaimForRetry(sessionIdTyped, claim.startedAt, token);
+      return NextResponse.json(
+        {
+          error:
+            "Recording needs both participants' consent. Your student has not consented to recording.",
+          code: "VIDEO_RECORDING_CONSENT_REQUIRED",
         },
         { status: 409 }
       );

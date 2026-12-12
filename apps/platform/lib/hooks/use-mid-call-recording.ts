@@ -133,6 +133,25 @@ export function useMidCallRecording(): MidCallRecordingResult {
   const serverHasStarted = session?.recordingStartedAt != null;
   const hasStarted = localHasStarted || serverHasStarted;
 
+  // Latest call identity for async guards. `start()` awaits two
+  // network round-trips; a late response must not start Daily against a
+  // call the user already left or a different session.
+  const currentSessionIdRef = useRef<string | null>(sessionId);
+  const currentStatusRef = useRef(status);
+  // Monotonic id for in-flight start work. Incremented on session
+  // change and on unmount (VideoControls disappears as soon as the call
+  // becomes "leaving"), so a late response can detect that it is stale.
+  const startRequestIdRef = useRef(0);
+  useEffect(() => {
+    currentSessionIdRef.current = sessionId;
+    currentStatusRef.current = status;
+  }, [sessionId, status]);
+  useEffect(() => {
+    return () => {
+      startRequestIdRef.current += 1;
+    };
+  }, []);
+
   // Only the session's student is excluded here; the server route
   // independently enforces instructor-only (`getSessionParticipantForRecording`).
   // The workspace query only returns sessions to the student owner or
@@ -179,6 +198,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
     setPendingClock(Date.now());
     claimStartedAtRef.current = null;
     restoredClaimRef.current = null;
+    startRequestIdRef.current += 1;
   }, [sessionId]);
 
   const releaseClaim = useCallback(
@@ -386,20 +406,56 @@ export function useMidCallRecording(): MidCallRecordingResult {
     ) {
       return;
     }
+    // Capture the call identity at click time. Both awaited requests
+    // below can outlive the call; a late response must not start Daily
+    // against a session the user has left. The request id is bumped on
+    // unmount and session change, which covers the "leaving" transition
+    // (VideoControls unmounts and this hook stops receiving status).
+    const targetSessionId = session.sessionId;
+    const requestId = startRequestIdRef.current + 1;
+    startRequestIdRef.current = requestId;
+    const isCurrentCall = (): boolean =>
+      startRequestIdRef.current === requestId &&
+      currentSessionIdRef.current === targetSessionId &&
+      currentStatusRef.current === "joined";
+
     setIsPreparing(true);
     setErrorMessage(null);
     try {
       // Records the instructor's consent as `true` (idempotent) and
       // returns the combined instructor && student value. If the
       // student declined, recording stays disabled — their choice wins.
-      const consent = await postVideoConsent(session.sessionId, true);
+      const consent = await postVideoConsent(targetSessionId, true);
+      if (!isCurrentCall()) return;
       if (!consent.recordingConsent) {
         throw new Error(
           "Recording needs both participants' consent. Your student has not consented to recording."
         );
       }
 
-      const prepared = await startVideoRecording(session.sessionId);
+      const prepared = await startVideoRecording(targetSessionId);
+      if (!isCurrentCall()) {
+        // The call ended/session switched while the claim was being
+        // created. Release it so the next call is not blocked by an
+        // orphaned pending claim (best-effort).
+        void releaseVideoRecordingStart(
+          targetSessionId,
+          prepared.recordingStartedAt
+        ).catch((releaseErr) => {
+          void reportError({
+            source: "useMidCallRecording.staleRelease",
+            error:
+              releaseErr instanceof Error
+                ? releaseErr
+                : new Error(String(releaseErr)),
+            level: "warn",
+            message:
+              "Failed to release a recording claim for a call that is no longer current",
+            context: { sessionId: targetSessionId },
+          });
+        });
+        return;
+      }
       if (!prepared.recordingEnabled) {
         throw new Error("The server could not enable recording for this call.");
       }
@@ -412,6 +468,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
       setIsAwaitingStart(true);
       startRecording({ type: "cloud" });
     } catch (err) {
+      if (!isCurrentCall()) return;
       const errorCode =
         err instanceof ApiFetchError &&
         typeof err.data === "object" &&

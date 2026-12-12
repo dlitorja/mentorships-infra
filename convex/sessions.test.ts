@@ -658,7 +658,10 @@ test("mid-call recording start claims once, confirms after Daily, and releases o
   const t = convexTest(schema, modules);
   const seeded = await seedWorkspacePair(t);
 
-  const insertLiveSession = async (roomName: string) =>
+  const insertLiveSession = async (
+    roomName: string,
+    overrides: { recordingConsent?: boolean } = {}
+  ) =>
     await t.run(async (ctx) => {
       return await ctx.db.insert("sessions", {
         instructorId: seeded.instructorId,
@@ -666,7 +669,7 @@ test("mid-call recording start claims once, confirms after Daily, and releases o
         workspaceId: seeded.workspaceId,
         scheduledAt: Date.now(),
         status: "scheduled",
-        recordingConsent: true,
+        recordingConsent: overrides.recordingConsent ?? true,
         callStartedAt: Date.now(),
         videoRoomName: roomName,
         videoRoomUrl: `https://example.daily.co/${roomName}`,
@@ -681,6 +684,21 @@ test("mid-call recording start claims once, confirms after Daily, and releases o
     student.mutation(api.sessions.markRecordingStarted, { sessionId })
   ).rejects.toMatchObject({
     data: { code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" },
+  });
+
+  // Consent can flip between the route's pre-check and the claim; the
+  // mutation must refuse a claim when combined consent is no longer
+  // true (Greptile P1 on the promotion PR).
+  const noConsentSession = await insertLiveSession(
+    "mentorship-recording-no-consent",
+    { recordingConsent: false }
+  );
+  await expect(
+    instructor.mutation(api.sessions.markRecordingStarted, {
+      sessionId: noConsentSession,
+    })
+  ).rejects.toMatchObject({
+    data: { code: "VIDEO_RECORDING_CONSENT_REQUIRED" },
   });
 
   const claim = await instructor.mutation(api.sessions.markRecordingStarted, {
