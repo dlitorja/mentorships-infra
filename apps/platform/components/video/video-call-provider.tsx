@@ -338,6 +338,7 @@ function VideoCallProviderInner({
     workspaceId,
     sessionId: session?.sessionId ?? null,
     roomName: session?.videoRoomName ?? null,
+    sessionStatus: session?.status ?? null,
   });
 
   const requestJoin = useCallback(
@@ -575,6 +576,8 @@ function VideoCallProviderInner({
       remoteParticipantName: call.remoteParticipantName,
       errorMessage: call.errorMessage,
       durationSeconds: call.durationSeconds,
+      rejoinNotice: call.staleRoomNotice,
+      dismissRejoinNotice: call.dismissStaleRoomNotice,
       join: joinCall,
       requestJoin,
       guardJoinAgainstSessionExpiry,
@@ -596,6 +599,8 @@ function VideoCallProviderInner({
       call.remoteParticipantName,
       call.errorMessage,
       call.durationSeconds,
+      call.staleRoomNotice,
+      call.dismissStaleRoomNotice,
       call.toggleMute,
       call.toggleCamera,
       call.toggleScreenShare,

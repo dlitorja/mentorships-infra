@@ -103,6 +103,11 @@ vi.mock("@tanstack/react-query", () => ({
     if (idx === 1) return mutationRegistry.prepareCallPresenceMessage;
     return mutationRegistry.recordCallPresenceMessage;
   },
+  // P1 rejoin fix: the hook watches the joined session row to confirm
+  // a call actually ended before leaving the room. These tests exercise
+  // join/leave directly and no row is supplied, so the query stays in
+  // its loading state and the stale-room path is inert.
+  useQuery: () => ({ data: undefined }),
   useQueryClient: () => ({
     invalidateQueries: vi.fn(),
   }),
@@ -110,6 +115,7 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("@convex-dev/react-query", () => ({
   useConvexMutation: (fn: unknown) => () => fn,
+  convexQuery: (fn: unknown, args: unknown) => ({ fn, args }),
 }));
 
 vi.mock("sonner", () => ({
@@ -718,6 +724,9 @@ describe("useVideoCall — screen share capability", () => {
     setMediaDevices({ getDisplayMedia: vi.fn(() => pending) });
     setTouchPrimaryDevice();
     const { ref, setMeetingState } = renderHook();
+    await act(async () => {
+      await ref.current!.join();
+    });
     setMeetingState("joined-meeting");
 
     await act(async () => {
@@ -805,6 +814,9 @@ describe("useVideoCall — screen share capability", () => {
     setMediaDevices({ getDisplayMedia: vi.fn().mockResolvedValue(stream) });
     setTouchPrimaryDevice();
     const { ref, setMeetingState } = renderHook();
+    await act(async () => {
+      await ref.current!.join();
+    });
     setMeetingState("joined-meeting");
 
     await act(async () => {
