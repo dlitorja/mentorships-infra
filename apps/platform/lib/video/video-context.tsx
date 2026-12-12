@@ -50,6 +50,21 @@ export type VideoCallStatus =
   | "error";
 
 /**
+ * Set when `useVideoCall` had to leave a Daily room that no longer
+ * belongs to the workspace's current session (typically: the other
+ * party ended the call and the workspace moved on to a new session).
+ *
+ * `previousSessionId` is the room we just left; `currentSessionId` is
+ * the session the workspace is on now (or null when there is none).
+ * The banner uses these to explain what happened without assuming
+ * which session ended first.
+ */
+export type CallRejoinNotice = {
+  previousSessionId: Id<"sessions">;
+  currentSessionId: Id<"sessions"> | null;
+};
+
+/**
  * Snapshot of the call state shared via `VideoCallContext`.
  *
  * The provider owns the call state (Daily ref + UI flags) and exposes
@@ -84,6 +99,12 @@ export type VideoCallContextValue = {
   remoteParticipantName: string | null;
   errorMessage: string | null;
   durationSeconds: number;
+  /**
+   * Set when the hook left a stale room because the workspace moved on
+   * to a different session (or none). See `CallRejoinNotice`.
+   */
+  rejoinNotice: CallRejoinNotice | null;
+  dismissRejoinNotice: () => void;
   join: () => Promise<void>;
   /**
    * Request that the provider auto-join the call once the given session

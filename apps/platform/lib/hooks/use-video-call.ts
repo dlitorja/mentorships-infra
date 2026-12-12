@@ -45,6 +45,23 @@ export type UseVideoCallOptions = {
   roomName: string | null;
 };
 
+/**
+ * Describes the forced departure from a Daily room that no longer
+ * belongs to the current session. This happens when the other party
+ * ends a call and the workspace moves on (to a new ad-hoc call, a
+ * future scheduled session, or no session at all) while this client
+ * is still joined to the old room.
+ *
+ * The hook leaves the old room WITHOUT calling `endCall`: the old
+ * session is already over server-side (or belongs to a different
+ * call), so ending it again would be a duplicate write. Consumers
+ * render a "call ended / new call started" banner from this value.
+ */
+export type StaleRoomNotice = {
+  previousSessionId: Id<"sessions">;
+  currentSessionId: Id<"sessions"> | null;
+};
+
 export type UseVideoCallResult = {
   status: VideoCallStatus;
   isMuted: boolean;
@@ -64,6 +81,13 @@ export type UseVideoCallResult = {
    * auto-join again.
    */
   hasProgrammaticallyLeft: boolean;
+  /**
+   * Set when the hook had to leave a room whose session no longer
+   * matches the hook's `sessionId` (see `StaleRoomNotice`). Cleared
+   * by `dismissStaleRoomNotice()` or a successful `join()`.
+   */
+  staleRoomNotice: StaleRoomNotice | null;
+  dismissStaleRoomNotice: () => void;
   join: () => Promise<void>;
   leave: () => Promise<void>;
   toggleMute: () => void;
@@ -406,6 +430,18 @@ export function useVideoCall(
     setHasProgrammaticallyLeft(false);
   }, [sessionId]);
 
+  // P1 rejoin fix: tracks a forced departure from a room that belongs
+  // to a different session. Mirrored to a ref so the async cleanup
+  // path can guard against a re-entrant effect (React can run the
+  // effect again between `daily.leave()` starting and resolving).
+  const [staleRoomNotice, setStaleRoomNotice] = useState<StaleRoomNotice | null>(
+    null
+  );
+  const staleRoomLeaveInFlightRef = useRef(false);
+  const dismissStaleRoomNotice = useCallback((): void => {
+    setStaleRoomNotice(null);
+  }, []);
+
   // Track the latest session/workspace for the unmount cleanup path,
   // which runs after React has cleared local state. Without refs, the
   // cleanup closure would capture the values from when the call
@@ -485,9 +521,92 @@ export function useVideoCall(
         );
         didJoinRef.current = false;
       }
+      // A non-programmatic departure means we are no longer in the
+      // room. Clear the joined-session marker so the mismatch effect
+      // below doesn't treat the (now stale) id as "still joined" and
+      // fire a second `daily.leave()`.
+      setJoinedSessionId(null);
       setStatus("idle");
     }
   }, [meetingState, hasProgrammaticallyLeft, workspaceId, sessionId]);
+
+  // P1 video-call rejoin fix (Tech Queue id 33).
+  //
+  // Scenario: the instructor presses End Call. The student's client is
+  // still joined to the old Daily room, and the workspace's
+  // current/upcoming session moves on — to a new ad-hoc call, a future
+  // scheduled session, or `null`. `useVideoCall` never left the old
+  // room, so `meetingState` stayed `"joined-meeting"` and `status`
+  // stayed `"joined"` forever. Two things then deadlock:
+  //
+  //   1. `<VideoCallProvider>`'s gated auto-join only runs when
+  //      `status === "idle"`, so the student could never be pulled into
+  //      the instructor's new call.
+  //   2. The "incoming call" toast / `?join=` deep link sets a request,
+  //      but the auto-join effect keeps bailing on the same guard.
+  //
+  // Only a hard reload fixed it (unmount cleanup left the room and reset
+  // state). This effect detects the mismatch — we joined session A, the
+  // hook now tracks session B (or null) — leaves the room WITHOUT
+  // calling `endCall` (session A is already over server-side, so ending
+  // it again would be a duplicate write) and resets to `"idle"` so the
+  // normal join paths can take over. The departure is surfaced through
+  // `staleRoomNotice` for a user-visible banner.
+  useEffect(() => {
+    if (!daily) return;
+    if (!joinedSessionId) return;
+    if (String(joinedSessionId) === String(sessionId)) return;
+    if (staleRoomLeaveInFlightRef.current) return;
+    // A user-initiated `leave()` (or one that is mid-flight) owns its
+    // own teardown and already clears `joinedSessionId`. Don't treat it
+    // as a stale room or show the "call ended" banner for a voluntary
+    // hangup.
+    if (hasProgrammaticallyLeft) return;
+    if (statusRef.current === "leaving") return;
+
+    staleRoomLeaveInFlightRef.current = true;
+    const previousSessionId = joinedSessionId;
+    const currentSessionId = sessionId;
+
+    // Latch the programmatic-leave guard BEFORE awaiting `daily.leave()`
+    // so the `left-meeting` mapping above doesn't post a "left" presence
+    // notice for a call the user didn't choose to leave, or race this
+    // cleanup's terminal `status: "idle"`.
+    setHasProgrammaticallyLeft(true);
+    statusRef.current = "leaving";
+    setStatus("leaving");
+    didJoinRef.current = false;
+
+    void (async () => {
+      try {
+        await daily.leave();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await reportError({
+          source: "useVideoCall.staleRoom.leave",
+          error: err instanceof Error ? err : new Error(message),
+          level: "warn",
+          message:
+            "Failed to leave the previous session's Daily room; forcing local state reset",
+          context: { previousSessionId, currentSessionId, workspaceId },
+        });
+      } finally {
+        setJoinedSessionId(null);
+        setParticipantCount(0);
+        setRemoteParticipantName(null);
+        remoteSessionIdRef.current = null;
+        setStaleRoomNotice({ previousSessionId, currentSessionId });
+        statusRef.current = "idle";
+        setStatus("idle");
+        // This was not a user-initiated leave, so the next session is
+        // allowed to auto-join. Without this reset the provider's
+        // auto-join effect would stay blocked for a session that
+        // replaces the old one in a single transition.
+        setHasProgrammaticallyLeft(false);
+        staleRoomLeaveInFlightRef.current = false;
+      }
+    })();
+  }, [daily, hasProgrammaticallyLeft, joinedSessionId, sessionId, status, workspaceId]);
 
   // Reset per-session state when the session changes (e.g. switching
   // workspaces or after a previous call ended).
@@ -565,6 +684,9 @@ export function useVideoCall(
       await daily.join({ url: roomUrl, token, startVideoOff: true });
       setIsCameraOff(true);
       setJoinedSessionId(sessionId);
+      // A successful join of the current session supersedes any
+      // "your previous call ended" banner.
+      setStaleRoomNotice(null);
       didJoinRef.current = true;
       // PR platform-call-bugs: account for the local user in the
       // participant count. Daily does not fire `participant-joined`
@@ -1252,6 +1374,8 @@ export function useVideoCall(
       errorMessage,
       durationSeconds,
       hasProgrammaticallyLeft,
+      staleRoomNotice,
+      dismissStaleRoomNotice,
       join,
       leave,
       toggleMute,
@@ -1268,6 +1392,8 @@ export function useVideoCall(
       errorMessage,
       durationSeconds,
       hasProgrammaticallyLeft,
+      staleRoomNotice,
+      dismissStaleRoomNotice,
       join,
       leave,
       toggleMute,
