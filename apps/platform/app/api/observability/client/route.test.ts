@@ -80,13 +80,38 @@ describe("POST /api/observability/client", () => {
     });
   });
 
-  it("rejects an oversized body", async () => {
+  it("accepts nested provider context and a long stack", async () => {
+    const response = await POST(
+      request({
+        source: "useVideoCall.join",
+        message: "Call failure: Failed to join video call",
+        level: "error",
+        context: {
+          errorName: "ApiFetchError",
+          errorStack: "x".repeat(4000),
+          data: { status: 500, body: { code: "token_failed" } },
+        },
+      })
+    );
+
+    expect(response.status).toBe(204);
+    expect(mocks.reportError).toHaveBeenCalledTimes(1);
+    const args = mocks.reportError.mock.calls[0][0] as {
+      context: Record<string, unknown>;
+    };
+    expect(args.context).toMatchObject({
+      errorName: "ApiFetchError",
+      data: { status: 500 },
+    });
+  });
+
+  it("rejects an oversized body by UTF-8 bytes", async () => {
     const response = await POST(
       request({
         source: "useVideoCall.join",
         message: "boom",
         level: "error",
-        context: { padding: "x".repeat(9000) },
+        context: { padding: "x".repeat(40_000) },
       })
     );
     expect(response.status).toBe(413);

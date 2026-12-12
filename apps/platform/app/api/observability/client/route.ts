@@ -21,14 +21,15 @@ import { protectWithRateLimit } from "@/lib/ratelimit";
  * block) never reached Axiom.
  */
 
-const MAX_BODY_BYTES = 8 * 1024;
+// Authenticated + rate limited, but a provider error can carry a nested
+// `data`/`response` object plus a stack. 32 KB keeps real diagnostics while
+// still bounding the endpoint.
+const MAX_BODY_BYTES = 32 * 1024;
 
-const contextValueSchema = z.union([
-  z.string().max(1000),
-  z.number(),
-  z.boolean(),
-  z.null(),
-]);
+// The sender includes `errorToContext(error)` fields such as a nested
+// provider `data` object and a stack, so the route cannot require flat
+// values. `reportError` re-serializes and redacts at depth on the server.
+const contextValueSchema = z.record(z.string(), z.unknown());
 
 const bodySchema = z.object({
   source: z
@@ -39,7 +40,7 @@ const bodySchema = z.object({
   message: z.string().min(1).max(500),
   level: z.enum(["debug", "info", "warn", "error"]).default("error"),
   timestamp: z.string().max(40).optional(),
-  context: z.record(z.string(), contextValueSchema).optional(),
+  context: contextValueSchema.optional(),
 });
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -51,8 +52,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+  }
+
   const raw = await request.text().catch(() => "");
-  if (raw.length > MAX_BODY_BYTES) {
+  // `raw.length` is UTF-16 code units; measure UTF-8 bytes instead.
+  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
     return NextResponse.json({ error: "Payload too large" }, { status: 413 });
   }
 
@@ -73,13 +80,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   error.name =
     typeof context?.errorName === "string" ? context.errorName : "ClientCallFailure";
 
+  // Do not let a JSON key mutate the object prototype.
+  const safeContext = Object.fromEntries(
+    Object.entries(context ?? {}).filter(
+      ([key]) => key !== "__proto__" && key !== "constructor" && key !== "prototype"
+    )
+  );
+
   await reportError({
     source,
     error,
     level,
     message,
     context: {
-      ...(context ?? {}),
+      ...safeContext,
       clientReported: true,
       clientTimestamp: timestamp ?? null,
     },
