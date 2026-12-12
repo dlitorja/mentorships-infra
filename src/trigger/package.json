@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@trigger.dev/sdk": "4.9.6"
+    "@trigger.dev/sdk": "4.9.7"
   }
 }
