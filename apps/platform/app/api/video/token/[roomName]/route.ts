@@ -57,10 +57,18 @@ export async function GET(
     // before the roomRecordingEnabled snapshot field may be undefined, so we
     // treat those as *not* configured for auto-recording rather than guessing
     // and potentially starting a recording for a non-consented room.
+    //
+    // Tech Queue id 34: never auto-start once a mid-call start exists. The
+    // record button sets `recordingStartedAt` (confirmed) or
+    // `recordingStartClaimedAt` (pending); after that, a reconnect/reload
+    // must not start a second recording or it would bypass the one-start
+    // gate and create an artifact the data model drops.
     const shouldStartCloudRecording =
       roleResult.role === "owner" &&
       roleResult.recordingConsent === true &&
-      roleResult.roomRecordingEnabled === true;
+      roleResult.roomRecordingEnabled === true &&
+      roleResult.recordingStartedAt === null &&
+      roleResult.recordingStartClaimedAt === null;
 
     const { token: meetingToken } = await createMeetingToken({
       roomName,
