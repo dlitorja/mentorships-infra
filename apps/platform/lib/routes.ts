@@ -146,6 +146,8 @@ export const ApiRoutes = {
   videoToken: (roomName: string) => `/api/video/token/${encodeURIComponent(roomName)}`,
   videoRecordingRetry: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}/retry`,
   videoRecordingStart: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}/start`,
+  videoRecordingStartRelease: (sessionId: string) =>
+    `/api/video/recording/${encodeURIComponent(sessionId)}/start/release`,
   videoRecordingDeleteDaily: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}/delete-daily`,
   videoRecording: (sessionId: string) => `/api/video/recording/${encodeURIComponent(sessionId)}`,
 

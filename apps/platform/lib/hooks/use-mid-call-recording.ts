@@ -1,21 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useUser } from "@clerk/nextjs";
 import { useRecording } from "@daily-co/daily-react";
 import { toast } from "sonner";
 
 import { useVideoCallContext } from "@/lib/video/video-context";
 import {
+  ApiFetchError,
   postVideoConsent,
+  releaseVideoRecordingStart,
   startVideoRecording,
 } from "@/lib/queries/api-client";
 import { reportError } from "@/lib/observability";
 
+/**
+ * How long to wait for Daily's `recording-started` / `recording-error`
+ * after calling `startRecording()`. Daily is normally near-instant; the
+ * watchdog exists so a silently ignored request does not leave the UI
+ * stuck in "Starting…" forever.
+ */
+const RECORDING_START_WATCHDOG_MS = 20_000;
+
 export type MidCallRecordingResult = {
   /** Daily reports an active cloud recording for this room. */
   isRecording: boolean;
-  /** A start request (consent + room PATCH + Daily call) is in flight. */
+  /** A start request is in flight or awaiting Daily's confirmation. */
   isStarting: boolean;
   /** A recording was started during this call (one per call). */
   hasStarted: boolean;
@@ -45,35 +55,73 @@ export type MidCallRecordingResult = {
  *   1. re-records the instructor's consent via
  *      `POST /api/video/consent/[sessionId]` and verifies the combined
  *      consent is still true (a student decline must not be overridden);
- *   2. asks the server to PATCH the Daily room to `"cloud"`;
+ *   2. claims the one allowed start on the session and asks the server
+ *      to PATCH the Daily room to `"cloud"`;
  *   3. calls Daily's `startRecording({ type: "cloud" })`.
  *
  * Scope: one start per call. There is no stop/restart UI and the data
  * model keeps one recording per session (`sessions.recordingId` /
- * `recordingUrl`). `hasStarted` latches on the first
- * `recording-started` event so a Daily-side stop does not expose a
- * second start path.
+ * `recordingUrl`). `sessions.recordingStartedAt` persists the claim, so
+ * a reload cannot open a second start; Daily's `isRecording` covers the
+ * live state for both parties.
  */
 export function useMidCallRecording(): MidCallRecordingResult {
   const { session, status } = useVideoCallContext();
   const { user, isLoaded } = useUser();
 
-  const [isStarting, setIsStarting] = useState(false);
-  const [hasStarted, setHasStarted] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
+  const [isAwaitingStart, setIsAwaitingStart] = useState(false);
+  const [localHasStarted, setLocalHasStarted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Claim id returned by the start route. Non-null means Daily has not
+  // confirmed the start yet; cleared on `recording-started` (the claim
+  // becomes permanent) or released on error/timeout for a retry.
+  const claimStartedAtRef = useRef<number | null>(null);
+
   const sessionId = session?.sessionId ?? null;
+  const serverHasStarted = session?.recordingStartedAt != null;
+  const hasStarted = localHasStarted || serverHasStarted;
 
   // A new call starts with a clean recording UI. The hook instance may
   // survive across sessions inside the same provider, so reset lazily.
   useEffect(() => {
-    setIsStarting(false);
-    setHasStarted(false);
+    setIsPreparing(false);
+    setIsAwaitingStart(false);
+    setLocalHasStarted(false);
     setErrorMessage(null);
+    claimStartedAtRef.current = null;
   }, [sessionId]);
 
+  const releaseClaim = useCallback(
+    async (targetSessionId: string | null): Promise<void> => {
+      const startedAt = claimStartedAtRef.current;
+      if (!targetSessionId || startedAt === null) return;
+      claimStartedAtRef.current = null;
+      try {
+        await releaseVideoRecordingStart(targetSessionId, startedAt);
+      } catch (err) {
+        // Best-effort: the recording did not start, so the claim is
+        // stale. A failure here only means the retry stays blocked
+        // until the session ends; log it for the operator.
+        void reportError({
+          source: "useMidCallRecording.releaseClaim",
+          error: err instanceof Error ? err : new Error(String(err)),
+          level: "warn",
+          message: "Failed to release the mid-call recording-start claim",
+          context: { sessionId: targetSessionId, startedAt },
+        });
+      }
+    },
+    []
+  );
+
   const handleRecordingStarted = useCallback((): void => {
-    setHasStarted(true);
+    // Daily confirmed the recording: the claim is now permanent and the
+    // one-shot latch closes.
+    claimStartedAtRef.current = null;
+    setLocalHasStarted(true);
+    setIsAwaitingStart(false);
     setErrorMessage(null);
   }, []);
 
@@ -84,6 +132,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
           ? ev.errorMsg
           : "Daily could not start the recording.";
       setErrorMessage(message);
+      setIsAwaitingStart(false);
       toast.error("Recording failed", { description: message });
       void reportError({
         source: "useMidCallRecording.recordingError",
@@ -92,8 +141,12 @@ export function useMidCallRecording(): MidCallRecordingResult {
         message: "Daily reported a recording error after a mid-call start",
         context: { sessionId },
       });
+      // Only release when this was the initial start (claim still
+      // pending). Errors after `recording-started` must not allow a
+      // second recording for the same call.
+      void releaseClaim(sessionId);
     },
-    [sessionId]
+    [releaseClaim, sessionId]
   );
 
   const { isRecording, startRecording } = useRecording({
@@ -106,8 +159,34 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // `recording-started` in this hook instance. Treat them as started so
   // the one-shot button does not offer a duplicate start.
   useEffect(() => {
-    if (isRecording) setHasStarted(true);
+    if (!isRecording) return;
+    setLocalHasStarted(true);
+    setIsAwaitingStart(false);
+    claimStartedAtRef.current = null;
   }, [isRecording]);
+
+  // If Daily neither confirms nor errors, don't leave the button in a
+  // permanent spinner. Release the claim so the instructor can retry.
+  useEffect(() => {
+    if (!isAwaitingStart) return;
+    const timer = window.setTimeout(() => {
+      setIsAwaitingStart(false);
+      const message = "The recording did not start. Please try again.";
+      setErrorMessage(message);
+      toast.error("Recording failed", { description: message });
+      void reportError({
+        source: "useMidCallRecording.startTimeout",
+        error: new Error("No Daily recording event within the watchdog window"),
+        level: "warn",
+        message: "Mid-call recording start timed out",
+        context: { sessionId },
+      });
+      void releaseClaim(sessionId);
+    }, RECORDING_START_WATCHDOG_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isAwaitingStart, releaseClaim, sessionId]);
 
   // Only the session's student is excluded here; the server route
   // independently enforces instructor-only (`getSessionParticipantForRecording`).
@@ -118,6 +197,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
     isLoaded && user && session && user.id !== session.studentId
   );
 
+  const isStarting = isPreparing || isAwaitingStart;
   const canStart =
     isInstructor &&
     status === "joined" &&
@@ -127,7 +207,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
 
   const start = useCallback(async (): Promise<void> => {
     if (!session || isStarting || isRecording || hasStarted) return;
-    setIsStarting(true);
+    setIsPreparing(true);
     setErrorMessage(null);
     try {
       // Records the instructor's consent as `true` (idempotent) and
@@ -144,11 +224,29 @@ export function useMidCallRecording(): MidCallRecordingResult {
       if (!prepared.recordingEnabled) {
         throw new Error("The server could not enable recording for this call.");
       }
+      claimStartedAtRef.current = prepared.recordingStartedAt;
 
       // Non-blocking: Daily reports `recording-started` (or
-      // `recording-error`, handled above) asynchronously.
+      // `recording-error`) asynchronously. Keep the UI pending until
+      // one of those arrives so a second click cannot fire another
+      // start while the first request is still being processed.
+      setIsAwaitingStart(true);
       startRecording({ type: "cloud" });
     } catch (err) {
+      const alreadyStarted =
+        err instanceof ApiFetchError &&
+        typeof err.data === "object" &&
+        err.data !== null &&
+        (err.data as { code?: unknown }).code ===
+          "VIDEO_RECORDING_ALREADY_STARTED";
+      if (alreadyStarted) {
+        // Another tab / a previous page load already claimed the one
+        // start. Close the latch without treating it as a failure.
+        claimStartedAtRef.current = null;
+        setLocalHasStarted(true);
+        setErrorMessage("Recording was already started for this call.");
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setErrorMessage(message);
       toast.error("Could not start recording", { description: message });
@@ -160,7 +258,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
         context: { sessionId: session.sessionId },
       });
     } finally {
-      setIsStarting(false);
+      setIsPreparing(false);
     }
   }, [hasStarted, isRecording, isStarting, session, startRecording]);
 

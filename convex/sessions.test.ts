@@ -653,3 +653,62 @@ test("startAdhocCall: blocks the OTHER party when student already started a call
     data: { code: "VIDEO_FORBIDDEN_CALL_ACTIVE" },
   });
 });
+
+test("markRecordingStarted allows one claim and clearRecordingStarted releases only the same claim", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seedWorkspacePair(t);
+
+  const sessionId = await t.run(async (ctx) => {
+    return await ctx.db.insert("sessions", {
+      instructorId: seeded.instructorId,
+      studentId: "user_student_sessions",
+      workspaceId: seeded.workspaceId,
+      scheduledAt: Date.now(),
+      status: "scheduled",
+      recordingConsent: true,
+      callStartedAt: Date.now(),
+      videoRoomName: "mentorship-recording-start",
+      videoRoomUrl: "https://example.daily.co/mentorship-recording-start",
+    });
+  });
+
+  const instructor = t.withIdentity({ subject: "user_instructor_sessions" });
+  const student = t.withIdentity({ subject: "user_student_sessions" });
+
+  await expect(
+    student.mutation(api.sessions.markRecordingStarted, { sessionId })
+  ).rejects.toMatchObject({
+    data: { code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" },
+  });
+
+  const first = await instructor.mutation(api.sessions.markRecordingStarted, {
+    sessionId,
+  });
+  expect(first.alreadyStarted).toBe(false);
+
+  const second = await instructor.mutation(api.sessions.markRecordingStarted, {
+    sessionId,
+  });
+  expect(second).toEqual({
+    startedAt: first.startedAt,
+    alreadyStarted: true,
+  });
+
+  // A mismatched release leaves the claim intact.
+  await expect(
+    instructor.mutation(api.sessions.clearRecordingStarted, {
+      sessionId,
+      startedAt: first.startedAt + 1,
+    })
+  ).resolves.toEqual({ cleared: false });
+
+  await expect(
+    instructor.mutation(api.sessions.clearRecordingStarted, {
+      sessionId,
+      startedAt: first.startedAt,
+    })
+  ).resolves.toEqual({ cleared: true });
+
+  const released = await t.run(async (ctx) => await ctx.db.get(sessionId));
+  expect(released?.recordingStartedAt).toBeUndefined();
+});

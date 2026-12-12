@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@clerk/nextjs/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
+import { ConvexError } from "convex/values";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { convexIdSchema } from "@/lib/validators";
@@ -8,6 +9,33 @@ import { DailyApiError, patchDailyRoomProperties } from "@/lib/daily";
 import { reportError } from "@/lib/observability";
 
 export const runtime = "nodejs";
+
+type RecordingStartConvexErrorCode =
+  | "VIDEO_UNAUTHORIZED"
+  | "VIDEO_SESSION_NOT_FOUND"
+  | "VIDEO_FORBIDDEN_NOT_INSTRUCTOR"
+  | "VIDEO_CALL_ENDED";
+
+function getRecordingStartConvexErrorCode(
+  error: unknown
+): RecordingStartConvexErrorCode | null {
+  if (
+    error instanceof ConvexError &&
+    typeof error.data === "object" &&
+    error.data !== null
+  ) {
+    const code = (error.data as { code?: unknown }).code;
+    if (
+      code === "VIDEO_UNAUTHORIZED" ||
+      code === "VIDEO_SESSION_NOT_FOUND" ||
+      code === "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" ||
+      code === "VIDEO_CALL_ENDED"
+    ) {
+      return code;
+    }
+  }
+  return null;
+}
 
 /**
  * POST /api/video/recording/[sessionId]/start
@@ -129,6 +157,9 @@ export async function POST(
       );
     }
 
+    // Enable the room first. This is idempotent, and doing it before
+    // the claim means a Daily failure cannot burn the one allowed
+    // start.
     try {
       await patchDailyRoomProperties(session.videoRoomName, {
         enable_recording: "cloud",
@@ -161,6 +192,56 @@ export async function POST(
       );
     }
 
+    // Claim the single start. Convex serializes mutations, so
+    // concurrent tabs/reloads cannot both proceed; the loser gets 409
+    // before its client ever calls Daily's `startRecording()`. The
+    // claim is released by the client (release route) when Daily fails
+    // to confirm the start, so a retry still works.
+    let claim: { startedAt: number; alreadyStarted: boolean };
+    try {
+      claim = await fetchMutation(
+        api.sessions.markRecordingStarted,
+        { sessionId: sessionIdTyped },
+        { token }
+      );
+    } catch (err) {
+      const code = getRecordingStartConvexErrorCode(err);
+      if (code === "VIDEO_FORBIDDEN_NOT_INSTRUCTOR") {
+        return NextResponse.json(
+          {
+            error: "Only the session's instructor can start recording",
+            code: "VIDEO_RECORDING_INSTRUCTOR_ONLY",
+          },
+          { status: 403 }
+        );
+      }
+      if (code === "VIDEO_CALL_ENDED") {
+        return NextResponse.json(
+          { error: "This call has already ended", code: "VIDEO_CALL_ENDED" },
+          { status: 409 }
+        );
+      }
+      if (code === "VIDEO_SESSION_NOT_FOUND") {
+        return NextResponse.json(
+          { error: "Session not found" },
+          { status: 404 }
+        );
+      }
+      if (code === "VIDEO_UNAUTHORIZED") {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      throw err;
+    }
+    if (claim.alreadyStarted) {
+      return NextResponse.json(
+        {
+          error: "Recording was already started for this call",
+          code: "VIDEO_RECORDING_ALREADY_STARTED",
+        },
+        { status: 409 }
+      );
+    }
+
     // Best-effort snapshot update. The Daily PATCH already succeeded, so
     // a Convex hiccup must not turn a working recording start into an
     // error response; `recordConsent` will reconcile on the next change.
@@ -184,6 +265,7 @@ export async function POST(
     return NextResponse.json({
       roomName: session.videoRoomName,
       recordingEnabled: true,
+      recordingStartedAt: claim.startedAt,
     });
   } catch (error) {
     await reportError({

@@ -3,18 +3,32 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, act, cleanup } from "@testing-library/react";
 
-const mocks = vi.hoisted(() => ({
-  useUser: vi.fn(),
-  useVideoCallContext: vi.fn(),
-  postVideoConsent: vi.fn(),
-  startVideoRecording: vi.fn(),
-  reportError: vi.fn(),
-  toastError: vi.fn(),
-  startRecording: vi.fn(),
-  recordingStarted: null as (() => void) | null,
-  recordingError: null as ((ev?: { errorMsg?: string }) => void) | null,
-  dailyIsRecording: false,
-}));
+const mocks = vi.hoisted(() => {
+  class ApiFetchError extends Error {
+    status: number;
+    data: unknown;
+    constructor(message: string, status: number, data: unknown) {
+      super(message);
+      this.name = "ApiFetchError";
+      this.status = status;
+      this.data = data;
+    }
+  }
+  return {
+    ApiFetchError,
+    useUser: vi.fn(),
+    useVideoCallContext: vi.fn(),
+    postVideoConsent: vi.fn(),
+    startVideoRecording: vi.fn(),
+    releaseVideoRecordingStart: vi.fn(),
+    reportError: vi.fn(),
+    toastError: vi.fn(),
+    startRecording: vi.fn(),
+    recordingStarted: null as (() => void) | null,
+    recordingError: null as ((ev?: { errorMsg?: string }) => void) | null,
+    dailyIsRecording: false,
+  };
+});
 
 vi.mock("@clerk/nextjs", () => ({
   useUser: () => mocks.useUser(),
@@ -39,8 +53,10 @@ vi.mock("@/lib/video/video-context", () => ({
 }));
 
 vi.mock("@/lib/queries/api-client", () => ({
+  ApiFetchError: mocks.ApiFetchError,
   postVideoConsent: mocks.postVideoConsent,
   startVideoRecording: mocks.startVideoRecording,
+  releaseVideoRecordingStart: mocks.releaseVideoRecordingStart,
 }));
 
 vi.mock("@/lib/observability", () => ({
@@ -68,9 +84,14 @@ function renderRecordingHook() {
   };
 }
 
-function instructorContext() {
+function instructorContext(overrides: Record<string, unknown> = {}) {
   return {
-    session: { sessionId: "sessions_1", studentId: "clerk_student_1" },
+    session: {
+      sessionId: "sessions_1",
+      studentId: "clerk_student_1",
+      recordingStartedAt: null,
+      ...overrides,
+    },
     status: "joined",
   };
 }
@@ -92,7 +113,9 @@ beforeEach(() => {
   mocks.startVideoRecording.mockResolvedValue({
     roomName: "mentorship-sessions_1",
     recordingEnabled: true,
+    recordingStartedAt: 1_700_000_000_000,
   });
+  mocks.releaseVideoRecordingStart.mockResolvedValue({ cleared: true });
   mocks.startRecording.mockReset();
   cleanup();
 });
@@ -124,8 +147,43 @@ describe("useMidCallRecording", () => {
     expect(mocks.postVideoConsent).toHaveBeenCalledWith("sessions_1", true);
     expect(mocks.startVideoRecording).toHaveBeenCalledWith("sessions_1");
     expect(mocks.startRecording).toHaveBeenCalledWith({ type: "cloud" });
-    expect(ref.current.isStarting).toBe(false);
+    // Pending until Daily confirms; two clicks must not start twice.
+    expect(ref.current.isStarting).toBe(true);
     expect(ref.current.errorMessage).toBeNull();
+
+    act(() => {
+      mocks.recordingStarted?.();
+    });
+
+    expect(ref.current.isStarting).toBe(false);
+    expect(ref.current.hasStarted).toBe(true);
+  });
+
+  it("hides the action when the session already recorded a mid-call start", () => {
+    mocks.useVideoCallContext.mockReturnValue(
+      instructorContext({ recordingStartedAt: 1_700_000_000_000 })
+    );
+    const { ref } = renderRecordingHook();
+
+    expect(ref.current.hasStarted).toBe(true);
+    expect(ref.current.canStart).toBe(false);
+  });
+
+  it("closes the latch when the server reports an existing claim", async () => {
+    mocks.startVideoRecording.mockRejectedValueOnce(
+      new mocks.ApiFetchError("already started", 409, {
+        code: "VIDEO_RECORDING_ALREADY_STARTED",
+      })
+    );
+    const { ref } = renderRecordingHook();
+
+    await act(async () => {
+      await ref.current.start();
+    });
+
+    expect(ref.current.hasStarted).toBe(true);
+    expect(ref.current.canStart).toBe(false);
+    expect(mocks.startRecording).not.toHaveBeenCalled();
   });
 
   it("does not start when the student has not consented", async () => {
@@ -199,5 +257,47 @@ describe("useMidCallRecording", () => {
       description: "quota exceeded",
     });
     expect(mocks.reportError).toHaveBeenCalled();
+  });
+
+  it("releases the pending claim when Daily errors before starting", async () => {
+    const { ref } = renderRecordingHook();
+
+    await act(async () => {
+      await ref.current.start();
+    });
+    expect(ref.current.isStarting).toBe(true);
+
+    await act(async () => {
+      mocks.recordingError?.({ errorMsg: "quota exceeded" });
+      await Promise.resolve();
+    });
+
+    expect(mocks.releaseVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      1_700_000_000_000
+    );
+    expect(ref.current.isStarting).toBe(false);
+    expect(ref.current.hasStarted).toBe(false);
+    expect(ref.current.canStart).toBe(true);
+  });
+
+  it("does not release the claim after Daily confirmed the recording", async () => {
+    const { ref } = renderRecordingHook();
+
+    await act(async () => {
+      await ref.current.start();
+    });
+    act(() => {
+      mocks.recordingStarted?.();
+    });
+    await act(async () => {
+      mocks.recordingError?.({ errorMsg: "disk full" });
+      await Promise.resolve();
+    });
+
+    expect(mocks.releaseVideoRecordingStart).not.toHaveBeenCalled();
+    // The one-shot latch stays closed even if Daily later stops.
+    expect(ref.current.hasStarted).toBe(true);
+    expect(ref.current.canStart).toBe(false);
   });
 });

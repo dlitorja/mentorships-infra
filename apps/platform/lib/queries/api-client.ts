@@ -978,9 +978,28 @@ export async function startAdhocCall(data: {
  * client `startRecording({ type: "cloud" })`.
  */
 export async function startVideoRecording(sessionId: string) {
-  return apiFetch<{ roomName: string; recordingEnabled: boolean }>(
-    ApiRoutes.videoRecordingStart(sessionId),
-    { method: "POST" }
+  return apiFetch<{
+    roomName: string;
+    recordingEnabled: boolean;
+    recordingStartedAt: number;
+  }>(ApiRoutes.videoRecordingStart(sessionId), { method: "POST" });
+}
+
+/**
+ * Releases a mid-call recording-start claim when Daily never confirmed
+ * the recording (error event or start watchdog timeout). Lets the
+ * instructor retry after a transient Daily failure.
+ */
+export async function releaseVideoRecordingStart(
+  sessionId: string,
+  startedAt: number
+) {
+  return apiFetch<{ cleared: boolean }>(
+    ApiRoutes.videoRecordingStartRelease(sessionId),
+    {
+      method: "POST",
+      body: JSON.stringify({ startedAt }),
+    }
   );
 }
 

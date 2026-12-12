@@ -36,6 +36,13 @@ export type CurrentOrUpcomingSession = {
    * guessing.
    */
   recordingConsent: boolean | null;
+  /**
+   * Tech Queue id 34: timestamp of the instructor's mid-call recording
+   * start, or null if recording has not been started mid-call. Lets the
+   * record button stay hidden after a reload even when Daily no longer
+   * reports the active recording instance.
+   */
+  recordingStartedAt: number | null;
 };
 
 /**

@@ -92,7 +92,16 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mockAuthenticated();
-    mockFetchMutation.mockResolvedValue({ updated: true });
+    // One object satisfies every mutation this route can call:
+    // markRecordingStarted reads startedAt/alreadyStarted,
+    // confirmRoomRecording ignores the result, and
+    // clearRecordingStarted reads cleared.
+    mockFetchMutation.mockResolvedValue({
+      startedAt: 1_700_000_000_000,
+      alreadyStarted: false,
+      updated: true,
+      cleared: true,
+    });
     mockPatchDailyRoomProperties.mockResolvedValue(undefined);
   });
 
@@ -185,19 +194,44 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
     expect(body).toEqual({
       roomName: "mentorship-sessions_1",
       recordingEnabled: true,
+      recordingStartedAt: 1_700_000_000_000,
     });
     expect(mockPatchDailyRoomProperties).toHaveBeenCalledWith(
       "mentorship-sessions_1",
       { enable_recording: "cloud" }
     );
-    expect(mockFetchMutation).toHaveBeenCalledWith(
+    expect(mockFetchMutation).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      { sessionId: "sessions_1" },
+      { token: "convex-token" }
+    );
+    expect(mockFetchMutation).toHaveBeenNthCalledWith(
+      2,
       expect.anything(),
       { sessionId: "sessions_1", enableRecording: true },
       { token: "convex-token" }
     );
   });
 
-  it("returns 502 when the Daily room PATCH fails and does not confirm the snapshot", async () => {
+  it("returns 409 when a start was already claimed for this call", async () => {
+    mockParticipantAndSession("instructor", liveSession());
+    mockFetchMutation.mockResolvedValueOnce({
+      startedAt: 1_700_000_000_000,
+      alreadyStarted: true,
+    });
+
+    const res = await POST(startRequest(), { params });
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("VIDEO_RECORDING_ALREADY_STARTED");
+    // The room is enabled idempotently before the claim is attempted;
+    // no Daily recording is started because the client gets 409.
+    expect(mockPatchDailyRoomProperties).toHaveBeenCalled();
+  });
+
+  it("returns 502 when the Daily room PATCH fails without claiming a start", async () => {
     mockParticipantAndSession("instructor", liveSession());
     mockPatchDailyRoomProperties.mockRejectedValue(
       new DailyApiError({ statusCode: 500, message: "daily down" })
@@ -208,12 +242,18 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
 
     expect(res.status).toBe(502);
     expect(body.code).toBe("VIDEO_RECORDING_ROOM_PATCH_FAILED");
+    // No claim and no snapshot write, so a retry is still possible.
     expect(mockFetchMutation).not.toHaveBeenCalled();
   });
 
   it("still succeeds when the snapshot write fails after a successful PATCH", async () => {
     mockParticipantAndSession("instructor", liveSession());
-    mockFetchMutation.mockRejectedValue(new Error("convex hiccup"));
+    mockFetchMutation
+      .mockResolvedValueOnce({
+        startedAt: 1_700_000_000_000,
+        alreadyStarted: false,
+      })
+      .mockRejectedValueOnce(new Error("convex hiccup"));
 
     const res = await POST(startRequest(), { params });
     const body = await res.json();

@@ -113,6 +113,12 @@ export default defineSchema({
     // consent change — if the new combined consent differs, the consent
     // route calls Daily's PATCH /rooms endpoint to reconcile.
     roomRecordingEnabled: v.optional(v.boolean()),
+    // Tech Queue id 34: timestamp of the instructor's mid-call
+    // "start recording" claim. Set once per session and never cleared
+    // on success so the one-start rule survives reloads/reconnects even
+    // after Daily stops reporting the recording instance. The artifact
+    // itself continues to be tracked by recordingId/recordingUrl.
+    recordingStartedAt: v.optional(v.number()),
     recordingUrl: v.optional(v.string()),
     recordingExpiresAt: v.optional(v.number()),
     videoRoomUrl: v.optional(v.string()),
