@@ -2261,6 +2261,15 @@ export type SessionRoleForVideo = {
    * legacy sessions that predate the `roomRecordingEnabled` snapshot.
    */
   recordingConsent: boolean | null;
+  /**
+   * Tech Queue id 34: mid-call recording start state. Both null for a
+   * normal join; set once an instructor uses the in-call record
+   * button. The token route must NOT auto-start recording when either
+   * is present — otherwise a reconnect/reload would start a second
+   * recording and bypass the one-start gate.
+   */
+  recordingStartedAt: number | null;
+  recordingStartClaimedAt: number | null;
 };
 
 /**
@@ -2380,6 +2389,8 @@ export const getSessionByVideoRoomName = query({
       role,
       roomRecordingEnabled: session.roomRecordingEnabled ?? null,
       recordingConsent: session.recordingConsent ?? null,
+      recordingStartedAt: session.recordingStartedAt ?? null,
+      recordingStartClaimedAt: session.recordingStartClaimedAt ?? null,
     };
   },
 });
