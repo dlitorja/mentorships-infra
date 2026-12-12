@@ -3,7 +3,13 @@ import { Resend } from "resend";
 import { resolveFrom } from "../../packages/emails/src/envelope";
 import { getConvexSiteUrl } from "./lib/convex-urls";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
+// Constructed lazily: a module-scope `new Resend(undefined)` throws while the
+// Trigger.dev indexer imports task files, which fails the whole deployment
+// before the environment's RESEND_API_KEY is available (staging has none).
+function getResend(): Resend {
+  return new Resend(process.env.RESEND_API_KEY);
+}
+
 const CONVEX_SITE_URL = getConvexSiteUrl();
 const CONVEX_HTTP_KEY = process.env.CONVEX_HTTP_KEY;
 
@@ -34,7 +40,7 @@ async function sendRetentionWarningEmail(
   workspaceName: string
 ): Promise<void> {
   const from = resolveFrom("transactional") || "noreply@mentorships.example.com";
-  await resend.emails.send({
+  await getResend().emails.send({
     from,
     to,
     subject: `Your workspace content will be deleted in ${daysUntilDeletion} days`,
