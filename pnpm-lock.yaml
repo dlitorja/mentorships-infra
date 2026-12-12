@@ -223,11 +223,11 @@ importers:
         specifier: 14.6.1
         version: 14.6.1(@testing-library/dom@10.4.1)
       '@trigger.dev/build':
-        specifier: 4.9.6
-        version: 4.9.6(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.3.6)
+        specifier: 4.9.7
+        version: 4.9.7(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.3.6)
       '@trigger.dev/sdk':
-        specifier: 4.9.6
-        version: 4.9.6(ai@5.0.167(zod@4.3.6))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)(zod@4.3.6)
+        specifier: 4.9.7
+        version: 4.9.7(ai@5.0.167(zod@4.3.6))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)(zod@4.3.6)
       '@types/node':
         specifier: ^24.13.3
         version: 24.13.3
@@ -5214,8 +5214,8 @@ packages:
     resolution: {integrity: sha512-xQcPxVrKr3yT9+ZEM3skYXikJc/ocZlGDIcsBQ3mMwL3Weq1QL7jx/uGLXvrSO2Yh0DWUjWI6Q/oiRCEUM6P8w==}
     engines: {node: '>=14'}
 
-  '@trigger.dev/build@4.9.6':
-    resolution: {integrity: sha512-pDbCW2fNcIFcLTWcx9fK4mScoGYVov0iagm6jDh1xujETF4WpcGKDnXuXT8/D4T/nlcEevaIoeKWmRXLQfv/eg==}
+  '@trigger.dev/build@4.9.7':
+    resolution: {integrity: sha512-ZvFUeQk3jwItzwiwNCGwQEP23QlakGlhPucf4NNf+vqRoAh+f8JimQnPMYqkUlMd2PvpS9l/cciROKnApwmpfA==}
     engines: {node: '>=18.20.0'}
     peerDependencies:
       '@typescript/typescript6': ^6.0.0
@@ -5226,14 +5226,14 @@ packages:
       typescript:
         optional: true
 
-  '@trigger.dev/core@4.9.6':
-    resolution: {integrity: sha512-D+GZSCWR2/ErBo6p/cFl9i+cE9VS/iqjib4eWL/dqFlmpW0QxqBCkKeJnSbI1xoPa4eat4SMdfwqFBTuFxKI0A==}
+  '@trigger.dev/core@4.9.7':
+    resolution: {integrity: sha512-Tvy0gSzIZE+w3suyUOIL0S0ISUJ9fBTOMkQo1mTWvLSRRaG5hWXWayho/Bb/SzOCKUBwyTN3XxG+VygbNDx8rg==}
     engines: {node: '>=18.20.0'}
     peerDependencies:
       zod: ^3.25.56 || ^4.0.0
 
-  '@trigger.dev/sdk@4.9.6':
-    resolution: {integrity: sha512-uMP0f/8oyQJSqjL0/z2gVOQlQJZWJy9ovseshNu66/0oFnoDTcx+gVAragAxatB+1f2Ef2SwyxxzcJVZ2wz6Qw==}
+  '@trigger.dev/sdk@4.9.7':
+    resolution: {integrity: sha512-7sjxfw85AvOy8fMAauvQL1yx8uZxMYJxIwepY4T3Q1ViWZPEBu4IfiASmeU+QF8azebgb5UsNTLekWZY0Gi+Xw==}
     engines: {node: '>=18.20.0'}
     peerDependencies:
       '@ai-sdk/otel': '>=1.0.0-0 <2'
@@ -14766,10 +14766,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@trigger.dev/build@4.9.6(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.3.6)':
+  '@trigger.dev/build@4.9.7(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@6.0.6)(zod@4.3.6)':
     dependencies:
       '@prisma/config': 6.19.3
-      '@trigger.dev/core': 4.9.6(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.3.6)
+      '@trigger.dev/core': 4.9.7(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.3.6)
       mlly: 1.8.2
       pkg-types: 1.3.1
       tinyglobby: 0.2.15
@@ -14783,7 +14783,7 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@trigger.dev/core@4.9.6(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.3.6)':
+  '@trigger.dev/core@4.9.7(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.3.6)':
     dependencies:
       '@bugsnag/cuid': 3.2.1
       '@electric-sql/client': 1.3.0
@@ -14821,11 +14821,11 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@trigger.dev/sdk@4.9.6(ai@5.0.167(zod@4.3.6))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)(zod@4.3.6)':
+  '@trigger.dev/sdk@4.9.7(ai@5.0.167(zod@4.3.6))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)(zod@4.3.6)':
     dependencies:
       '@opentelemetry/api': 1.9.0
       '@opentelemetry/semantic-conventions': 1.41.1
-      '@trigger.dev/core': 4.9.6(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.3.6)
+      '@trigger.dev/core': 4.9.7(bufferutil@4.1.0)(utf-8-validate@6.0.6)(zod@4.3.6)
       uncrypto: 0.1.3
       zod: 4.3.6
     optionalDependencies:
