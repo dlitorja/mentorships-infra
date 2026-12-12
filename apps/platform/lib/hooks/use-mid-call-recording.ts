@@ -138,10 +138,19 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // call the user already left or a different session.
   const currentSessionIdRef = useRef<string | null>(sessionId);
   const currentStatusRef = useRef(status);
+  // Monotonic id for in-flight start work. Incremented on session
+  // change and on unmount (VideoControls disappears as soon as the call
+  // becomes "leaving"), so a late response can detect that it is stale.
+  const startRequestIdRef = useRef(0);
   useEffect(() => {
     currentSessionIdRef.current = sessionId;
     currentStatusRef.current = status;
   }, [sessionId, status]);
+  useEffect(() => {
+    return () => {
+      startRequestIdRef.current += 1;
+    };
+  }, []);
 
   // Only the session's student is excluded here; the server route
   // independently enforces instructor-only (`getSessionParticipantForRecording`).
@@ -189,6 +198,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
     setPendingClock(Date.now());
     claimStartedAtRef.current = null;
     restoredClaimRef.current = null;
+    startRequestIdRef.current += 1;
   }, [sessionId]);
 
   const releaseClaim = useCallback(
@@ -398,9 +408,14 @@ export function useMidCallRecording(): MidCallRecordingResult {
     }
     // Capture the call identity at click time. Both awaited requests
     // below can outlive the call; a late response must not start Daily
-    // against a session the user has left.
+    // against a session the user has left. The request id is bumped on
+    // unmount and session change, which covers the "leaving" transition
+    // (VideoControls unmounts and this hook stops receiving status).
     const targetSessionId = session.sessionId;
+    const requestId = startRequestIdRef.current + 1;
+    startRequestIdRef.current = requestId;
     const isCurrentCall = (): boolean =>
+      startRequestIdRef.current === requestId &&
       currentSessionIdRef.current === targetSessionId &&
       currentStatusRef.current === "joined";
 

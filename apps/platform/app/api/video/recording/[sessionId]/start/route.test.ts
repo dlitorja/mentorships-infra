@@ -76,6 +76,8 @@ function mockParticipantAndSession(
     role ? { role, sessionId: "sessions_1", workspaceId: "ws_1" } : null
   );
   if (role) {
+    // initial session read + post-PATCH consent recheck
+    mockFetchQuery.mockResolvedValueOnce(session);
     mockFetchQuery.mockResolvedValueOnce(session);
   }
 }
@@ -215,7 +217,7 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
     );
   });
 
-  it("returns 409 when a start was already claimed for this call", async () => {
+  it("returns 409 when a start was already confirmed for this call", async () => {
     mockParticipantAndSession("instructor", liveSession());
     mockFetchMutation.mockResolvedValueOnce({
       startedAt: 1_700_000_000_000,
@@ -227,9 +229,8 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
 
     expect(res.status).toBe(409);
     expect(body.code).toBe("VIDEO_RECORDING_ALREADY_STARTED");
-    // The room is enabled idempotently before the claim is attempted;
-    // no Daily recording is started because the client gets 409.
-    expect(mockPatchDailyRoomProperties).toHaveBeenCalled();
+    // The claim is checked before any Daily write.
+    expect(mockPatchDailyRoomProperties).not.toHaveBeenCalled();
   });
 
   it("returns 409 when another start is still pending", async () => {
@@ -246,13 +247,32 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
     expect(res.status).toBe(409);
     expect(body.code).toBe("VIDEO_RECORDING_START_PENDING");
     expect(mockFetchMutation).toHaveBeenCalledTimes(1);
+    expect(mockPatchDailyRoomProperties).not.toHaveBeenCalled();
   });
 
-  it("returns 409 and disables the room when consent flips false before the claim", async () => {
+  it("returns 409 when the student declines before the claim (no Daily write)", async () => {
     mockParticipantAndSession("instructor", liveSession());
     mockFetchMutation.mockRejectedValueOnce(
       new ConvexError({ code: "VIDEO_RECORDING_CONSENT_REQUIRED" })
     );
+
+    const res = await POST(startRequest(), { params });
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("VIDEO_RECORDING_CONSENT_REQUIRED");
+    expect(mockPatchDailyRoomProperties).not.toHaveBeenCalled();
+  });
+
+  it("disables the room when consent flips false between the claim and the PATCH", async () => {
+    mockFetchQuery
+      .mockResolvedValueOnce({
+        role: "instructor",
+        sessionId: "sessions_1",
+        workspaceId: "ws_1",
+      })
+      .mockResolvedValueOnce(liveSession())
+      .mockResolvedValueOnce(liveSession({ recordingConsent: false }));
 
     const res = await POST(startRequest(), { params });
     const body = await res.json();
@@ -269,9 +289,16 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
       "mentorship-sessions_1",
       { enable_recording: false }
     );
+    // Claim then release; no snapshot write.
+    expect(mockFetchMutation).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      { sessionId: "sessions_1", startedAt: 1_700_000_000_000 },
+      { token: "convex-token" }
+    );
   });
 
-  it("returns 502 when the Daily room PATCH fails without claiming a start", async () => {
+  it("returns 502 and releases the claim when the Daily room PATCH fails", async () => {
     mockParticipantAndSession("instructor", liveSession());
     mockPatchDailyRoomProperties.mockRejectedValue(
       new DailyApiError({ statusCode: 500, message: "daily down" })
@@ -282,8 +309,14 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
 
     expect(res.status).toBe(502);
     expect(body.code).toBe("VIDEO_RECORDING_ROOM_PATCH_FAILED");
-    // No claim and no snapshot write, so a retry is still possible.
-    expect(mockFetchMutation).not.toHaveBeenCalled();
+    // The claim (1) is released (2) so a retry is possible.
+    expect(mockFetchMutation).toHaveBeenCalledTimes(2);
+    expect(mockFetchMutation).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      { sessionId: "sessions_1", startedAt: 1_700_000_000_000 },
+      { token: "convex-token" }
+    );
   });
 
   it("still succeeds when the snapshot write fails after a successful PATCH", async () => {

@@ -83,6 +83,7 @@ function renderRecordingHook() {
   return {
     ref: ref as { current: ReturnType<typeof useMidCallRecording> },
     rerender: () => result.rerender(<Probe />),
+    unmount: () => result.unmount(),
   };
 }
 
@@ -322,6 +323,49 @@ describe("useMidCallRecording", () => {
       status: "joined",
     });
     rerender();
+
+    await act(async () => {
+      resolveStart?.({
+        roomName: "mentorship-sessions_1",
+        recordingEnabled: true,
+        recordingStartedAt: 1_700_000_000_000,
+      });
+      await startPromise;
+    });
+
+    expect(mocks.startRecording).not.toHaveBeenCalled();
+    expect(mocks.releaseVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      1_700_000_000_000
+    );
+  });
+
+  it("does not start Daily when the control unmounts mid-request (call leaving)", async () => {
+    let resolveStart:
+      | ((value: {
+          roomName: string;
+          recordingEnabled: boolean;
+          recordingStartedAt: number;
+        }) => void)
+      | null = null;
+    mocks.startVideoRecording.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        })
+    );
+    const { ref, unmount } = renderRecordingHook();
+
+    let startPromise: Promise<void> | null = null;
+    act(() => {
+      startPromise = ref.current.start();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // VideoControls unmounts as soon as the call becomes "leaving".
+    unmount();
 
     await act(async () => {
       resolveStart?.({
