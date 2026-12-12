@@ -286,6 +286,59 @@ describe("useMidCallRecording", () => {
     expect(mocks.startRecording).not.toHaveBeenCalled();
   });
 
+  it("does not start Daily when the call changes while the start request is in flight", async () => {
+    let resolveStart:
+      | ((value: {
+          roomName: string;
+          recordingEnabled: boolean;
+          recordingStartedAt: number;
+        }) => void)
+      | null = null;
+    mocks.startVideoRecording.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        })
+    );
+    const { ref, rerender } = renderRecordingHook();
+
+    let startPromise: Promise<void> | null = null;
+    act(() => {
+      startPromise = ref.current.start();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The user leaves / the workspace moves to another session before
+    // the start route responds.
+    mocks.useVideoCallContext.mockReturnValue({
+      session: {
+        sessionId: "sessions_2",
+        studentId: "clerk_student_1",
+        recordingStartedAt: null,
+        recordingStartClaimedAt: null,
+      },
+      status: "joined",
+    });
+    rerender();
+
+    await act(async () => {
+      resolveStart?.({
+        roomName: "mentorship-sessions_1",
+        recordingEnabled: true,
+        recordingStartedAt: 1_700_000_000_000,
+      });
+      await startPromise;
+    });
+
+    expect(mocks.startRecording).not.toHaveBeenCalled();
+    expect(mocks.releaseVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      1_700_000_000_000
+    );
+  });
+
   it("does not start when the student has not consented", async () => {
     mocks.postVideoConsent.mockResolvedValue({
       recordingConsent: false,

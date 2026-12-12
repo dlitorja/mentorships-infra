@@ -15,7 +15,8 @@ type RecordingStartConvexErrorCode =
   | "VIDEO_UNAUTHORIZED"
   | "VIDEO_SESSION_NOT_FOUND"
   | "VIDEO_FORBIDDEN_NOT_INSTRUCTOR"
-  | "VIDEO_CALL_ENDED";
+  | "VIDEO_CALL_ENDED"
+  | "VIDEO_RECORDING_CONSENT_REQUIRED";
 
 function getRecordingStartConvexErrorCode(
   error: unknown
@@ -30,7 +31,8 @@ function getRecordingStartConvexErrorCode(
       code === "VIDEO_UNAUTHORIZED" ||
       code === "VIDEO_SESSION_NOT_FOUND" ||
       code === "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" ||
-      code === "VIDEO_CALL_ENDED"
+      code === "VIDEO_CALL_ENDED" ||
+      code === "VIDEO_RECORDING_CONSENT_REQUIRED"
     ) {
       return code;
     }
@@ -223,6 +225,41 @@ export async function POST(
       if (code === "VIDEO_CALL_ENDED") {
         return NextResponse.json(
           { error: "This call has already ended", code: "VIDEO_CALL_ENDED" },
+          { status: 409 }
+        );
+      }
+      if (code === "VIDEO_RECORDING_CONSENT_REQUIRED") {
+        // Consent changed between the pre-check and the claim (the
+        // student declined). Undo our room change so recording cannot
+        // start after the decline; the consent route may also PATCH
+        // this, but this keeps the room consistent even if that write
+        // raced us.
+        try {
+          await patchDailyRoomProperties(session.videoRoomName, {
+            enable_recording: false,
+          });
+        } catch (patchErr) {
+          await reportError({
+            source: "api/video/recording/start",
+            error:
+              patchErr instanceof Error
+                ? patchErr
+                : new Error(String(patchErr)),
+            message:
+              "Failed to disable Daily room recording after a consent decline",
+            level: "warn",
+            context: {
+              sessionId: sessionIdTyped,
+              roomName: session.videoRoomName,
+            },
+          });
+        }
+        return NextResponse.json(
+          {
+            error:
+              "Recording needs both participants' consent. Your student has not consented to recording.",
+            code: "VIDEO_RECORDING_CONSENT_REQUIRED",
+          },
           { status: 409 }
         );
       }

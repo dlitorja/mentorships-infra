@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { ConvexError } from "convex/values";
 import { POST } from "./route";
 import { patchDailyRoomProperties, DailyApiError } from "@/lib/daily";
 import { makeRequest } from "tests/unit/api-route-utils";
@@ -245,6 +246,29 @@ describe("POST /api/video/recording/[sessionId]/start", () => {
     expect(res.status).toBe(409);
     expect(body.code).toBe("VIDEO_RECORDING_START_PENDING");
     expect(mockFetchMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 409 and disables the room when consent flips false before the claim", async () => {
+    mockParticipantAndSession("instructor", liveSession());
+    mockFetchMutation.mockRejectedValueOnce(
+      new ConvexError({ code: "VIDEO_RECORDING_CONSENT_REQUIRED" })
+    );
+
+    const res = await POST(startRequest(), { params });
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("VIDEO_RECORDING_CONSENT_REQUIRED");
+    expect(mockPatchDailyRoomProperties).toHaveBeenNthCalledWith(
+      1,
+      "mentorship-sessions_1",
+      { enable_recording: "cloud" }
+    );
+    expect(mockPatchDailyRoomProperties).toHaveBeenNthCalledWith(
+      2,
+      "mentorship-sessions_1",
+      { enable_recording: false }
+    );
   });
 
   it("returns 502 when the Daily room PATCH fails without claiming a start", async () => {

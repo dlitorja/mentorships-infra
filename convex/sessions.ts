@@ -3938,6 +3938,18 @@ export const markRecordingStarted = mutation({
       };
     }
 
+    // Recheck consent at claim time. The route read consent before
+    // PATCHing the Daily room; a student decline can land in between
+    // (the consent route updates this same row). Without this check the
+    // room could be left recording-enabled against a fresh decline.
+    if (session.recordingConsent !== true) {
+      throw new ConvexError({
+        code: "VIDEO_RECORDING_CONSENT_REQUIRED",
+        message:
+          "Recording needs both participants' consent. Your student has not consented to recording.",
+      });
+    }
+
     const now = Date.now();
     const claimedAt = session.recordingStartClaimedAt;
     if (
