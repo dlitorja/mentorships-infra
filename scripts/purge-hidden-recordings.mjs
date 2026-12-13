@@ -89,7 +89,10 @@ function hiddenNames(groups) {
       (a, b) =>
         (a.LastModified?.getTime() ?? 0) - (b.LastModified?.getTime() ?? 0),
     );
-    const latest = sorted[sorted.length - 1];
+    // Prefer B2's explicit current-version flag. If timestamps tie, the
+    // sorted order must never let a marker beat an upload: a false positive
+    // here would make a visible recording look hidden.
+    const latest = versions.find((v) => v.IsLatest) ?? sorted[sorted.length - 1];
     // Delete markers have no Size; upload versions do.
     if (latest?.Size !== undefined) continue;
     if (before && (latest.LastModified ?? new Date(0)) >= before) continue;
@@ -118,25 +121,44 @@ try {
     process.exit(0);
   }
 
-  let deleted = 0;
-  for (const entry of hidden) {
-    const objects = entry.versions
-      .filter((v) => v.VersionId)
-      .map((v) => ({ Key: entry.key, VersionId: v.VersionId }));
-    for (let i = 0; i < objects.length; i += 1000) {
+  async function deleteVersions(key, versions) {
+    let count = 0;
+    for (let i = 0; i < versions.length; i += 1000) {
       const result = await client.send(
         new DeleteObjectsCommand({
           Bucket: bucket,
-          Delete: { Objects: objects.slice(i, i + 1000), Quiet: true },
+          Delete: {
+            Objects: versions.slice(i, i + 1000).map((v) => ({
+              Key: key,
+              VersionId: v.VersionId,
+            })),
+            Quiet: true,
+          },
         }),
       );
       if (result.Errors?.length) {
         throw new Error(
-          `delete failed for ${entry.key}: ${result.Errors[0]?.Code ?? "unknown"}`,
+          `delete failed for ${key}: ${result.Errors[0]?.Code ?? "unknown"}`,
         );
       }
-      deleted += Math.min(1000, objects.length - i);
+      count += Math.min(1000, versions.length - i);
     }
+    return count;
+  }
+
+  let deleted = 0;
+  for (const entry of hidden) {
+    const uploads = entry.versions.filter(
+      (v) => v.VersionId && v.Size !== undefined,
+    );
+    const markers = entry.versions.filter(
+      (v) => v.VersionId && v.Size === undefined,
+    );
+
+    // Uploads first. If that fails, the marker stays, so the recording
+    // remains hidden instead of being accidentally restored.
+    deleted += await deleteVersions(entry.key, uploads);
+    deleted += await deleteVersions(entry.key, markers);
   }
   console.log(
     `Deleted ${deleted} versions across ${hidden.length} hidden names.`,

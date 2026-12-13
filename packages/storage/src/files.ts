@@ -45,7 +45,7 @@ export async function deleteFileVersions(
   const client = getB2Client();
   let keyMarker: string | undefined;
   let versionIdMarker: string | undefined;
-  let deletedVersions = 0;
+  const versions: Array<{ Key: string; VersionId: string; isUpload: boolean }> = [];
 
   do {
     const page = await client.send(
@@ -57,32 +57,50 @@ export async function deleteFileVersions(
       })
     );
 
-    const versions = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
-      .filter((version) => version.Key === key && version.VersionId)
-      .map((version) => ({
-        Key: version.Key as string,
-        VersionId: version.VersionId as string,
-      }));
-
-    for (let i = 0; i < versions.length; i += 1000) {
-      const batch = versions.slice(i, i + 1000);
-      const result = await client.send(
-        new DeleteObjectsCommand({
-          Bucket: bucket,
-          Delete: { Objects: batch, Quiet: true },
-        })
-      );
-      if (result.Errors && result.Errors.length > 0) {
-        throw new Error(
-          `Failed to delete ${result.Errors.length} version(s) of ${key}: ${result.Errors[0]?.Code ?? "unknown"}`
-        );
+    for (const version of [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]) {
+      if (version.Key === key && version.VersionId) {
+        versions.push({
+          Key: version.Key as string,
+          VersionId: version.VersionId,
+          isUpload: "Size" in version,
+        });
       }
-      deletedVersions += batch.length;
     }
 
     keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
     versionIdMarker = page.IsTruncated ? page.NextVersionIdMarker : undefined;
   } while (keyMarker || versionIdMarker);
+
+  const uploads = versions.filter((version) => version.isUpload);
+  const markers = versions.filter((version) => !version.isUpload);
+
+  let deletedVersions = 0;
+  const deleteBatch = async (batch: Array<{ Key: string; VersionId: string }>) => {
+    const result = await client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: {
+          Objects: batch.map(({ Key, VersionId }) => ({ Key, VersionId })),
+          Quiet: true,
+        },
+      })
+    );
+    if (result.Errors && result.Errors.length > 0) {
+      throw new Error(
+        `Failed to delete ${result.Errors.length} version(s) of ${key}: ${result.Errors[0]?.Code ?? "unknown"}`
+      );
+    }
+    deletedVersions += batch.length;
+  };
+
+  // Uploads first. If that fails, the hide marker remains, so the object
+  // stays hidden instead of being resurrected.
+  for (let i = 0; i < uploads.length; i += 1000) {
+    await deleteBatch(uploads.slice(i, i + 1000));
+  }
+  for (let i = 0; i < markers.length; i += 1000) {
+    await deleteBatch(markers.slice(i, i + 1000));
+  }
 
   return { deletedVersions };
 }
