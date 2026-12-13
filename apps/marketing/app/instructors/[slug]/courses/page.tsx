@@ -1,12 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import Link from "next/link";
 import { CourseCard } from "@/components/portals/course-card";
 import { BundleCard } from "@/components/portals/bundle-card";
 import { BaseCard } from "@/components/portals/base-card";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Briefcase, Gift } from "lucide-react";
+import { Briefcase } from "lucide-react";
 import { getPortalBySlug, getAllPortals } from "@/config/instructor-portals";
 import { HOLIDAY_SALE, getSaleDisplay } from "@/config/holiday-sale";
 
@@ -144,29 +141,6 @@ export default async function InstructorCoursesPage({
             </section>
           )}
 
-          {showNeilGraySections && (
-            <section className="mt-12">
-              <Card className="overflow-hidden border-primary/20 bg-gradient-to-br from-primary/5 to-indigo-500/5">
-                <CardHeader className="text-center">
-                  <div className="flex items-center justify-center gap-2 mb-2">
-                    <Gift className="h-6 w-6 text-primary" />
-                    <CardTitle className="text-2xl">Free Mentorship Session</CardTitle>
-                  </div>
-                  <CardDescription className="text-base">
-                    Sign up to potentially be selected for a free one-on-one mentorship session with{" "}
-                    {portal.name}. Sessions may be recorded for educational content.
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="pt-0">
-                  <Button asChild size="lg" className="vibrant-gradient-button w-full text-lg font-semibold">
-                    <Link href={`/free-mentorship?instructor=${slug}`}>
-                      Sign Up for Free Mentorship
-                    </Link>
-                  </Button>
-                </CardContent>
-              </Card>
-            </section>
-          )}
         </div>
       </div>
     </div>
