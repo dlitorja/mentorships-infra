@@ -60,6 +60,13 @@ describe("POST /api/admin/convex/seed-role", () => {
     expect(mocks.convexServerCall).not.toHaveBeenCalled();
   });
 
+  it("returns 502 when the Clerk lookup itself rejects", async () => {
+    mocks.getUser.mockRejectedValue(new Error("clerk unavailable"));
+    const res = await POST();
+    expect(res.status).toBe(502);
+    expect(mocks.convexServerCall).not.toHaveBeenCalled();
+  });
+
   it("returns 409 when a users row already exists", async () => {
     mocks.convexServerCall.mockRejectedValue(
       new Error("Convex HTTP 409 at /users/bootstrap-admin-role: Refusing bootstrap: a users row already exists")
@@ -74,6 +81,9 @@ describe("POST /api/admin/convex/seed-role", () => {
   it("bootstraps with the normalized Clerk email and returns the admin row", async () => {
     const res = await POST();
     expect(res.status).toBe(200);
+    expect(mocks.requireRoleForApi).toHaveBeenCalledWith("admin", {
+      skipConvexAdminCheck: true,
+    });
     expect(mocks.convexServerCall).toHaveBeenCalledWith(
       "/users/bootstrap-admin-role",
       expect.objectContaining({
