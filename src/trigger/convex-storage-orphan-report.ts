@@ -3,6 +3,7 @@ import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s
 import { Resend } from "resend";
 import {
   DEFAULT_ORPHAN_MIN_AGE_DAYS,
+  getB2CredentialsForBucket,
   buildOrphanReportKeys,
   formatBytes,
   selectOrphanCandidates,
@@ -81,13 +82,7 @@ function getB2Client(): S3Client {
   return new S3Client({
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
-    credentials: {
-      accessKeyId: requireEnv("B2_KEY_ID", (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID)),
-      secretAccessKey: requireEnv(
-        "B2_APPLICATION_KEY",
-        (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY)
-      ),
-    },
+    credentials: getB2CredentialsForBucket(getBucket()),
     forcePathStyle: true,
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",

@@ -20,10 +20,8 @@ export type B2Credentials = {
 export function getB2CredentialsForBucket(bucket?: string): B2Credentials {
   const recordingsBucket = process.env.RECORDINGS_BUCKET_NAME?.trim();
   if (bucket && recordingsBucket && bucket === recordingsBucket) {
-    const accessKeyId =
-      process.env.RECORDINGS_B2_KEY_ID || process.env.B2_KEY_ID;
-    const secretAccessKey =
-      process.env.RECORDINGS_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY;
+    const accessKeyId = process.env.RECORDINGS_B2_KEY_ID;
+    const secretAccessKey = process.env.RECORDINGS_B2_APPLICATION_KEY;
     if (accessKeyId && secretAccessKey) {
       return { accessKeyId, secretAccessKey };
     }
@@ -31,10 +29,8 @@ export function getB2CredentialsForBucket(bucket?: string): B2Credentials {
 
   const workspaceBucket = process.env.WORKSPACE_STORAGE_BUCKET_NAME?.trim();
   if (bucket && workspaceBucket && bucket === workspaceBucket) {
-    const accessKeyId =
-      process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID;
-    const secretAccessKey =
-      process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY;
+    const accessKeyId = process.env.WORKSPACE_B2_KEY_ID;
+    const secretAccessKey = process.env.WORKSPACE_B2_APPLICATION_KEY;
     if (accessKeyId && secretAccessKey) {
       return { accessKeyId, secretAccessKey };
     }
