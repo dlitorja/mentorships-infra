@@ -105,6 +105,21 @@ export function usePublicActiveProducts() {
 }
 
 /**
+ * Resolves a single product for checkout by ID, ignoring the public
+ * `isListed` filter. Unlisted instructors still take students by direct
+ * link (D-6), so `checkout?productId=` must resolve their pack without
+ * requiring the instructor to be publicly listed.
+ */
+export function usePurchasableProductById(id: string) {
+  return useQuery({
+    ...convexQuery(api.products.getPurchasableProductById, {
+      id: id as Id<"products">,
+    }),
+    enabled: !!id,
+  });
+}
+
+/**
  * Fetches products for a specific instructor filtered by mentorship type.
  * @param {string} instructorId - The instructor's ID
  * @param {string | undefined} mentorshipType - Optional mentorship type filter ("oneOnOne" | "group")
