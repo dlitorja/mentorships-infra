@@ -19,6 +19,10 @@ const isPublicRoute = createRouteMatcher([
   "/instructors(.*)",
   "/free-mentorship(.*)",
   "/waitlist(.*)",
+  // Crawlers are unauthenticated. Without these the proxy falls through to
+  // auth.protect() and /sitemap.xml + /robots.txt 404 for search engines.
+  "/sitemap.xml",
+  "/robots.txt",
 ]);
 
 const isWebhookRoute = createRouteMatcher([
