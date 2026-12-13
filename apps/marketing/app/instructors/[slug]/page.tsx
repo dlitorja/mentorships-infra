@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Quote, Gift, Instagram, Youtube, Twitter, Globe } from "lucide-react";
+import { Quote, Instagram, Youtube, Twitter, Globe } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { PortfolioGallery } from "@/components/instructors/portfolio-gallery";
@@ -20,7 +19,6 @@ import {
   type PublicInstructorProfile,
   type PublicProduct,
 } from "@/lib/instructors-public";
-import { offersFreeMentorship } from "@/config/free-mentorship";
 
 // The roster lives in Convex and changes without a deploy.
 export const dynamic = "force-dynamic";
@@ -435,27 +433,6 @@ export default async function InstructorProfilePage({
                   )}
                 </div>
 
-                {offersFreeMentorship(slug) && (
-                  <div className="pt-8 border-t border-border">
-                    <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground mb-3">
-                      Free Mentorship
-                    </h2>
-                    <p className="text-white/70 mb-4 text-sm">
-                      Sign up for a free mentorship session. Sessions may be recorded and
-                      uploaded to YouTube.
-                    </p>
-                    <Button
-                      asChild
-                      size="sm"
-                      className="flex items-center gap-2 bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold"
-                    >
-                      <Link href={`/free-mentorship?instructor=${slug}`}>
-                        <Gift className="h-4 w-4" />
-                        Sign Up for Free Session
-                      </Link>
-                    </Button>
-                  </div>
-                )}
               </div>
             </div>
 
