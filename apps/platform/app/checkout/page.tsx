@@ -17,7 +17,12 @@ import { Loader2, Check, CreditCard, Wallet } from "lucide-react";
 import Link from "next/link";
 import { createCheckoutSession, createPayPalCheckoutSession } from "@/lib/queries/api-client";
 import { useCheckoutInstructorBySlug } from "@/lib/queries/convex/use-instructors";
-import { useProductsByInstructorId, usePublicActiveProducts, type Product } from "@/lib/queries/convex/use-products";
+import {
+  useProductsByInstructorId,
+  usePublicActiveProducts,
+  usePurchasableProductById,
+  type Product,
+} from "@/lib/queries/convex/use-products";
 import { Id } from "@/convex/_generated/dataModel";
 import { clsx } from "clsx";
 import { useUser } from "@clerk/nextjs";
@@ -31,8 +36,14 @@ function CheckoutContent(): React.JSX.Element {
   const router = useRouter();
   const instructorSlug = searchParams.get("instructor");
   const mentorshipType = searchParams.get("type"); // "one-on-one" or "group"
+  // Direct product links (ads, course statics, native checkout) pass a
+  // product id instead of an instructor slug. This resolver ignores the
+  // public isListed filter so an unlisted instructor's pack still works.
+  const directProductId = searchParams.get("productId");
 
-  const [selectedProductId, setSelectedProductId] = useState<string>("");
+  const [selectedProductId, setSelectedProductId] = useState<string>(
+    directProductId ?? ""
+  );
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("stripe");
   const { isSignedIn, user } = useUser();
   const [email, setEmail] = useState<string>("");
@@ -59,8 +70,20 @@ function CheckoutContent(): React.JSX.Element {
     error: productsError,
   } = useProductsByInstructorId(instructorId ?? "");
 
+  const {
+    data: directProduct,
+    isLoading: isLoadingDirectProduct,
+    error: directProductError,
+  } = usePurchasableProductById(directProductId ?? "");
+
   const { data: publicProductsData } = usePublicActiveProducts();
-  const sourceProducts: Product[] = instructorId ? (productsData ?? []) : (publicProductsData ?? []);
+  const sourceProducts: Product[] = directProductId
+    ? directProduct
+      ? [directProduct as Product]
+      : []
+    : instructorId
+      ? (productsData ?? [])
+      : (publicProductsData ?? []);
   const allProducts = sourceProducts.filter((p) => p.active);
 
   const productList = mentorshipType
@@ -68,6 +91,12 @@ function CheckoutContent(): React.JSX.Element {
     : allProducts;
 
   const selectedProduct = productList.find((p) => p._id === selectedProductId);
+
+  // Keep the URL-selected product in sync if the query string changes
+  // without a remount (client-side navigation between direct links).
+  useEffect(() => {
+    if (directProductId) setSelectedProductId(directProductId);
+  }, [directProductId]);
 
   useEffect(() => {
     if (user) {
@@ -182,7 +211,11 @@ function CheckoutContent(): React.JSX.Element {
 
   const loading = checkoutMutation.isPending;
 
-  const isLoading = instructorSlug ? (isLoadingInstructor || isLoadingProducts) : isLoadingProducts;
+  const isLoading = directProductId
+    ? isLoadingDirectProduct
+    : instructorSlug
+      ? (isLoadingInstructor || isLoadingProducts)
+      : isLoadingProducts;
   const instructorName = instructor?.name;
 
   const instructorNotFound =
@@ -261,7 +294,34 @@ function CheckoutContent(): React.JSX.Element {
     );
   }
 
-  if (productsError) {
+  const directProductUnavailable =
+    Boolean(directProductId) &&
+    !isLoadingDirectProduct &&
+    (Boolean(directProductError) || !directProduct);
+
+  if (directProductUnavailable) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
+        <Card className="max-w-2xl w-full">
+          <CardHeader>
+            <CardTitle>Checkout</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-muted-foreground">
+              This product isn&apos;t available for checkout. The link may be
+              out of date, or the instructor may have stopped accepting new
+              students.
+            </p>
+            <Button asChild variant="outline">
+              <Link href="/instructors">Browse instructors</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!directProductId && productsError) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
         <Card className="max-w-2xl w-full">
