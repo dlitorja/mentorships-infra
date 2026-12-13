@@ -16,7 +16,7 @@ export async function deleteFile(
   key: string,
   bucket: string = B2_BUCKET_NAME
 ): Promise<void> {
-  const client = getB2Client();
+  const client = getB2Client(bucket);
 
   await client.send(
     new DeleteObjectCommand({
@@ -30,7 +30,7 @@ export async function headFile(
   key: string,
   bucket: string = B2_BUCKET_NAME
 ): Promise<FileMetadata | null> {
-  const client = getB2Client();
+  const client = getB2Client(bucket);
 
   try {
     const response = await client.send(

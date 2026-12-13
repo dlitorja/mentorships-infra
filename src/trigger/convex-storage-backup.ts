@@ -85,10 +85,10 @@ function getB2Client(): S3Client {
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
     credentials: {
-      accessKeyId: requireEnv("B2_KEY_ID", process.env.B2_KEY_ID),
+      accessKeyId: requireEnv("B2_KEY_ID", (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID)),
       secretAccessKey: requireEnv(
         "B2_APPLICATION_KEY",
-        process.env.B2_APPLICATION_KEY
+        (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY)
       ),
     },
     forcePathStyle: true,

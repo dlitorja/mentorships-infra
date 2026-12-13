@@ -37,7 +37,7 @@ export async function listB2Objects(
     continuationToken,
     bucket = B2_BUCKET_NAME,
   } = options;
-  const client = getB2Client();
+  const client = getB2Client(bucket);
 
   const command = new ListObjectsV2Command({
     Bucket: bucket,
