@@ -48,7 +48,7 @@ const monitors = [
       "emit one heartbeat at start (apps/platform/inngest/heartbeat.ts); zero " +
       "in 75m means the scheduler or the Inngest app stopped running, not " +
       "that one job failed. Per-job failures still appear as error logs.",
-    aplQuery: `['${dataset}'] | where event == "cron.heartbeat" and ['context.runtime'] == "inngest" | summarize heartbeats = count()`,
+    aplQuery: `['${dataset}'] | where event == "cron.heartbeat" and context.runtime == "inngest" | summarize heartbeats = count()`,
     operator: "Below",
     threshold: 1,
     intervalMinutes: 60,
@@ -74,7 +74,7 @@ const monitors = [
     description:
       "A new error name in the error stream. Catches a first-seen exception " +
       "class before it reaches the A1/A6 volume thresholds.",
-    aplQuery: `['${dataset}'] | where level == "error" | where isnotempty(['context.errorName']) | project error_name = ['context.errorName']`,
+    aplQuery: `['${dataset}'] | where level == "error" | where isnotempty(context.errorName) | project error_name = tostring(context.errorName)`,
     trackedValue: "error_name",
     lookbackDays: 30,
     backfillDays: 30,

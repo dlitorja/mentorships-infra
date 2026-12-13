@@ -356,9 +356,9 @@ AXIOM_TOKEN=... AXIOM_DATASET=... node scripts/axiom-monitors.mjs --apply
 
 | ID | Name | Type | Query / rule | Frequency / range |
 | --- | --- | --- | --- | --- |
-| A7 | Inngest cron heartbeats stopped | Threshold `Below 1` | `where event == "cron.heartbeat" and ['context.runtime'] == "inngest" \| summarize heartbeats = count()` | every 60m, range 75m |
+| A7 | Inngest cron heartbeats stopped | Threshold `Below 1` | `where event == "cron.heartbeat" and context.runtime == "inngest" \| summarize heartbeats = count()` | every 60m, range 75m |
 | A8 | New log source value | NewValues | `where isnotempty(source) \| project source`, `trackedValue: source` | every 30m, 30-day lookback/backfill |
-| A9 | New error type value | NewValues | `where level == "error" \| project error_name = ['context.errorName']`, `trackedValue: error_name` | every 30m, 30-day lookback/backfill |
+| A9 | New error type value | NewValues | `where level == "error" \| project error_name = tostring(context.errorName)`, `trackedValue: error_name` | every 30m, 30-day lookback/backfill |
 
 Why A7 is one monitor and not four: an event-dataset `count()` with no matching
 events returns `0`, so `Below 1` is a true silence check. A `group by cron`
