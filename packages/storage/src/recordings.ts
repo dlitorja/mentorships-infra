@@ -6,7 +6,7 @@ import {
   getDownloadUrlWithContentDisposition,
   getStreamUrl,
 } from "./downloads";
-import { deleteFile, headFile, type FileMetadata } from "./files";
+import { deleteFileVersions, headFile, type FileMetadata } from "./files";
 import { uploadFromUrl, type UploadFromUrlResult } from "./uploads";
 
 /**
@@ -95,7 +95,7 @@ export async function headRecordingFile(
 /** Delete a recording object from the recordings bucket. */
 export async function deleteRecordingFromB2(key: string): Promise<void> {
   assertRecordingKey(key);
-  await deleteFile(key, getRecordingsBucketName());
+  await deleteFileVersions(key, getRecordingsBucketName());
 }
 
 export { getRecordingsBucketName, RECORDINGS_KEY_PREFIX };
