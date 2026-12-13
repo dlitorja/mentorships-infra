@@ -78,13 +78,100 @@ describe("recording object operations target the recordings bucket", () => {
     expect(downloadCmd.input.ResponseContentDisposition).toContain("Session.mp4");
   });
 
-  it("deletes from the recordings bucket", async () => {
+  it("deletes every version and hide marker for the recording", async () => {
+    sendMock
+      .mockResolvedValueOnce({
+        Versions: [{ Key: KEY, VersionId: "v1" }],
+        DeleteMarkers: [{ Key: KEY, VersionId: "hide-1" }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({ Errors: [] });
+
     await deleteRecordingFromB2(KEY);
-    expect(sendMock).toHaveBeenCalledTimes(1);
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
     expect(sendMock.mock.calls[0][0].input).toMatchObject({
       Bucket: REC_BUCKET,
-      Key: KEY,
+      Prefix: KEY,
     });
+    expect(sendMock.mock.calls[1][0].input).toMatchObject({
+      Bucket: REC_BUCKET,
+      Delete: {
+        Objects: [
+          { Key: KEY, VersionId: "v1" },
+          { Key: KEY, VersionId: "hide-1" },
+        ],
+      },
+    });
+  });
+
+  it("paginates versions and deletes uploads before hide markers", async () => {
+    sendMock
+      .mockResolvedValueOnce({
+        Versions: [{ Key: KEY, VersionId: "v1", Size: 10 }],
+        IsTruncated: true,
+        NextKeyMarker: "next-key",
+        NextVersionIdMarker: "next-version",
+      })
+      .mockResolvedValueOnce({
+        Versions: [{ Key: KEY, VersionId: "v2", Size: 10 }],
+        DeleteMarkers: [{ Key: KEY, VersionId: "hide-1" }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({ Errors: [] })
+      .mockResolvedValueOnce({ Errors: [] });
+
+    await deleteRecordingFromB2(KEY);
+
+    expect(sendMock.mock.calls[1][0].input).toMatchObject({
+      KeyMarker: "next-key",
+      VersionIdMarker: "next-version",
+    });
+    expect(sendMock.mock.calls[2][0].input.Delete.Objects).toEqual([
+      { Key: KEY, VersionId: "v1" },
+      { Key: KEY, VersionId: "v2" },
+    ]);
+    expect(sendMock.mock.calls[3][0].input.Delete.Objects).toEqual([
+      { Key: KEY, VersionId: "hide-1" },
+    ]);
+  });
+
+  it("ignores neighboring keys returned by the prefix scan", async () => {
+    sendMock
+      .mockResolvedValueOnce({
+        Versions: [
+          { Key: `${KEY}-neighbor`, VersionId: "neighbor-v1", Size: 10 },
+          { Key: KEY, VersionId: "v1", Size: 10 },
+        ],
+        DeleteMarkers: [{ Key: KEY, VersionId: "hide-1" }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({ Errors: [] })
+      .mockResolvedValueOnce({ Errors: [] });
+
+    await deleteRecordingFromB2(KEY);
+
+    expect(sendMock.mock.calls[1][0].input.Delete.Objects).toEqual([
+      { Key: KEY, VersionId: "v1" },
+    ]);
+    expect(sendMock.mock.calls[2][0].input.Delete.Objects).toEqual([
+      { Key: KEY, VersionId: "hide-1" },
+    ]);
+  });
+
+  it("leaves the hide marker when upload deletion fails", async () => {
+    sendMock
+      .mockResolvedValueOnce({
+        Versions: [{ Key: KEY, VersionId: "v1", Size: 10 }],
+        DeleteMarkers: [{ Key: KEY, VersionId: "hide-1" }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({
+        Errors: [{ Code: "InternalError", Key: KEY, VersionId: "v1" }],
+      });
+
+    await expect(deleteRecordingFromB2(KEY)).rejects.toThrow(/Failed to delete/);
+    expect(sendMock).toHaveBeenCalledTimes(2);
   });
 
   it("HEADs the recording in the recordings bucket", async () => {
