@@ -1,4 +1,9 @@
-import { DeleteObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  HeadObjectCommand,
+  ListObjectVersionsCommand,
+} from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { getB2Client, B2_BUCKET_NAME } from "./client";
 
@@ -24,6 +29,62 @@ export async function deleteFile(
       Key: key,
     })
   );
+}
+
+/**
+ * Deletes every version of an exact key, including hide markers.
+ *
+ * B2 buckets are versioned; `DeleteObject` without a `VersionId` only adds
+ * a hide marker and keeps the bytes billable. Callers that mean "permanently
+ * delete" (retention purges, recording deletion) must use this instead.
+ */
+export async function deleteFileVersions(
+  key: string,
+  bucket: string = B2_BUCKET_NAME
+): Promise<{ deletedVersions: number }> {
+  const client = getB2Client();
+  let keyMarker: string | undefined;
+  let versionIdMarker: string | undefined;
+  let deletedVersions = 0;
+
+  do {
+    const page = await client.send(
+      new ListObjectVersionsCommand({
+        Bucket: bucket,
+        Prefix: key,
+        KeyMarker: keyMarker,
+        VersionIdMarker: versionIdMarker,
+      })
+    );
+
+    const versions = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
+      .filter((version) => version.Key === key && version.VersionId)
+      .map((version) => ({
+        Key: version.Key as string,
+        VersionId: version.VersionId as string,
+      }));
+
+    for (let i = 0; i < versions.length; i += 1000) {
+      const batch = versions.slice(i, i + 1000);
+      const result = await client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: { Objects: batch, Quiet: true },
+        })
+      );
+      if (result.Errors && result.Errors.length > 0) {
+        throw new Error(
+          `Failed to delete ${result.Errors.length} version(s) of ${key}: ${result.Errors[0]?.Code ?? "unknown"}`
+        );
+      }
+      deletedVersions += batch.length;
+    }
+
+    keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
+    versionIdMarker = page.IsTruncated ? page.NextVersionIdMarker : undefined;
+  } while (keyMarker || versionIdMarker);
+
+  return { deletedVersions };
 }
 
 export async function headFile(

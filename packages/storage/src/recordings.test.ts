@@ -78,12 +78,30 @@ describe("recording object operations target the recordings bucket", () => {
     expect(downloadCmd.input.ResponseContentDisposition).toContain("Session.mp4");
   });
 
-  it("deletes from the recordings bucket", async () => {
+  it("deletes every version and hide marker for the recording", async () => {
+    sendMock
+      .mockResolvedValueOnce({
+        Versions: [{ Key: KEY, VersionId: "v1" }],
+        DeleteMarkers: [{ Key: KEY, VersionId: "hide-1" }],
+        IsTruncated: false,
+      })
+      .mockResolvedValueOnce({ Errors: [] });
+
     await deleteRecordingFromB2(KEY);
-    expect(sendMock).toHaveBeenCalledTimes(1);
+
+    expect(sendMock).toHaveBeenCalledTimes(2);
     expect(sendMock.mock.calls[0][0].input).toMatchObject({
       Bucket: REC_BUCKET,
-      Key: KEY,
+      Prefix: KEY,
+    });
+    expect(sendMock.mock.calls[1][0].input).toMatchObject({
+      Bucket: REC_BUCKET,
+      Delete: {
+        Objects: [
+          { Key: KEY, VersionId: "v1" },
+          { Key: KEY, VersionId: "hide-1" },
+        ],
+      },
     });
   });
 
