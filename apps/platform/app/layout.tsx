@@ -15,6 +15,24 @@ import "./globals.css";
 
 const inter = Inter({ subsets: ["latin"] });
 
+/**
+ * Umami pageview analytics for the platform app.
+ *
+ * The script is served from the self-hosted Umami instance and is
+ * deliberately a plain deferred script (not next/script) so the tag
+ * matches the documented install snippet exactly. The website id is the
+ * public "Mentorships Platform" site id, not a secret.
+ */
+function UmamiAnalytics() {
+  return (
+    <script
+      defer
+      src="https://analytics.huckleberry.art/script.js"
+      data-website-id="61e37df7-e540-44ad-a6d8-3a586f171611"
+    />
+  );
+}
+
 // Placeholder key used for build-time only (excluded from validation)
 const BUILD_TIME_PLACEHOLDER_KEY = "pk_test_placeholder_for_build_time_only";
 
@@ -44,6 +62,9 @@ export default function RootLayout({
   if (isBuildTime) {
     return (
       <html lang="en" className="bg-background dark">
+        <head>
+          <UmamiAnalytics />
+        </head>
         <body className={`${inter.className} antialiased bg-background text-foreground`}>
           <ConvexClientProvider skipClerk={true}>
             <QueryProvider>
@@ -63,6 +84,9 @@ export default function RootLayout({
 
   return (
     <html lang="en" className="bg-background dark">
+      <head>
+        <UmamiAnalytics />
+      </head>
       <body className={`${inter.className} antialiased bg-background text-foreground`}>
         <ClerkProvider
           publishableKey={clerkPublishableKey}
