@@ -30,6 +30,7 @@ describe("mapWorkingHoursToPeriods", () => {
         { start: "13:00", end: "17:00" },
       ],
       3: [{ start: "10:00", end: "10:00" }],
+      4: [{ start: "09:60", end: "17:00" }],
       5: [{ start: "09:00", end: "17:00" }],
     });
 

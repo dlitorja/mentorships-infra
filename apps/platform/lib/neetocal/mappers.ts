@@ -77,17 +77,22 @@ const WEEKDAYS: Record<0 | 1 | 2 | 3 | 4 | 5 | 6, string> = {
 
 const MAX_BLOCKED_RANGE_DAYS = 366;
 
-/** "09:00" → "09:00 AM"; "00:00" → "12:00 AM"; "23:59" → "11:59 PM". */
-export function toVendorTime(value: string): string {
+function parseHHMM(value: string): { hours: number; minutes: number } | null {
   const match = /^(\d{2}):(\d{2})$/.exec(value);
-  if (!match) {
-    throw new RangeError(`Invalid HH:MM time: ${value}`);
-  }
+  if (!match) return null;
   const hours = Number(match[1]);
   const minutes = Number(match[2]);
-  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+  return { hours, minutes };
+}
+
+/** "09:00" → "09:00 AM"; "00:00" → "12:00 AM"; "23:59" → "11:59 PM". */
+export function toVendorTime(value: string): string {
+  const parsed = parseHHMM(value);
+  if (!parsed) {
     throw new RangeError(`Invalid HH:MM time: ${value}`);
   }
+  const { hours, minutes } = parsed;
   const suffix = hours >= 12 ? "PM" : "AM";
   const hour12 = hours % 12 === 0 ? 12 : hours % 12;
   return `${String(hour12).padStart(2, "0")}:${String(minutes).padStart(2, "0")} ${suffix}`;
@@ -128,7 +133,12 @@ export function mapWorkingHoursToPeriods(
     const intervals = workingHours[key] ?? [];
     for (const interval of intervals) {
       if (!interval?.start || !interval?.end) continue;
-      if (interval.start >= interval.end) continue;
+      const start = parseHHMM(interval.start);
+      const end = parseHHMM(interval.end);
+      if (!start || !end) continue;
+      if (start.hours * 60 + start.minutes >= end.hours * 60 + end.minutes) {
+        continue;
+      }
       periods.push({
         wday: WEEKDAYS[key],
         start_time: toVendorTime(interval.start),

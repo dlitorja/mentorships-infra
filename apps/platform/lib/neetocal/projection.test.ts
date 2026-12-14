@@ -4,6 +4,7 @@ import {
   MAX_PROJECTION_ATTEMPTS,
   projectionRetryDelayMs,
   shouldRetryProjection,
+  type ProjectionState,
 } from "./projection";
 
 describe("projection state machine", () => {
@@ -23,7 +24,7 @@ describe("projection state machine", () => {
   });
 
   it("retries a transient failure until the cap", () => {
-    let state = { status: "pending" as const, attempts: 0 };
+    let state: ProjectionState = { status: "pending", attempts: 0 };
     for (let i = 0; i < MAX_PROJECTION_ATTEMPTS; i++) {
       expect(shouldRetryProjection(state)).toBe(true);
       state = applyProjectionOutcome(state, "retryable");
