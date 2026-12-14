@@ -98,9 +98,11 @@ export function SessionPackEditorDialog({
         expiresAt: accessReviewDate || null,
         expectedTotalSessions: pack.totalSessions,
         expectedRemainingSessions: pack.remainingSessions,
-        expectedExpiresAt: pack.expiresAt
-          ? dateInputToUtcMillis(toDateInputValue(pack.expiresAt))
-          : null,
+        expectedExpiresAt: pack.expiresAt === null
+          ? null
+          : typeof pack.expiresAt === "number"
+            ? pack.expiresAt
+            : Date.parse(pack.expiresAt),
         reason: reason.trim(),
       });
     },
