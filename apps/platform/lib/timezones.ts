@@ -26,6 +26,18 @@ export function detectClientTimezone(): string | null {
 }
 
 /**
+ * Build the `/api/auth/sync` URL with the browser-detected timezone attached
+ * (HUC-75) so the first authenticated sync can seed `users.timeZone` without
+ * a manual "Set Your Timezone" prompt.
+ */
+export function buildAuthSyncUrl(
+  timeZone: string | null = detectClientTimezone()
+): string {
+  if (!timeZone) return "/api/auth/sync";
+  return `/api/auth/sync?timeZone=${encodeURIComponent(timeZone)}`;
+}
+
+/**
  * Curated fallback list for runtimes that don't expose
  * `Intl.supportedValuesOf("timeZone")` (old browsers, locked-down
  * WebViews, some test harnesses). Covers major population centres and

@@ -559,6 +559,21 @@ export const syncUser = mutation({
     const email = identity.email;
     if (!email) throw new Error("User email not found in auth identity");
 
+    // HUC-75: capture the browser-detected IANA timezone on the first
+    // authenticated sync so a brand-new user has a timezone without being
+    // sent to the Settings/Set Your Timezone prompt. Ignore malformed values
+    // and never overwrite a timezone the user already saved.
+    const requestedTimeZone = (() => {
+      const trimmed = args.timeZone?.trim();
+      if (!trimmed || trimmed.length > 64) return undefined;
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: trimmed }).format(new Date());
+        return trimmed;
+      } catch {
+        return undefined;
+      }
+    })();
+
     // Greptile P1 #11 (PR #904 follow-up): normalize the email
     // before the by_email lookup. `bootstrapAdminRoleOnce` (and
     // `migrateUser`) persist emails in lowercased+trimmed form so
@@ -646,7 +661,7 @@ export const syncUser = mutation({
         ...(shouldClaimClerkId ? { clerkId: identity.subject } : {}),
         firstName: args.firstName ?? existingByEmail.firstName,
         lastName: args.lastName ?? existingByEmail.lastName,
-        timeZone: args.timeZone ?? existingByEmail.timeZone,
+        timeZone: existingByEmail.timeZone ?? requestedTimeZone,
       };
 
       // Harden role updates: prevent privilege escalation from
@@ -758,7 +773,7 @@ export const syncUser = mutation({
           : { clerkId: identity.subject }),
         firstName: args.firstName ?? existingByIdentity.firstName,
         lastName: args.lastName ?? existingByIdentity.lastName,
-        timeZone: args.timeZone ?? existingByIdentity.timeZone,
+        timeZone: existingByIdentity.timeZone ?? requestedTimeZone,
       });
       return await ctx.db.get(existingByIdentity._id);
     }
@@ -794,7 +809,7 @@ export const syncUser = mutation({
       firstName: args.firstName,
       lastName: args.lastName,
       role: insertRole,
-      timeZone: args.timeZone,
+      timeZone: requestedTimeZone,
     });
 
     const inserted = await ctx.db.get(id);

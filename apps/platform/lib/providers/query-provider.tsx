@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { useConvexAuth } from "convex/react";
 import { useEffect, useRef, useState } from "react";
+import { buildAuthSyncUrl } from "@/lib/timezones";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
 
@@ -108,7 +109,7 @@ function AuthDrivenInvalidator({ queryClient }: { queryClient: QueryClient }) {
     // that flips `isAuthenticated` will retry (we reset on
     // sign-out, and a hard reload gives us a fresh ref with
     // `lastSyncedRef.current === false`).
-    fetch("/api/auth/sync", { method: "GET", credentials: "same-origin" })
+    fetch(buildAuthSyncUrl(), { method: "GET", credentials: "same-origin" })
       .then(async (res) => {
         if (!res.ok) {
           const text = await res.text().catch(() => "");
