@@ -21,6 +21,7 @@ import { Loader2, Minus, Plus, Calendar, ChevronRight, Search, ArrowUpDown, Aler
 import { ApiRoutes } from "@/lib/routes";
 import { ApiFetchError, apiFetch, updateSessionPack } from "@/lib/queries/api-client";
 import { sessionPackStatusLabel } from "@/lib/session-pack-status";
+import { formatAccessReviewDate } from "@/lib/format-date";
 import { ClerkUserIdCell } from "@/components/admin/clerk-user-id-cell";
 import { getClerkDashboardUserUrl } from "@/lib/clerk-dashboard-url";
 
@@ -472,7 +473,7 @@ export default function InstructorStudentsPage() {
 
                   {student.expiresAt && (
                     <div className="mt-3 text-sm text-muted-foreground">
-                      Access review: {new Date(student.expiresAt).toLocaleDateString()}
+                      Access review: {formatAccessReviewDate(student.expiresAt)}
                     </div>
                   )}
                 </CardContent>

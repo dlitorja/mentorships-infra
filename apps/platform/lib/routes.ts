@@ -33,6 +33,7 @@ export const ApiRoutes = {
   // Admin students
   adminStudents: "/api/admin/students",
   adminStudentSessions: (userId: string) => `/api/admin/students/${encodeURIComponent(userId)}/sessions`,
+  adminPack: (packId: string) => `/api/admin/packs/${encodeURIComponent(packId)}`,
   adminStudentsInvite: "/api/admin/students/invite",
   adminStudentsOnboard: "/api/admin/students/onboard",
   adminStudentsOnboardPreview: "/api/admin/students/onboard/preview",

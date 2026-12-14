@@ -137,6 +137,15 @@ crons.interval(
   {}
 );
 
+// NeetoCal webhook bodies can contain student PII. Clear them 30 days after
+// receipt; the body hash and classification remain for idempotency/health.
+crons.interval(
+  "purge-neetocal-webhook-payloads",
+  { hours: 24 },
+  internal.neetocal.purgeExpiredRawPayloads,
+  {}
+);
+
 crons.interval(
   "audit-video-room-name-drift",
   { hours: 6 },

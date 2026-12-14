@@ -563,6 +563,8 @@ export const getAllStudentSessionsWithInstructor = query({
             workspaceByInstructorId.get(session.instructorId)?._id ??
             null,
           remainingSessions: sessionPack?.remainingSessions ?? null,
+          totalSessions: sessionPack?.totalSessions ?? null,
+          expiresAt: sessionPack?.expiresAt ?? null,
         };
       })
     );

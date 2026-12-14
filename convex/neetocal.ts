@@ -1,0 +1,207 @@
+import { internalMutation, internalQuery } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { v } from "convex/values";
+
+/**
+ * NeetoCal webhook ledger (P1 scaffold).
+ *
+ * B2 boundary: this module records and classifies vendor deliveries. It does
+ * not create, patch, cancel, or complete sessions. Session writes arrive in a
+ * later phase, after the P0 payload capture proves the correlation field.
+ *
+ * Idempotency is the raw-body hash plus the vendor event id when present. Two
+ * concurrent deliveries of the same body cannot both insert: the read and
+ * insert run in one Convex transaction.
+ */
+
+const neetocalEventStatus = v.union(
+  v.literal("received"),
+  v.literal("processed"),
+  v.literal("quarantined"),
+  v.literal("failed")
+);
+
+/**
+ * Raw vendor payloads can contain student PII (name, email, form answers).
+ * Keep them long enough to debug a delivery, then clear the body. The body
+ * hash and classification stay so idempotency and health still work.
+ */
+export const RAW_PAYLOAD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const recordWebhookEvent = internalMutation({
+  args: {
+    providerEventId: v.optional(v.string()),
+    bodyHash: v.string(),
+    type: v.string(),
+    bookingSid: v.optional(v.string()),
+    receivedAt: v.number(),
+    signatureValid: v.boolean(),
+    rawPayload: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const byHash = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_bodyHash", (q) => q.eq("bodyHash", args.bodyHash))
+      .first();
+    if (byHash) {
+      return {
+        duplicate: true as const,
+        id: byHash._id,
+        status: byHash.status,
+      };
+    }
+
+    if (args.providerEventId) {
+      const byProviderId = await ctx.db
+        .query("neetocalWebhookEvents")
+        .withIndex("by_providerEventId", (q) =>
+          q.eq("providerEventId", args.providerEventId)
+        )
+        .first();
+      if (byProviderId) {
+        return {
+          duplicate: true as const,
+          id: byProviderId._id,
+          status: byProviderId.status,
+        };
+      }
+    }
+
+    const id = await ctx.db.insert("neetocalWebhookEvents", {
+      providerEventId: args.providerEventId,
+      bodyHash: args.bodyHash,
+      type: args.type,
+      bookingSid: args.bookingSid,
+      receivedAt: args.receivedAt,
+      signatureValid: args.signatureValid,
+      status: "received",
+      rawPayload: args.rawPayload,
+      rawPayloadRetainUntil: args.receivedAt + RAW_PAYLOAD_RETENTION_MS,
+    });
+
+    return { duplicate: false as const, id, status: "received" as const };
+  },
+});
+
+export const markWebhookEvent = internalMutation({
+  args: {
+    id: v.id("neetocalWebhookEvents"),
+    status: neetocalEventStatus,
+    error: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.id);
+    if (!row) return { updated: false };
+
+    await ctx.db.patch(args.id, {
+      status: args.status,
+      processedAt: Date.now(),
+      ...(args.error ? { error: args.error.slice(0, 500) } : {}),
+    });
+
+    return { updated: true };
+  },
+});
+
+/**
+ * Clears expired raw payloads in bounded batches. Idempotent: already-purged
+ * rows have no retain-until value, so the index range skips them.
+ */
+export const purgeExpiredRawPayloads = internalMutation({
+  args: {
+    now: v.optional(v.number()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const now = args.now ?? Date.now();
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
+
+    const rows = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_rawPayloadRetainUntil", (q) =>
+        q.gte("rawPayloadRetainUntil", 0).lt("rawPayloadRetainUntil", now)
+      )
+      .take(limit);
+
+    let purged = 0;
+    for (const row of rows) {
+      if (!row.rawPayload) continue;
+      await ctx.db.patch(row._id, {
+        rawPayload: "",
+        rawPayloadPurgedAt: now,
+        rawPayloadRetainUntil: undefined,
+      });
+      purged += 1;
+    }
+
+    // If rows are still due, schedule the next bounded batch so a
+    // backlog cannot outgrow the daily cadence and keep student PII
+    // past the 30-day promise. The follow-up query sees the rows just
+    // purged as no longer due, so an empty backlog does not reschedule.
+    const remaining = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_rawPayloadRetainUntil", (q) =>
+        q.gte("rawPayloadRetainUntil", 0).lt("rawPayloadRetainUntil", now)
+      )
+      .take(1);
+    const scheduledMore = remaining.length > 0 && purged > 0;
+    if (scheduledMore) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.neetocal.purgeExpiredRawPayloads,
+        {}
+      );
+    }
+
+    return { purged, scanned: rows.length, scheduledMore };
+  },
+});
+
+/**
+ * Health read for the scaffold. Bounded: never scans the whole ledger.
+ */
+export const getWebhookHealth = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const latest = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_receivedAt")
+      .order("desc")
+      .take(1);
+
+    const quarantined = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_status_receivedAt", (q) => q.eq("status", "quarantined"))
+      .order("desc")
+      .take(25);
+
+    const last = latest[0] ?? null;
+
+    return {
+      lastEvent: last
+        ? {
+            id: last._id,
+            type: last.type,
+            status: last.status,
+            receivedAt: last.receivedAt,
+            processedAt: last.processedAt ?? null,
+          }
+        : null,
+      recentQuarantinedCount: quarantined.length,
+      recentQuarantinedCapped: quarantined.length === 25,
+    };
+  },
+});
+
+/** Admin/ops read for a later phase; bounded for scaffold use. */
+export const listRecentWebhookEvents = internalQuery({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.limit ?? 20, 1), 100);
+    return await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_receivedAt")
+      .order("desc")
+      .take(limit);
+  },
+});

@@ -11,4 +11,16 @@ export const POSTHOG_FLAGS = {
    * billing, or fulfilment.
    */
   dashboardInstructorListHint: "dashboard-instructor-list-hint",
+
+  /**
+   * NeetoCal integration phases. Each is a separate PostHog flag so a phase
+   * can be enabled in staging (default on) while production defaults off.
+   * Every write path also requires the NEETOCAL_* environment kill switch.
+   */
+  neetocalP1Scaffold: "neetocal-p1-scaffold",
+  neetocalSync: "neetocal-sync",
+  neetocalBookingWrite: "neetocal-booking-write",
+  neetocalBookingRead: "neetocal-booking-read",
+  neetocalWebhooks: "neetocal-webhooks",
+  neetocalBookingEnabled: "neetocal-booking-enabled",
 } as const;
