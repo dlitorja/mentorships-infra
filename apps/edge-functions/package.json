@@ -16,11 +16,11 @@
     "aws4fetch": "^1.0.20",
     "inngest": "4.14.0",
     "stripe": "17.7.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240806.0",
     "typescript": "5.9.3",
-    "wrangler": "^4.127.1"
+    "wrangler": "^4.173.1"
   }
 }

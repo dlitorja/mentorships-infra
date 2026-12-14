@@ -11,7 +11,7 @@
     "test": "cd ../.. && vitest --config vitest.config.mjs --run packages/security/src"
   },
   "dependencies": {
-    "zod": "^4.1.13"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
