@@ -37,6 +37,7 @@ function statusForConvexError(code: string | undefined): number {
   switch (code) {
     case "SESSION_PACK_EDIT_CONFLICT":
     case "SESSION_PACK_REFUNDED":
+    case "SESSION_PACK_SEAT_RELEASED":
       return 409;
     case "SESSION_PACK_INVALID_VALUE":
       return 400;
