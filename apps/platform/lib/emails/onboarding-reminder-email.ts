@@ -24,6 +24,11 @@ export type OnboardingReminderEmailArgs = {
   /** 1-indexed for human copy ("reminder 2 of 3") */
   reminderNumber: number;
   maxReminders: number;
+  /**
+   * HUC-107: students with no questionnaire row must not be told their
+   * draft is saved. Defaults to true (the draft-inactivity path).
+   */
+  hasDraft?: boolean;
 };
 
 export type OnboardingReminderEmail = {
@@ -58,12 +63,17 @@ export function buildOnboardingReminderEmail(
       ? "Finish your mentorship onboarding"
       : `Reminder ${args.reminderNumber} of ${args.maxReminders}: finish your mentorship onboarding`;
 
+  const hasDraft = args.hasDraft !== false;
+  const followUpText = hasDraft
+    ? `This is reminder ${args.reminderNumber} of ${args.maxReminders} — your draft is still saved, just one click away from being submitted.`
+    : `This is reminder ${args.reminderNumber} of ${args.maxReminders} — you haven't started yet, and your answers are saved as you go.`;
+
   const text = [
     `Hi ${greetingName},`,
     "",
     args.reminderNumber === 1
       ? "Your instructor is waiting for your answers before your first call."
-      : `This is reminder ${args.reminderNumber} of ${args.maxReminders} — your draft is still saved, just one click away from being submitted.`,
+      : followUpText,
     "",
     "Tell them about your goals and inspirations, and share a few examples of your recent work. It takes about 5 minutes.",
     "",
@@ -79,7 +89,7 @@ export function buildOnboardingReminderEmail(
     ${
       args.reminderNumber === 1
         ? `<p>Your instructor is waiting for your answers before your first call.</p>`
-        : `<p>This is reminder ${args.reminderNumber} of ${args.maxReminders} &mdash; your draft is still saved, just one click away from being submitted.</p>`
+        : `<p>${hasDraft ? `This is reminder ${args.reminderNumber} of ${args.maxReminders} &mdash; your draft is still saved, just one click away from being submitted.` : `This is reminder ${args.reminderNumber} of ${args.maxReminders} &mdash; you haven't started yet, and your answers are saved as you go.`}</p>`
     }
     <p>Tell them about your goals and inspirations, and share a few examples of your recent work. It takes about 5 minutes.</p>
     <p><a href="${safeUrl}">Continue your questionnaire</a></p>
