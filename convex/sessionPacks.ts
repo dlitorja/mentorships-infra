@@ -764,11 +764,40 @@ export const adminUpdatePackDetails = mutation({
           ? "active"
           : pack.status;
 
+    // Reactivating a pack whose seat was already released would report
+    // success while the student has no workspace and the released
+    // capacity is still available for sale. Reject it instead; a new
+    // pack (or an explicit seat re-reservation) is the safe path.
+    if (status === "active" && pack.status !== "active") {
+      const seat = await ctx.db
+        .query("seatReservations")
+        .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", pack._id))
+        .first();
+      if (seat?.status === "released") {
+        throw new ConvexError({
+          code: "SESSION_PACK_SEAT_RELEASED",
+          message:
+            "This pack's seat was released when it expired. Create a new pack or re-reserve a seat instead of adding sessions here.",
+        });
+      }
+    }
+
+    // Persist purchase provenance before the size changes. The size
+    // fallback in `packProductFields` matches on the pack's current
+    // `totalSessions`, so it must run before the new value is written;
+    // otherwise a legacy pack can lose its product/mentorship-type match
+    // and a later refund restores the wrong inventory.
+    const productFields =
+      args.totalSessions !== pack.totalSessions
+        ? await packProductFields(ctx, pack)
+        : {};
+
     await ctx.db.patch(args.id, {
       totalSessions: args.totalSessions,
       remainingSessions: args.remainingSessions,
       expiresAt: args.expiresAt === null ? undefined : args.expiresAt,
       status,
+      ...productFields,
     });
 
     await writeAuditLog(ctx, {

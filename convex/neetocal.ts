@@ -1,4 +1,5 @@
 import { internalMutation, internalQuery } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 
 /**
@@ -133,7 +134,26 @@ export const purgeExpiredRawPayloads = internalMutation({
       purged += 1;
     }
 
-    return { purged, scanned: rows.length };
+    // If rows are still due, schedule the next bounded batch so a
+    // backlog cannot outgrow the daily cadence and keep student PII
+    // past the 30-day promise. The follow-up query sees the rows just
+    // purged as no longer due, so an empty backlog does not reschedule.
+    const remaining = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_rawPayloadRetainUntil", (q) =>
+        q.gte("rawPayloadRetainUntil", 0).lt("rawPayloadRetainUntil", now)
+      )
+      .take(1);
+    const scheduledMore = remaining.length > 0 && purged > 0;
+    if (scheduledMore) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.neetocal.purgeExpiredRawPayloads,
+        {}
+      );
+    }
+
+    return { purged, scanned: rows.length, scheduledMore };
   },
 });
 
