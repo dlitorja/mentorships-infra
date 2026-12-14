@@ -1,6 +1,9 @@
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { isAdminUser } from "./admin";
+import { writeAuditLog } from "./auditLog";
 
 /**
  * NeetoCal webhook ledger (P1 scaffold).
@@ -203,5 +206,106 @@ export const listRecentWebhookEvents = internalQuery({
       .withIndex("by_receivedAt")
       .order("desc")
       .take(limit);
+  },
+});
+
+async function requireAdmin(
+  ctx: QueryCtx | MutationCtx,
+  subject: string
+): Promise<void> {
+  if (!(await isAdminUser(ctx, subject))) {
+    throw new Error("Forbidden: Admin role required");
+  }
+}
+
+const adminStatusFilter = v.union(
+  v.literal("received"),
+  v.literal("processed"),
+  v.literal("quarantined"),
+  v.literal("failed")
+);
+
+/**
+ * Admin/ops ledger read. Sanitized: never returns rawPayload, bodyHash, or
+ * the webhook secret. Raw payloads may contain student PII.
+ */
+export const listWebhookEventsForAdmin = query({
+  args: {
+    status: v.optional(adminStatusFilter),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+    await requireAdmin(ctx, identity.subject);
+
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), 100);
+    const rows = args.status
+      ? await ctx.db
+          .query("neetocalWebhookEvents")
+          .withIndex("by_status_receivedAt", (q) => q.eq("status", args.status!))
+          .order("desc")
+          .take(limit)
+      : await ctx.db
+          .query("neetocalWebhookEvents")
+          .withIndex("by_receivedAt")
+          .order("desc")
+          .take(limit);
+
+    return rows.map((row) => ({
+      id: row._id,
+      providerEventId: row.providerEventId ?? null,
+      type: row.type,
+      status: row.status,
+      bookingSid: row.bookingSid ?? null,
+      receivedAt: row.receivedAt,
+      processedAt: row.processedAt ?? null,
+      signatureValid: row.signatureValid,
+      error: row.error ?? null,
+      rawPayloadPurgedAt: row.rawPayloadPurgedAt ?? null,
+    }));
+  },
+});
+
+/**
+ * P1 ops action: put a quarantined/failed delivery back into `received` so a
+ * later phase's mapper can process it. This does not write sessions.
+ */
+export const requeueWebhookEventForAdmin = mutation({
+  args: {
+    id: v.id("neetocalWebhookEvents"),
+    note: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+    await requireAdmin(ctx, identity.subject);
+
+    const row = await ctx.db.get(args.id);
+    if (!row) throw new Error("Webhook event not found");
+    if (row.status !== "quarantined" && row.status !== "failed") {
+      throw new Error("Only quarantined or failed events can be requeued");
+    }
+
+    await ctx.db.patch(args.id, {
+      status: "received",
+      processedAt: undefined,
+    });
+
+    await writeAuditLog(ctx, {
+      actorId: identity.subject,
+      actorRole: "admin",
+      action: "neetocal_webhook_requeue",
+      targetType: "neetocalWebhookEvent",
+      targetId: args.id,
+      details: args.note?.slice(0, 500) || "Requeued NeetoCal webhook event",
+      metadata: {
+        previousStatus: row.status,
+        type: row.type,
+        bookingSid: row.bookingSid ?? null,
+      },
+    });
+
+    return { requeued: true as const, id: args.id };
   },
 });
