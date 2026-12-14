@@ -9,6 +9,7 @@ import { restoreInventoryForPack } from "./lib/inventory";
 import { packProductFields } from "./lib/sessionPackProduct";
 import { migrateNotificationsForUser } from "./notificationsCenter";
 import { writeAuditLog } from "./auditLog";
+import { isAdminUser } from "./admin";
 
 /** Returns a session pack by its ID, or null if not authenticated. */
 export const getSessionPackById = query({
@@ -668,18 +669,18 @@ export const adminUpdatePackDetails = mutation({
     expiresAt: v.union(v.number(), v.null()),
     expectedTotalSessions: v.number(),
     expectedRemainingSessions: v.number(),
+    expectedExpiresAt: v.union(v.number(), v.null()),
     reason: v.string(),
   },
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
 
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
-      .first();
-    if (user?.role !== "admin") {
-      throw new Error("Forbidden: admin role required");
+    // Reuse the canonical admin gate: it checks both `users.userId` and
+    // `users.clerkId`, so a linked row whose Clerk subject differs from its
+    // internal userId still authorizes correctly.
+    if (!(await isAdminUser(ctx, identity.subject))) {
+      throw new Error("Forbidden: Admin role required");
     }
 
     const pack = await ctx.db.get(args.id);
@@ -709,7 +710,8 @@ export const adminUpdatePackDetails = mutation({
 
     if (
       pack.totalSessions !== args.expectedTotalSessions ||
-      pack.remainingSessions !== args.expectedRemainingSessions
+      pack.remainingSessions !== args.expectedRemainingSessions ||
+      (pack.expiresAt ?? null) !== args.expectedExpiresAt
     ) {
       throw new ConvexError({
         code: "SESSION_PACK_EDIT_CONFLICT",
@@ -745,13 +747,22 @@ export const adminUpdatePackDetails = mutation({
       });
     }
 
-    const status = args.remainingSessions === 0
-      ? pack.status === "active" || pack.status === "depleted"
-        ? "depleted"
-        : pack.status
-      : pack.status === "depleted" || pack.status === "expired"
-        ? "active"
-        : pack.status;
+    const countsChanged =
+      args.totalSessions !== pack.totalSessions ||
+      args.remainingSessions !== pack.remainingSessions;
+
+    // A date-only edit must never silently reactivate an expired/depleted
+    // pack. Count edits may reactivate because the admin explicitly changed
+    // the entitlement; a date edit is informational.
+    const status = !countsChanged
+      ? pack.status
+      : args.remainingSessions === 0
+        ? pack.status === "active" || pack.status === "depleted"
+          ? "depleted"
+          : pack.status
+        : pack.status === "depleted" || pack.status === "expired"
+          ? "active"
+          : pack.status;
 
     await ctx.db.patch(args.id, {
       totalSessions: args.totalSessions,

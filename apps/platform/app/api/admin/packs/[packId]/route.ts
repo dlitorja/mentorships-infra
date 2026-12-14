@@ -15,8 +15,38 @@ const updatePackSchema = z.object({
   expiresAt: z.string().nullable(),
   expectedTotalSessions: z.number().int().min(0),
   expectedRemainingSessions: z.number().int().min(0),
+  expectedExpiresAt: z.number().nullable(),
   reason: z.string().trim().min(3).max(500),
 });
+
+type ConvexErrorPayload = { code?: string; message?: string };
+
+function getConvexErrorPayload(error: unknown): ConvexErrorPayload | null {
+  if (!(error instanceof Error)) return null;
+  const data = (error as Error & { data?: unknown }).data;
+  if (data && typeof data === "object") {
+    const record = data as Record<string, unknown>;
+    const code = typeof record.code === "string" ? record.code : undefined;
+    const message = typeof record.message === "string" ? record.message : undefined;
+    if (code || message) return { code, message };
+  }
+  return null;
+}
+
+function statusForConvexError(code: string | undefined): number {
+  switch (code) {
+    case "SESSION_PACK_EDIT_CONFLICT":
+    case "SESSION_PACK_REFUNDED":
+      return 409;
+    case "SESSION_PACK_INVALID_VALUE":
+      return 400;
+    case "SESSION_PACK_REASON_REQUIRED":
+    case "SESSION_PACK_REASON_TOO_LONG":
+      return 422;
+    default:
+      return 500;
+  }
+}
 
 /**
  * PATCH /api/admin/packs/[packId]
@@ -43,7 +73,7 @@ export async function PATCH(
       );
     }
 
-    const { totalSessions, remainingSessions, expiresAt, expectedTotalSessions, expectedRemainingSessions, reason } =
+    const { totalSessions, remainingSessions, expiresAt, expectedTotalSessions, expectedRemainingSessions, expectedExpiresAt, reason } =
       parsed.data;
 
     if (remainingSessions > totalSessions) {
@@ -79,6 +109,7 @@ export async function PATCH(
       expiresAt: expiresAtMs,
       expectedTotalSessions,
       expectedRemainingSessions,
+      expectedExpiresAt,
       reason,
     });
 
@@ -92,6 +123,20 @@ export async function PATCH(
         { error: error instanceof Error ? error.message : "Forbidden" },
         { status: 403 }
       );
+    }
+
+    const convexError = getConvexErrorPayload(error);
+    if (convexError) {
+      const status = statusForConvexError(convexError.code);
+      if (status !== 500) {
+        return NextResponse.json(
+          {
+            error: convexError.message ?? "Session pack update rejected",
+            code: convexError.code,
+          },
+          { status }
+        );
+      }
     }
 
     console.error("Error updating session pack:", error);

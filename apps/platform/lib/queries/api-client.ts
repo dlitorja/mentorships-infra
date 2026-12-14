@@ -1498,6 +1498,7 @@ export async function updateAdminSessionPack(
     expiresAt: string | null;
     expectedTotalSessions: number;
     expectedRemainingSessions: number;
+    expectedExpiresAt: number | null;
     reason: string;
   }
 ) {

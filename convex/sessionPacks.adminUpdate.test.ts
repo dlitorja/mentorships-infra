@@ -9,7 +9,12 @@ const modules = import.meta.glob("./**/*.ts");
 
 async function seedPack(
   t: ReturnType<typeof convexTest>,
-  overrides: Partial<{ status: "active" | "depleted" | "expired" | "refunded"; expiresAt: number }> = {}
+  overrides: Partial<{
+    status: "active" | "depleted" | "expired" | "refunded";
+    expiresAt: number;
+    totalSessions: number;
+    remainingSessions: number;
+  }> = {}
 ) {
   return await t.run(async (ctx) => {
     const instructorId = await ctx.db.insert("instructors", {
@@ -19,8 +24,8 @@ async function seedPack(
     const packId = await ctx.db.insert("sessionPacks", {
       userId: "user_student",
       instructorId,
-      totalSessions: 4,
-      remainingSessions: 2,
+      totalSessions: overrides.totalSessions ?? 4,
+      remainingSessions: overrides.remainingSessions ?? 2,
       purchasedAt: Date.now(),
       status: overrides.status ?? "active",
       expiresAt: overrides.expiresAt ?? Date.UTC(2026, 11, 4),
@@ -44,6 +49,22 @@ async function seedUser(
   });
 }
 
+async function seedUserByClerkId(
+  t: ReturnType<typeof convexTest>,
+  userId: string,
+  clerkId: string,
+  role: "admin" | "student" | "instructor"
+) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId,
+      clerkId,
+      email: `${userId}@example.com`,
+      role,
+    });
+  });
+}
+
 test("adminUpdatePackDetails: admin edits counts and access-review date + audit", async () => {
   const t = convexTest(schema, modules);
   const adminId = "user_admin_edit";
@@ -59,6 +80,7 @@ test("adminUpdatePackDetails: admin edits counts and access-review date + audit"
       expiresAt: Date.UTC(2026, 11, 4),
       expectedTotalSessions: 4,
       expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
       reason: "Student requested an extension",
     });
 
@@ -98,6 +120,7 @@ test("adminUpdatePackDetails: clearing the date removes expiresAt", async () => 
       expiresAt: null,
       expectedTotalSessions: 4,
       expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
       reason: "Remove access review date",
     });
 
@@ -118,6 +141,7 @@ test("adminUpdatePackDetails: non-admin is rejected", async () => {
       expiresAt: null,
       expectedTotalSessions: 4,
       expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
       reason: "Should fail",
     })
   ).rejects.toThrow("Forbidden");
@@ -137,6 +161,7 @@ test("adminUpdatePackDetails: optimistic concurrency rejects a stale edit", asyn
       expiresAt: null,
       expectedTotalSessions: 4,
       expectedRemainingSessions: 1,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
       reason: "Stale dialog",
     })
   ).rejects.toThrow(/changed before/i);
@@ -156,7 +181,100 @@ test("adminUpdatePackDetails: refunded packs cannot be edited", async () => {
       expiresAt: null,
       expectedTotalSessions: 4,
       expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
       reason: "Do not edit refunds",
     })
   ).rejects.toThrow(/refunded/i);
+});
+
+test("adminUpdatePackDetails: a date-only edit preserves expired status", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_expired_date";
+  await seedUser(t, adminId, "admin");
+  const packId = await seedPack(t, { status: "expired" });
+
+  const updated = await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.sessionPacks.adminUpdatePackDetails, {
+      id: packId,
+      totalSessions: 4,
+      remainingSessions: 2,
+      expiresAt: Date.UTC(2027, 0, 15),
+      expectedTotalSessions: 4,
+      expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
+      reason: "Extend the access-review date",
+    });
+
+  expect(updated?.expiresAt).toBe(Date.UTC(2027, 0, 15));
+  expect(updated?.status).toBe("expired");
+});
+
+test("adminUpdatePackDetails: a date-only edit preserves depleted status", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_depleted_date";
+  await seedUser(t, adminId, "admin");
+  const packId = await seedPack(t, {
+    status: "depleted",
+    remainingSessions: 0,
+  });
+
+  const updated = await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.sessionPacks.adminUpdatePackDetails, {
+      id: packId,
+      totalSessions: 4,
+      remainingSessions: 0,
+      expiresAt: Date.UTC(2027, 0, 15),
+      expectedTotalSessions: 4,
+      expectedRemainingSessions: 0,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
+      reason: "Extend the access-review date",
+    });
+
+  expect(updated?.expiresAt).toBe(Date.UTC(2027, 0, 15));
+  expect(updated?.status).toBe("depleted");
+});
+
+test("adminUpdatePackDetails: expiresAt participates in optimistic concurrency", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_expires_conflict";
+  await seedUser(t, adminId, "admin");
+  const packId = await seedPack(t);
+
+  await expect(
+    t.withIdentity({ subject: adminId }).mutation(api.sessionPacks.adminUpdatePackDetails, {
+      id: packId,
+      totalSessions: 4,
+      remainingSessions: 2,
+      expiresAt: Date.UTC(2027, 0, 15),
+      expectedTotalSessions: 4,
+      expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 10, 1),
+      reason: "Stale date",
+    })
+  ).rejects.toThrow(/changed before/i);
+});
+
+test("adminUpdatePackDetails: admin gate matches a linked row by clerkId", async () => {
+  const t = convexTest(schema, modules);
+  const internalUserId = "user_internal_row";
+  const clerkSubject = "user_clerk_admin_subject";
+  await seedUserByClerkId(t, internalUserId, clerkSubject, "admin");
+  const packId = await seedPack(t);
+
+  const updated = await t
+    .withIdentity({ subject: clerkSubject })
+    .mutation(api.sessionPacks.adminUpdatePackDetails, {
+      id: packId,
+      totalSessions: 4,
+      remainingSessions: 2,
+      expiresAt: Date.UTC(2027, 0, 15),
+      expectedTotalSessions: 4,
+      expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
+      reason: "Clerk-linked admin edit",
+    });
+
+  expect(updated?.expiresAt).toBe(Date.UTC(2027, 0, 15));
 });
