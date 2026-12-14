@@ -163,3 +163,32 @@ test("neetocal: purge advances past already-purged rows across batches", async (
     1, 1, 1, 0,
   ]);
 });
+
+test("neetocal: a full purge batch schedules the next batch", async () => {
+  const t = convexTest(schema, modules);
+  const receivedAt = 1_700_000_000_000;
+  for (let i = 0; i < 2; i++) {
+    await t.mutation(
+      internal.neetocal.recordWebhookEvent,
+      eventArgs({
+        providerEventId: `evt_drain_${i}`,
+        bodyHash: `hash_drain_${i}`,
+        receivedAt: receivedAt + i,
+      })
+    );
+  }
+
+  const now = receivedAt + 31 * 24 * 60 * 60 * 1000;
+  const first = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now,
+    limit: 1,
+  });
+  expect(first.scheduledMore).toBe(true);
+
+  const second = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now,
+    limit: 1,
+  });
+  expect(second.purged).toBe(1);
+  expect(second.scheduledMore).toBe(false);
+});

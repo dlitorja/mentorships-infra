@@ -278,3 +278,88 @@ test("adminUpdatePackDetails: admin gate matches a linked row by clerkId", async
 
   expect(updated?.expiresAt).toBe(Date.UTC(2027, 0, 15));
 });
+
+test("adminUpdatePackDetails: persists product provenance before changing the size", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_product_fields";
+  await seedUser(t, adminId, "admin");
+
+  const { packId, productId } = await t.run(async (ctx) => {
+    const instructorId = await ctx.db.insert("instructors", {
+      name: "Product Instructor",
+      email: "product-instructor@example.com",
+    });
+    // Exactly one product at the pack's current size, so the legacy
+    // size fallback resolves it before the edit.
+    const productId = await ctx.db.insert("products", {
+      instructorId: String(instructorId),
+      title: "Group 4-pack",
+      price: "100.00",
+      currency: "usd",
+      sessionsPerPack: 4,
+      validityDays: 60,
+      mentorshipType: "group",
+      active: true,
+    });
+    const packId = await ctx.db.insert("sessionPacks", {
+      userId: "user_student",
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 2,
+      purchasedAt: Date.now(),
+      status: "active",
+      expiresAt: Date.UTC(2026, 11, 4),
+    });
+    return { packId, productId };
+  });
+
+  await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.sessionPacks.adminUpdatePackDetails, {
+      id: packId,
+      totalSessions: 5,
+      remainingSessions: 2,
+      expiresAt: Date.UTC(2026, 11, 4),
+      expectedTotalSessions: 4,
+      expectedRemainingSessions: 2,
+      expectedExpiresAt: Date.UTC(2026, 11, 4),
+      reason: "Admin added a session",
+    });
+
+  const pack = await t.run(async (ctx) => await ctx.db.get(packId));
+  expect(pack?.productId).toBe(productId);
+  expect(pack?.mentorshipType).toBe("group");
+});
+
+test("adminUpdatePackDetails: rejects reactivating a pack whose seat was released", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_released_seat";
+  await seedUser(t, adminId, "admin");
+  const packId = await seedPack(t, { status: "expired", remainingSessions: 2 });
+
+  await t.run(async (ctx) => {
+    const pack = await ctx.db.get(packId);
+    await ctx.db.insert("seatReservations", {
+      instructorId: pack!.instructorId,
+      userId: pack!.userId,
+      sessionPackId: packId,
+      seatExpiresAt: Date.now(),
+      status: "released",
+    });
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: adminId })
+      .mutation(api.sessionPacks.adminUpdatePackDetails, {
+        id: packId,
+        totalSessions: 6,
+        remainingSessions: 4,
+        expiresAt: Date.UTC(2026, 11, 4),
+        expectedTotalSessions: 4,
+        expectedRemainingSessions: 2,
+        expectedExpiresAt: Date.UTC(2026, 11, 4),
+        reason: "Try to reopen",
+      })
+  ).rejects.toThrow(/seat was released/i);
+});
