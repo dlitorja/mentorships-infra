@@ -131,7 +131,7 @@ export async function initiateMultipartUpload(params: {
     throw new Error(`File too large. Maximum ${MAX_PARTS} parts allowed.`);
   }
 
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
   const key = generateKey(params.instructorId, params.fileId, params.filename);
 
   // Retry only the B2-side multipart creation. This is idempotent: each retry
@@ -196,7 +196,7 @@ export async function getPresignedPartUrl(params: {
   uploadId: string;
   partNumber: number;
 }): Promise<string> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
   
   return getSignedUrl(
     client,
@@ -215,7 +215,7 @@ export async function completeMultipartUpload(params: {
   uploadId: string;
   parts: UploadPart[];
 }): Promise<{ location: string; etag: string; versionId: string }> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
 
   const actualParts = await listUploadedParts({ key: params.key, uploadId: params.uploadId });
 
@@ -262,7 +262,7 @@ export async function abortMultipartUpload(params: {
   key: string;
   uploadId: string;
 }): Promise<void> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
 
   await client.send(
     new AbortMultipartUploadCommand({
@@ -277,7 +277,7 @@ export async function listUploadedParts(params: {
   key: string;
   uploadId: string;
 }): Promise<UploadPart[]> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
 
   const response = await client.send(
     new ListPartsCommand({
@@ -294,7 +294,7 @@ export async function listUploadedParts(params: {
 }
 
 export async function getUploadDestination(key: string): Promise<string> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
 
   return getSignedUrl(
     client,
@@ -552,9 +552,10 @@ export async function uploadFromUrl(
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
   })();
 
-  const client = getB2Client();
+  const destinationBucket = params.bucket ?? B2_BUCKET_NAME;
+  const client = getB2Client(destinationBucket);
   const command = new PutObjectCommand({
-    Bucket: params.bucket ?? B2_BUCKET_NAME,
+    Bucket: destinationBucket,
     Key: params.key,
     Body: body,
     ContentType: params.contentType,

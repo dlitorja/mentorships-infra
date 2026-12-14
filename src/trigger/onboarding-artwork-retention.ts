@@ -66,8 +66,8 @@ function getWorkspaceBucket(): string {
 }
 
 function getB2Client(): S3Client {
-  const accessKeyId = process.env.B2_KEY_ID;
-  const secretAccessKey = process.env.B2_APPLICATION_KEY;
+  const accessKeyId = (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID);
+  const secretAccessKey = (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY);
   if (!accessKeyId || !secretAccessKey) {
     throw new Error("Missing B2 credentials");
   }

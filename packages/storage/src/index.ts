@@ -1,5 +1,6 @@
 export {
   getB2Client,
+  getB2CredentialsForBucket,
   B2_BUCKET_NAME,
   B2_BUCKET_REGION,
   getRecordingsBucketName,

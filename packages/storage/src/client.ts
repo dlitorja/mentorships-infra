@@ -3,39 +3,68 @@ import { S3Client } from "@aws-sdk/client-s3";
 const B2_REGION = process.env.B2_REGION || "us-west-002";
 const B2_ENDPOINT = process.env.B2_ENDPOINT || `https://s3.${B2_REGION}.backblazeb2.com`;
 
-let b2Client: S3Client | null = null;
+const b2Clients = new Map<string, S3Client>();
 
-function initializeB2Client(): S3Client {
-  const accessKeyId = process.env.B2_KEY_ID;
-  const secretAccessKey = process.env.B2_APPLICATION_KEY;
+export type B2Credentials = {
+  accessKeyId: string;
+  secretAccessKey: string;
+};
 
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error("Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set");
+/**
+ * Pick credentials for a bucket. Scoped keys are preferred; the broad
+ * `B2_KEY_ID` pair remains the fallback during the migration.
+ *
+ * Trigger.dev writes to two buckets (workspace + recordings) with one
+ * runtime, so a single bucket-scoped key cannot cover both.
+ */
+export function getB2CredentialsForBucket(bucket?: string): B2Credentials {
+  const recordingsBucket = process.env.RECORDINGS_BUCKET_NAME?.trim();
+  if (bucket && recordingsBucket && bucket === recordingsBucket) {
+    const accessKeyId = process.env.RECORDINGS_B2_KEY_ID;
+    const secretAccessKey = process.env.RECORDINGS_B2_APPLICATION_KEY;
+    if (accessKeyId && secretAccessKey) {
+      return { accessKeyId, secretAccessKey };
+    }
   }
 
-  b2Client = new S3Client({
+  const workspaceBucket = process.env.WORKSPACE_STORAGE_BUCKET_NAME?.trim();
+  if (bucket && workspaceBucket && bucket === workspaceBucket) {
+    const accessKeyId = process.env.WORKSPACE_B2_KEY_ID;
+    const secretAccessKey = process.env.WORKSPACE_B2_APPLICATION_KEY;
+    if (accessKeyId && secretAccessKey) {
+      return { accessKeyId, secretAccessKey };
+    }
+  }
+
+  const accessKeyId = process.env.B2_KEY_ID;
+  const secretAccessKey = process.env.B2_APPLICATION_KEY;
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error(
+      "Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set"
+    );
+  }
+  return { accessKeyId, secretAccessKey };
+}
+
+export function getB2Client(bucket?: string): S3Client {
+  const credentials = getB2CredentialsForBucket(bucket);
+  const cacheKey = credentials.accessKeyId;
+  const existing = b2Clients.get(cacheKey);
+  if (existing) return existing;
+
+  const client = new S3Client({
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
-    credentials: {
-      accessKeyId,
-      secretAccessKey,
-    },
+    credentials,
     forcePathStyle: true,
     // B2 does not require the SDK's default flexible checksums, and
     // computing them for a non-seekable web stream fails with
     // "Unable to calculate hash for flowing readable stream".
-    // `uploadFromUrl` streams Daily recordings straight into a single
-    // PutObjectCommand, so restrict checksum calculation to operations
-    // that explicitly need it.
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
   });
-
-  return b2Client;
-}
-
-export function getB2Client(): S3Client {
-  return b2Client ?? initializeB2Client();
+  b2Clients.set(cacheKey, client);
+  return client;
 }
 
 export const B2_BUCKET_NAME = process.env.B2_BUCKET_NAME || "instructor-uploads";

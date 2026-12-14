@@ -113,10 +113,10 @@ function getBackupBucket(): string {
 }
 
 function getB2Client(): S3Client {
-  const accessKeyId = requireEnv("B2_KEY_ID", process.env.B2_KEY_ID);
+  const accessKeyId = requireEnv("B2_KEY_ID", (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID));
   const secretAccessKey = requireEnv(
     "B2_APPLICATION_KEY",
-    process.env.B2_APPLICATION_KEY
+    (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY)
   );
   return new S3Client({
     region: B2_REGION,
