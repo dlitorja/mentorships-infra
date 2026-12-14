@@ -1152,6 +1152,56 @@ http.route({
   handler: httpMarkWebhookEvent,
 });
 
+const httpRecordNeetoCalWebhookEvent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.neetocal.recordWebhookEvent,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/neetocal/webhook-events/record",
+  method: "POST",
+  handler: httpRecordNeetoCalWebhookEvent,
+});
+
+const httpMarkNeetoCalWebhookEvent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.neetocal.markWebhookEvent,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/neetocal/webhook-events/mark",
+  method: "POST",
+  handler: httpMarkNeetoCalWebhookEvent,
+});
+
+const httpGetNeetoCalWebhookHealth = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const result = await ctx.runQuery(internal.neetocal.getWebhookHealth, {});
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/neetocal/webhook-events/health",
+  method: "POST",
+  handler: httpGetNeetoCalWebhookHealth,
+});
+
 http.route({
   path: "/inventory/consume-hold",
   method: "POST",

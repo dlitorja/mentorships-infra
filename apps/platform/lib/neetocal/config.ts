@@ -1,0 +1,83 @@
+/**
+ * NeetoCal configuration (P1 scaffold).
+ *
+ * B2: NeetoCal is a projection. Nothing here decides whether a booking is
+ * allowed; Convex remains authoritative. These values are read server-side
+ * only, and the API key / webhook secret are never exposed to the client.
+ */
+
+export class NeetoCalNotConfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NeetoCalNotConfiguredError";
+  }
+}
+
+export type NeetoCalConfig = {
+  subdomain: string;
+  apiKey: string;
+  webhookSecret: string;
+  templateId: string | null;
+  baseUrl: string;
+};
+
+function read(name: string): string {
+  return (process.env[name] ?? "").trim();
+}
+
+/**
+ * Whether the master NeetoCal kill switch is on. This is intentionally
+ * separate from the PostHog phase flags: a flag cannot enable the vendor when
+ * the environment switch is off, and vice versa.
+ */
+export function isNeetoCalEnvEnabled(): boolean {
+  return read("NEETOCAL_ENABLED").toLowerCase() === "true";
+}
+
+export function isNeetoCalWebhookEnvEnabled(): boolean {
+  return read("NEETOCAL_WEBHOOK_ENABLED").toLowerCase() === "true";
+}
+
+export function hasNeetoCalApiConfig(): boolean {
+  return Boolean(read("NEETOCAL_SUBDOMAIN") && read("NEETOCAL_API_KEY"));
+}
+
+export function hasNeetoCalWebhookConfig(): boolean {
+  return Boolean(read("NEETOCAL_WEBHOOK_SECRET"));
+}
+
+export function getNeetoCalWebhookSecret(): string {
+  const secret = read("NEETOCAL_WEBHOOK_SECRET");
+  if (!secret) {
+    throw new NeetoCalNotConfiguredError("NEETOCAL_WEBHOOK_SECRET is not set");
+  }
+  return secret;
+}
+
+/**
+ * Returns the full config or throws. Callers that can run while the feature is
+ * disabled must check the flags/env first; this throw is for the write path.
+ */
+export function getNeetoCalConfig(): NeetoCalConfig {
+  const subdomain = read("NEETOCAL_SUBDOMAIN");
+  const apiKey = read("NEETOCAL_API_KEY");
+  const webhookSecret = read("NEETOCAL_WEBHOOK_SECRET");
+
+  if (!subdomain) {
+    throw new NeetoCalNotConfiguredError("NEETOCAL_SUBDOMAIN is not set");
+  }
+  if (!apiKey) {
+    throw new NeetoCalNotConfiguredError("NEETOCAL_API_KEY is not set");
+  }
+  if (!webhookSecret) {
+    throw new NeetoCalNotConfiguredError("NEETOCAL_WEBHOOK_SECRET is not set");
+  }
+
+  return {
+    subdomain,
+    apiKey,
+    webhookSecret,
+    templateId: read("NEETOCAL_TEMPLATE_ID") || null,
+    baseUrl: `https://${subdomain}.neetocal.com/api/external/v2`,
+  };
+}
