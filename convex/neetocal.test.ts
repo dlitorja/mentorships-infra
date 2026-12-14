@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { internal } from "./_generated/api";
 import schema from "./schema";
 
@@ -183,12 +183,28 @@ test("neetocal: a full purge batch schedules the next batch", async () => {
     now,
     limit: 1,
   });
+  expect(first.purged).toBe(1);
   expect(first.scheduledMore).toBe(true);
 
-  const second = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+  // Run the queued continuation rather than calling the mutation by hand,
+  // so a dropped `runAfter` fails this test.
+  vi.useFakeTimers();
+  try {
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  } finally {
+    vi.useRealTimers();
+  }
+
+  const rows = await t.run(async (ctx) =>
+    ctx.db.query("neetocalWebhookEvents").collect()
+  );
+  expect(rows).toHaveLength(2);
+  expect(rows.every((row) => row.rawPayload === "")).toBe(true);
+
+  const after = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
     now,
     limit: 1,
   });
-  expect(second.purged).toBe(1);
-  expect(second.scheduledMore).toBe(false);
+  expect(after.purged).toBe(0);
+  expect(after.scheduledMore).toBe(false);
 });
