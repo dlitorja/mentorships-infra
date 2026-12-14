@@ -2049,3 +2049,64 @@ test("review state is per reviewer (co-instructor inboxes stay independent)", as
   const bAfter = await listFor("user_instructor_review_b");
   expect(bAfter.rows[0]?.reviewedAt).toBeTypeOf("number");
 });
+
+test("HUC-107: listStaleOnboardingsWithoutSubmission finds assigned rows with no questionnaire", async () => {
+  const t = convexTest(schema, modules);
+  const studentId = "user_huc107_student";
+  const instructorId = await seedInstructor(t, { name: "Inst 107", slug: "inst-107" });
+  const onboardingId = await seedAdminOnboarding(t, {
+    email: "huc107@example.com",
+    status: "completed",
+    assignedStudentClerkId: studentId,
+    perInstructor: [{ instructorId, isRenewal: false, sessionsPerInstructor: 1 }],
+  });
+  // Backdate past the first reminder offset (24h).
+  await t.run(async (ctx: any) =>
+    ctx.db.patch(onboardingId, { createdAt: Date.now() - 48 * 60 * 60 * 1000 })
+  );
+
+  const rows = await t.query(
+    internal.onboardingQuestionnaire.listStaleOnboardingsWithoutSubmission,
+    {}
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    onboardingId,
+    studentEmail: "huc107@example.com",
+    reminderCount: 0,
+  });
+});
+
+test("HUC-107: markOnboardingReminderSent is idempotent and excludes the row from the scan", async () => {
+  const t = convexTest(schema, modules);
+  const studentId = "user_huc107_mark";
+  const instructorId = await seedInstructor(t, { name: "Inst 107b", slug: "inst-107b" });
+  const onboardingId = await seedAdminOnboarding(t, {
+    email: "huc107b@example.com",
+    status: "queued",
+    assignedStudentClerkId: studentId,
+    perInstructor: [{ instructorId, isRenewal: false, sessionsPerInstructor: 1 }],
+  });
+  await t.run(async (ctx: any) =>
+    ctx.db.patch(onboardingId, { createdAt: Date.now() - 48 * 60 * 60 * 1000 })
+  );
+
+  await t.mutation(internal.onboardingQuestionnaire.markOnboardingReminderSent, {
+    onboardingId: onboardingId as any,
+    next: 1,
+  });
+  await t.mutation(internal.onboardingQuestionnaire.markOnboardingReminderSent, {
+    onboardingId: onboardingId as any,
+    next: 1,
+  });
+
+  const row = await t.run(async (ctx: any) => ctx.db.get(onboardingId));
+  expect(row.questionnaireReminderCount).toBe(1);
+
+  // Min-gap guard suppresses a second immediate reminder.
+  const rows = await t.query(
+    internal.onboardingQuestionnaire.listStaleOnboardingsWithoutSubmission,
+    {}
+  );
+  expect(rows).toHaveLength(0);
+});

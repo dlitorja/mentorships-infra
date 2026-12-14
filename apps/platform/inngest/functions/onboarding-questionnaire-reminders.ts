@@ -95,6 +95,13 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
         // server-known timestamp without re-reading the row.
         lastReminderSentAt: number | null;
       }> = [];
+      const onboardingCandidates: Array<{
+        onboardingId: string;
+        studentEmail: string;
+        studentName: string | null;
+        reminderCount: number;
+        lastReminderSentAt: number | null;
+      }> = [];
       let cursor: string | null = null;
       // Greptile round-27 P1 #2: no page cap. `isDone` (end
       // of partition) is the only correct stop signal; the
@@ -132,8 +139,16 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
           nextCursor: string | null;
           isDone: boolean;
           pageHadEligible: boolean;
+          onboardingCandidates?: Array<{
+            onboardingId: string;
+            studentEmail: string;
+            studentName: string | null;
+            reminderCount: number;
+            lastReminderSentAt: number | null;
+          }>;
         };
         collected.push(...json.candidates);
+        onboardingCandidates.push(...(json.onboardingCandidates ?? []));
         // Greptile round-11 P1: a page that returns ZERO eligible
         // rows is not a stopping signal. The index orders by
         // `updatedAt`, and exhausted drafts (reminderCount at
@@ -148,13 +163,15 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
         if (!json.nextCursor) break;
         cursor = json.nextCursor;
       }
-      return collected;
+      return { drafts: collected, onboardingCandidates };
     });
 
-    if (!drafts.length) {
+    if (!drafts.drafts.length && drafts.onboardingCandidates.length === 0) {
       return { sent: 0 };
     }
 
+    const draftCandidates = drafts.drafts;
+    const onboardingCandidates = drafts.onboardingCandidates;
     const baseUrl = getAppBaseUrl();
     // PR onboarding-reminder-cadence: derive the cap from the
     // shared constant so a later bundle-length bump propagates
@@ -186,7 +203,7 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
     // offset per row so a half-finished scan that started before
     // a re-engagement still respects the student's latest activity.
     const remindOffsets = ONBOARDING_REMINDER_OFFSETS_MS;
-    for (const draft of drafts) {
+    for (const draft of draftCandidates) {
       // Greptile round-23 P2 #2: split the send and the
       // mark-sent steps so a transient Convex mark failure
       // can retry without re-sending the email. The send
@@ -324,13 +341,87 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
       }
     }
 
+    // HUC-107: students with an assigned adminOnboardings row but no
+    // questionnaire submission row at all. Same cadence, tracked on the
+    // onboarding row instead of a submission row.
+    for (const candidate of onboardingCandidates) {
+      const sendOutcome = await step.run(
+        `send-onboarding:${candidate.onboardingId}`,
+        async () => {
+          const eligible = await fetchOnboardingReminderEligibility(
+            candidate.onboardingId
+          );
+          if (!eligible) {
+            return { skipped: true, reason: "not-eligible" } as const;
+          }
+          const next = candidate.reminderCount + 1;
+          if (next > maxReminders) {
+            return { skipped: true, reason: "max-reached" } as const;
+          }
+          const offsetForNext = remindOffsets[next - 1];
+          if (offsetForNext === undefined) {
+            return { skipped: true, reason: "offset-undefined" } as const;
+          }
+          if (
+            candidate.lastReminderSentAt !== null &&
+            candidate.lastReminderSentAt >
+              Date.now() - ONBOARDING_REMINDER_MIN_GAP_MS
+          ) {
+            return { skipped: true, reason: "min-gap" } as const;
+          }
+          const authRedirectPath = `/auth-redirect?redirect_url=${encodeURIComponent(
+            `/onboarding/${candidate.onboardingId}/questionnaire`
+          )}`;
+          const questionnaireUrl = `${baseUrl}${authRedirectPath}`;
+          const email = buildOnboardingReminderEmail({
+            studentName: candidate.studentName,
+            studentEmail: candidate.studentEmail,
+            onboardingId: candidate.onboardingId,
+            questionnaireUrl,
+            reminderNumber: next,
+            maxReminders,
+          });
+          const sendResult = await sendEmail({
+            to: candidate.studentEmail,
+            subject: email.subject,
+            html: email.html,
+            text: email.text,
+            headers: email.headers,
+            idempotencyKey: `onboarding-reminder:onboarding:${candidate.onboardingId}:${next}`,
+          });
+          if (!sendResult.ok) {
+            return { skipped: true, reason: "send-failed" } as const;
+          }
+          return { sent: true, next } as const;
+        }
+      );
+      if ("sent" in sendOutcome) {
+        await step.run(
+          `mark-onboarding:${candidate.onboardingId}:${sendOutcome.next}`,
+          async () => {
+            await markOnboardingReminderSent(
+              candidate.onboardingId,
+              sendOutcome.next
+            );
+            return { ok: true } as const;
+          }
+        );
+        stepResults.push({ sent: true });
+      } else {
+        stepResults.push(sendOutcome);
+      }
+    }
+
     // Inngest step.run() return type is the union of every branch
     // above (`{ reason, skipped }` | `{ sent }`); narrow to count
     // only successful sends without TypeScript losing track.
     const sent = stepResults.filter(
       (r): r is { sent: boolean } => "sent" in r
     ).length;
-    return { sent, considered: drafts.length };
+    return {
+      sent,
+      considered: draftCandidates.length + onboardingCandidates.length,
+    };
   }
 );
 
@@ -438,3 +529,53 @@ async function markReminderSent(
 // Suppress unused-import warnings when these are only used in
 // future iterations of the reminder flow.
 void getConvexClient;
+
+/**
+ * HUC-107: re-check an onboarding-only reminder candidate immediately
+ * before sending. Returns false when a submission row appeared between
+ * the scan and the send, or the onboarding was cancelled.
+ */
+async function fetchOnboardingReminderEligibility(
+  onboardingId: string
+): Promise<boolean> {
+  const url = `${getConvexBaseUrl()}/onboarding/reminder-eligibility`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.CONVEX_HTTP_KEY ?? ""}`,
+    },
+    body: JSON.stringify({ onboardingId }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      `reminder-eligibility failed (HTTP ${res.status})`
+    );
+  }
+  const json = (await res.json().catch(() => null)) as
+    | { eligible?: boolean }
+    | null;
+  return json?.eligible === true;
+}
+
+/** HUC-107: persist the onboarding-only reminder counter. */
+async function markOnboardingReminderSent(
+  onboardingId: string,
+  next: number
+): Promise<void> {
+  const url = `${getConvexBaseUrl()}/onboarding/mark-onboarding-reminder-sent`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.CONVEX_HTTP_KEY ?? ""}`,
+    },
+    body: JSON.stringify({ onboardingId, next }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      `mark-onboarding-reminder-sent failed (HTTP ${res.status}): ${text}`
+    );
+  }
+}

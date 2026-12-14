@@ -5079,7 +5079,61 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
     { cursor }
   );
 
-  return new Response(JSON.stringify(page), {
+  // HUC-107: once the submission scan is exhausted, append assigned
+  // onboardings that have no submission row at all. They use the same
+  // reminder cadence but are tracked on adminOnboardings.
+  const onboardingCandidates = page.isDone
+    ? await ctx.runQuery(
+        (internal as any).onboardingQuestionnaire
+          .listStaleOnboardingsWithoutSubmission,
+        {}
+      )
+    : [];
+
+  return new Response(JSON.stringify({ ...page, onboardingCandidates }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+export const httpOnboardingReminderEligibility = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const { onboardingId } = (await request.json().catch(() => ({}))) as {
+    onboardingId?: string;
+  };
+  if (!onboardingId) {
+    return new Response(JSON.stringify({ error: "onboardingId required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const result = await ctx.runQuery(
+    (internal as any).onboardingQuestionnaire.getOnboardingReminderEligibility,
+    { onboardingId }
+  );
+  return new Response(JSON.stringify(result), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+export const httpMarkOnboardingReminderSent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const body = (await request.json().catch(() => ({}))) as {
+    onboardingId?: string;
+    next?: number;
+  };
+  if (!body.onboardingId || typeof body.next !== "number") {
+    return new Response(
+      JSON.stringify({ error: "onboardingId + next required" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  await ctx.runMutation(
+    (internal as any).onboardingQuestionnaire.markOnboardingReminderSent,
+    { onboardingId: body.onboardingId, next: body.next }
+  );
+  return new Response(JSON.stringify({ ok: true }), {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
@@ -5257,6 +5311,18 @@ http.route({
   path: "/onboarding/stale-questionnaire",
   method: "POST",
   handler: httpOnboardingStaleQuestionnaire,
+});
+
+http.route({
+  path: "/onboarding/reminder-eligibility",
+  method: "POST",
+  handler: httpOnboardingReminderEligibility,
+});
+
+http.route({
+  path: "/onboarding/mark-onboarding-reminder-sent",
+  method: "POST",
+  handler: httpMarkOnboardingReminderSent,
 });
 
 http.route({

@@ -1858,6 +1858,13 @@ export default defineSchema({
     })),
 
     createdAt: v.number(),
+
+    // HUC-107: reminder bookkeeping for students who have an assigned
+    // adminOnboardings row but never created an onboardingQuestionnaireSubmissions
+    // row (the Clerk user.created race). The submission-row cron cannot see
+    // these students, so the same reminder cadence is tracked here.
+    questionnaireReminderCount: v.optional(v.number()),
+    lastQuestionnaireReminderAt: v.optional(v.number()),
   }).index("by_email", ["email"])
     .index("by_status", ["status"])
     .index("by_status_createdAt", ["status", "createdAt"])

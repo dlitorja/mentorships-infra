@@ -1192,6 +1192,131 @@ export const listStaleDraftsForReminder = internalQuery({
 });
 
 /**
+ * HUC-107: scan assigned adminOnboardings rows that have no questionnaire
+ * submission row at all (the Clerk user.created race). The submission-row
+ * scan above never sees these students, so reminders were silently skipped.
+ *
+ * Bounded by STALE_BATCH_LIMIT; the tables are small and this runs hourly.
+ * Rows that have a submission (draft or submitted) are handled by the
+ * existing scan, so they are excluded here to avoid double sends.
+ */
+export const listStaleOnboardingsWithoutSubmission = internalQuery({
+  args: {},
+  returns: v.array(
+    v.object({
+      onboardingId: v.id("adminOnboardings"),
+      studentEmail: v.string(),
+      studentName: v.union(v.string(), v.null()),
+      reminderCount: v.number(),
+      lastReminderSentAt: v.union(v.number(), v.null()),
+    })
+  ),
+  handler: async (ctx) => {
+    const now = Date.now();
+    const rows = await ctx.db.query("adminOnboardings").collect();
+    const out: Array<{
+      onboardingId: Id<"adminOnboardings">;
+      studentEmail: string;
+      studentName: string | null;
+      reminderCount: number;
+      lastReminderSentAt: number | null;
+    }> = [];
+
+    for (const row of rows) {
+      if (!row.assignedStudentClerkId) continue;
+      if (row.status === "cancelled") continue;
+
+      const reminderCount = row.questionnaireReminderCount ?? 0;
+      if (reminderCount >= ONBOARDING_REMINDER_MAX_COUNT) continue;
+
+      const lastReminderSentAt = row.lastQuestionnaireReminderAt ?? null;
+      if (
+        lastReminderSentAt !== null &&
+        lastReminderSentAt > now - ONBOARDING_REMINDER_MIN_GAP_MS
+      ) {
+        continue;
+      }
+
+      const offset = ONBOARDING_REMINDER_OFFSETS_MS[reminderCount];
+      if (offset === undefined) continue;
+      if (row.createdAt >= now - offset) continue;
+
+      const existing = await ctx.db
+        .query("onboardingQuestionnaireSubmissions")
+        .withIndex("by_onboardingId", (q) =>
+          q.eq("onboardingId", row._id)
+        )
+        .first();
+      if (existing) continue;
+
+      const student = await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) =>
+          q.eq("clerkId", row.assignedStudentClerkId!)
+        )
+        .first();
+
+      out.push({
+        onboardingId: row._id,
+        studentEmail: student?.email ?? row.email,
+        studentName: student?.firstName
+          ? `${student.firstName}${student.lastName ? " " + student.lastName : ""}`
+          : null,
+        reminderCount,
+        lastReminderSentAt,
+      });
+
+      if (out.length >= STALE_BATCH_LIMIT) break;
+    }
+
+    return out;
+  },
+});
+
+/** HUC-107: race-safe eligibility re-check for an onboarding-only reminder. */
+export const getOnboardingReminderEligibility = internalQuery({
+  args: { onboardingId: v.id("adminOnboardings") },
+  returns: v.union(v.object({ eligible: v.literal(true) }), v.null()),
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.onboardingId);
+    if (!row || !row.assignedStudentClerkId) return null;
+    if (row.status === "cancelled") return null;
+    const existing = await ctx.db
+      .query("onboardingQuestionnaireSubmissions")
+      .withIndex("by_onboardingId", (q) =>
+        q.eq("onboardingId", args.onboardingId)
+      )
+      .first();
+    if (existing) return null;
+    return { eligible: true as const };
+  },
+});
+
+/** HUC-107: persist the onboarding-only reminder counter. */
+export const markOnboardingReminderSent = internalMutation({
+  args: {
+    onboardingId: v.id("adminOnboardings"),
+    next: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.onboardingId);
+    if (!row) return null;
+    const current = row.questionnaireReminderCount ?? 0;
+    // Idempotent: never move the counter backwards on a retry.
+    if (args.next <= current) return null;
+    await ctx.db.patch(args.onboardingId, {
+      questionnaireReminderCount: Math.min(
+        args.next,
+        ONBOARDING_REMINDER_MAX_COUNT
+      ),
+      lastQuestionnaireReminderAt: Date.now(),
+    });
+    return null;
+  },
+});
+
+/**
  * Read-only status read used by the cron's per-row race-safe re-check
  * (see `onboarding-questionnaire-reminders.ts:fetchReadOnlyDraftStatus`).
  * Returns `null` if the submission row is missing, has been
