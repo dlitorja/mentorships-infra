@@ -21,6 +21,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { previewAdminOnboarding, submitAdminOnboarding } from "@/lib/queries/api-client";
+import { formatAccessReviewDate } from "@/lib/format-date";
 import { ClerkUserIdCell } from "@/components/admin/clerk-user-id-cell";
 import {
   useInstructorOptionsForOnboarding,
@@ -719,8 +720,8 @@ function PreviewPanel({
                 <div className="text-xs text-muted-foreground">
                   Sessions: {p.sessionsPerInstructor} ·{" "}
                   {p.expiresAt
-                    ? `Expires ${new Date(p.expiresAt).toLocaleDateString()}`
-                    : "No expiration"}
+                    ? `Access review ${formatAccessReviewDate(p.expiresAt)}`
+                    : "No access review date"}
                 </div>
               </div>
               <Badge variant={p.action === "renewal" ? "secondary" : "default"}>

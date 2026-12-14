@@ -1487,6 +1487,27 @@ export async function addAdminStudentSessions(
 }
 
 /**
+ * Admin edit of a session pack's counts and access-review date (HUC-194).
+ * `expiresAt` is a YYYY-MM-DD date-only value, or null to clear it.
+ */
+export async function updateAdminSessionPack(
+  packId: string,
+  data: {
+    totalSessions: number;
+    remainingSessions: number;
+    expiresAt: string | null;
+    expectedTotalSessions: number;
+    expectedRemainingSessions: number;
+    reason: string;
+  }
+) {
+  return apiFetch<{ success: boolean; sessionPack: unknown }>(ApiRoutes.adminPack(packId), {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  });
+}
+
+/**
  * Get sessions for a student as admin
  */
 export async function getAdminStudentSessions(userId: string) {

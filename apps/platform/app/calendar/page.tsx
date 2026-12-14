@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { BookSessionForm } from "@/components/calendar/book-session-form";
 import Link from "next/link";
 import { BookWithGoogle } from "@/components/calendar/book-with-google";
+import { formatAccessReviewDate } from "@/lib/format-date";
 
 export default async function CalendarPage() {
   const userId = await requireAuth();
@@ -64,6 +65,7 @@ export default async function CalendarPage() {
   const activePacks = activePacksRaw.map((p) => ({
     id: p._id as Id<"sessionPacks">,
     instructorId: p.instructorId as Id<"instructors">,
+    totalSessions: p.totalSessions,
     remainingSessions: p.remainingSessions,
     expiresAt: p.expiresAt ? new Date(p.expiresAt) : null,
     status: p.status,
@@ -99,11 +101,11 @@ export default async function CalendarPage() {
                   >
                     <div>
                       <p className="font-medium">
-                        {pack.remainingSessions} session{pack.remainingSessions !== 1 ? "s" : ""} remaining
+                        {pack.remainingSessions} of {pack.totalSessions} session{pack.totalSessions !== 1 ? "s" : ""} remaining
                       </p>
                       <p className="text-sm text-muted-foreground">
                         {pack.expiresAt
-                          ? `Access review: ${pack.expiresAt.toLocaleDateString()}`
+                          ? `Access review: ${formatAccessReviewDate(pack.expiresAt)}`
                           : "No access review date"}
                       </p>
                     </div>

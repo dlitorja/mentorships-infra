@@ -11,10 +11,12 @@ import { useCreateSession } from "@/lib/queries/convex";
 import { useForm } from "@tanstack/react-form";
 import { z } from "zod";
 import { Id } from "@/convex/_generated/dataModel";
+import { formatAccessReviewDate } from "@/lib/format-date";
 
 type PackOption = {
   id: Id<"sessionPacks">;
   instructorId: Id<"instructors">;
+  totalSessions: number;
   remainingSessions: number;
   expiresAt: string | Date | null;
   status: string;
@@ -186,8 +188,8 @@ export function BookSessionForm({ packs, userId }: { packs: PackOption[]; userId
                   <option value="">Select a pack...</option>
                   {eligiblePacks.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.remainingSessions} remaining
-                      {p.expiresAt && ` (access review ${new Date(p.expiresAt).toLocaleDateString()})`}
+                      {p.remainingSessions} of {p.totalSessions} remaining
+                      {p.expiresAt && ` (access review ${formatAccessReviewDate(p.expiresAt)})`}
                     </option>
                   ))}
                 </select>

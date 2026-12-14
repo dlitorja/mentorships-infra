@@ -13,6 +13,7 @@ import {
   ApiFetchError,
 } from "@/lib/queries/api-client";
 import type { AdminInstructorStudent } from "@/lib/queries/api-client";
+import { formatAccessReviewDate } from "@/lib/format-date";
 
 function formatDate(value: number | string | null): string {
   if (value === null) return "N/A";
@@ -125,7 +126,7 @@ function StudentsTable({ students }: { students: AdminStudent[] }) {
                   </>
                 )}
               </td>
-              <td className="py-2 px-3">{formatDate(student.expiresAt)}</td>
+              <td className="py-2 px-3">{formatAccessReviewDate(student.expiresAt)}</td>
             </tr>
           ))}
         </tbody>

@@ -1,6 +1,7 @@
 "use client";
 
 import { sessionPackStatusLabel } from "@/lib/session-pack-status";
+import { formatAccessReviewDate } from "@/lib/format-date";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getInstructorStudentDetails } from "@/lib/queries/api-client";
@@ -22,14 +23,6 @@ function formatDateTime(ms: number): string {
     year: "numeric",
     hour: "numeric",
     minute: "2-digit",
-  });
-}
-
-function formatDate(ms: number): string {
-  return new Date(ms).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
   });
 }
 
@@ -125,7 +118,7 @@ export function StudentDetail({ studentId }: StudentDetailProps) {
               </div>
               {sessionPack.expiresAt && (
                 <p className="mt-4 text-sm text-muted-foreground">
-                  Pack expires: {formatDate(sessionPack.expiresAt)}
+                  Access review: {formatAccessReviewDate(sessionPack.expiresAt)}
                 </p>
               )}
             </div>
