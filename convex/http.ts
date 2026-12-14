@@ -5072,15 +5072,24 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
   const body = (await request.json().catch(() => ({}))) as {
     cursor?: string | null;
     onboardingCursor?: string | null;
+    draftsDone?: boolean;
   };
   const cursor = typeof body.cursor === "string" ? body.cursor : null;
   const requestedOnboardingCursor =
     typeof body.onboardingCursor === "string" ? body.onboardingCursor : null;
+  const draftsDone = body.draftsDone === true;
 
-  const page = await ctx.runQuery(
-    (internal as any).onboardingQuestionnaire.listStaleDraftsForReminder,
-    { cursor }
-  );
+  const page = draftsDone
+    ? {
+        candidates: [] as Array<never>,
+        nextCursor: null,
+        isDone: true,
+        pageHadEligible: false,
+      }
+    : await ctx.runQuery(
+        (internal as any).onboardingQuestionnaire.listStaleDraftsForReminder,
+        { cursor }
+      );
 
   // HUC-107: once the submission scan is exhausted, append assigned
   // onboardings that have no submission row at all. They use the same

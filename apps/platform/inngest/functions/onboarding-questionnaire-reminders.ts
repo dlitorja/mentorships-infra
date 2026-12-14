@@ -108,6 +108,11 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
       // per-call page cap. Starting over at null each hour would
       // strand eligible students behind old filtered pages.
       let onboardingCursor: string | null = null;
+      // Greptile P2 (round 3): once the submission scan is done the
+      // onboarding continuation re-sends the final draft cursor.
+      // Track completion so continuation requests skip (and never
+      // re-append) the same draft page.
+      let draftsDone = false;
       // Greptile round-27 P1 #2: no page cap. `isDone` (end
       // of partition) is the only correct stop signal; the
       // old `SCAN_MAX_PAGES = 5` cap trapped the scan on a
@@ -119,7 +124,7 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
             "Content-Type": "application/json",
             Authorization: `Bearer ${process.env.CONVEX_HTTP_KEY ?? ""}`,
           },
-          body: JSON.stringify({ cursor, onboardingCursor }),
+          body: JSON.stringify({ cursor, onboardingCursor, draftsDone }),
         });
         if (!res.ok) {
           const text = await res.text().catch(() => "");
@@ -154,7 +159,9 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
           onboardingNextCursor?: string | null;
           onboardingDone?: boolean;
         };
-        collected.push(...json.candidates);
+        if (!draftsDone) {
+          collected.push(...json.candidates);
+        }
         onboardingCandidates.push(...(json.onboardingCandidates ?? []));
         // Greptile round-11 P1: a page that returns ZERO eligible
         // rows is not a stopping signal. The index orders by
@@ -174,6 +181,7 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
         // Submission scan finished. Continue the onboarding scan
         // from the cursor the handler returned; stop only when it
         // reports done or the batch is full.
+        draftsDone = true;
         onboardingCursor = json.onboardingNextCursor ?? null;
         if (json.onboardingDone || !onboardingCursor) break;
         if (onboardingCandidates.length >= 50) break;
