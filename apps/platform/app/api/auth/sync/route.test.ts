@@ -142,4 +142,41 @@ describe("GET /api/auth/sync", () => {
     expect(body.clerkRoleSynced).toBe(false);
     expect(body.user.role).toBe("admin");
   });
+
+  it("forwards a valid browser timezone to syncUser (HUC-75)", async () => {
+    getUserMock.mockResolvedValue(clerkUser({}));
+    convexMutationMock.mockResolvedValue({
+      _id: "users_1",
+      email: "student@example.com",
+      role: "student",
+    });
+
+    const res = await GET(
+      new Request(
+        "http://localhost/api/auth/sync?timeZone=America%2FNew_York"
+      )
+    );
+
+    expect(res.status).toBe(200);
+    expect(convexMutationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ timeZone: "America/New_York" })
+    );
+  });
+
+  it("ignores an invalid timezone query parameter", async () => {
+    getUserMock.mockResolvedValue(clerkUser({}));
+    convexMutationMock.mockResolvedValue({
+      _id: "users_1",
+      email: "student@example.com",
+      role: "student",
+    });
+
+    const res = await GET(
+      new Request("http://localhost/api/auth/sync?timeZone=Not%2FAZone")
+    );
+
+    expect(res.status).toBe(200);
+    expect(convexMutationMock.mock.calls[0]?.[1]?.timeZone).toBeUndefined();
+  });
 });

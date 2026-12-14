@@ -4,14 +4,26 @@ import { getConvexClient } from "@/lib/convex";
 import { auth } from "@clerk/nextjs/server";
 import { clerkClient } from "@clerk/nextjs/server";
 import { reportError } from "@/lib/observability";
+import { isValidTimeZone } from "@/lib/timezone";
+
+function resolveRequestTimeZone(request?: Request): string | undefined {
+  if (!request) return undefined;
+  const raw = new URL(request.url).searchParams.get("timeZone")?.trim();
+  if (!raw || raw.length > 64 || !isValidTimeZone(raw)) {
+    return undefined;
+  }
+  return raw;
+}
 
 /**
  * GET /api/auth/sync
  * Syncs user profile from Clerk to Convex. Reads Clerk user data (name, role),
  * updates or creates corresponding Convex user record via syncUser mutation.
+ * Accepts an optional validated browser `timeZone` query parameter so the
+ * first sign-in seeds users.timeZone without a "Set Your Timezone" prompt.
  * Returns synced user info (id, email, role). Used after Clerk auth changes.
  */
-export async function GET() {
+export async function GET(request?: Request) {
   try {
     const clerkAuth = await auth();
     const { userId: clerkUserId } = clerkAuth;
@@ -38,6 +50,7 @@ export async function GET() {
       firstName: clerkUser.firstName ?? undefined,
       lastName: clerkUser.lastName ?? undefined,
       role: role ?? undefined,
+      timeZone: resolveRequestTimeZone(request),
     });
 
     if (!user) {
