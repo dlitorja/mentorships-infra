@@ -1,0 +1,171 @@
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { expect, test } from "vitest";
+import { api, internal } from "./_generated/api";
+import schema from "./schema";
+
+const modules = import.meta.glob("./**/*.ts");
+
+async function seedAdmin(t: ReturnType<typeof convexTest>, subject: string) {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: subject,
+      clerkId: subject,
+      email: `${subject}@example.com`,
+      role: "admin",
+    });
+  });
+}
+
+async function seedEvent(
+  t: ReturnType<typeof convexTest>,
+  overrides: Partial<{
+    providerEventId: string;
+    bodyHash: string;
+    type: string;
+    bookingSid: string;
+    status: "received" | "processed" | "quarantined" | "failed";
+    error: string;
+  }> = {}
+) {
+  return await t.mutation(internal.neetocal.recordWebhookEvent, {
+    providerEventId: overrides.providerEventId ?? "evt_admin_1",
+    bodyHash: overrides.bodyHash ?? "hash_admin_1",
+    type: overrides.type ?? "booking_confirmed",
+    bookingSid: overrides.bookingSid ?? "bk_admin_1",
+    receivedAt: 1_700_000_000_000,
+    signatureValid: true,
+    rawPayload: JSON.stringify({ email: "student@example.com" }),
+  }).then(async (recorded) => {
+    if (overrides.status && overrides.status !== "received") {
+      await t.mutation(internal.neetocal.markWebhookEvent, {
+        id: recorded.id,
+        status: overrides.status,
+        error: overrides.error,
+      });
+    }
+    return recorded.id;
+  });
+}
+
+test("listWebhookEventsForAdmin: returns sanitized rows for an admin", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_ledger";
+  await seedAdmin(t, adminId);
+  await seedEvent(t);
+
+  const rows = await t
+    .withIdentity({ subject: adminId })
+    .query(api.neetocal.listWebhookEventsForAdmin, { limit: 10 });
+
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({
+    type: "booking_confirmed",
+    bookingSid: "bk_admin_1",
+    status: "received",
+  });
+  expect(rows[0]).not.toHaveProperty("rawPayload");
+  expect(rows[0]).not.toHaveProperty("bodyHash");
+});
+
+test("listWebhookEventsForAdmin: filters by status", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_filter";
+  await seedAdmin(t, adminId);
+  await seedEvent(t, {
+    providerEventId: "evt_q",
+    bodyHash: "hash_q",
+    status: "quarantined",
+    error: "unknown booking",
+  });
+  await seedEvent(t, {
+    providerEventId: "evt_p",
+    bodyHash: "hash_p",
+    status: "processed",
+  });
+
+  const quarantined = await t
+    .withIdentity({ subject: adminId })
+    .query(api.neetocal.listWebhookEventsForAdmin, {
+      status: "quarantined",
+      limit: 10,
+    });
+
+  expect(quarantined).toHaveLength(1);
+  expect(quarantined[0]?.status).toBe("quarantined");
+});
+
+test("listWebhookEventsForAdmin: rejects a non-admin", async () => {
+  const t = convexTest(schema, modules);
+  const studentId = "user_student_ledger";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: studentId,
+      clerkId: studentId,
+      email: "student@example.com",
+      role: "student",
+    });
+  });
+  await seedEvent(t);
+
+  await expect(
+    t
+      .withIdentity({ subject: studentId })
+      .query(api.neetocal.listWebhookEventsForAdmin, { limit: 10 })
+  ).rejects.toThrow("Forbidden");
+});
+
+test("requeueWebhookEventForAdmin: quarantined -> received + audit", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_requeue";
+  await seedAdmin(t, adminId);
+  const eventId = await seedEvent(t, {
+    providerEventId: "evt_requeue",
+    bodyHash: "hash_requeue",
+    status: "quarantined",
+    error: "unknown booking sid",
+  });
+
+  const result = await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.neetocal.requeueWebhookEventForAdmin, {
+      id: eventId,
+      note: "Investigated",
+    });
+  expect(result).toMatchObject({ requeued: true, id: eventId });
+
+  const row = await t.run(async (ctx) => await ctx.db.get(eventId));
+  expect(row?.status).toBe("received");
+  expect(row?.processedAt).toBeUndefined();
+
+  const audit = await t.run(async (ctx) => {
+    return await ctx.db
+      .query("auditLogs")
+      .withIndex("by_action", (q) =>
+        q.eq("action", "neetocal_webhook_requeue")
+      )
+      .first();
+  });
+  expect(audit).toMatchObject({
+    actorId: adminId,
+    targetType: "neetocalWebhookEvent",
+    targetId: eventId,
+  });
+});
+
+test("requeueWebhookEventForAdmin: refuses a processed event", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_requeue_processed";
+  await seedAdmin(t, adminId);
+  const eventId = await seedEvent(t, {
+    providerEventId: "evt_processed",
+    bodyHash: "hash_processed",
+    status: "processed",
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: adminId })
+      .mutation(api.neetocal.requeueWebhookEventForAdmin, { id: eventId })
+  ).rejects.toThrow(/Only quarantined or failed/i);
+});

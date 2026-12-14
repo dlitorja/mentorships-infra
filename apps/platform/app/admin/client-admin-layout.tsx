@@ -22,6 +22,7 @@ import {
   Inbox,
   UserCheck,
   AlertTriangle,
+  Webhook,
 } from "lucide-react";
 
 const navItems = [
@@ -38,6 +39,7 @@ const navItems = [
   { href: "/admin/onboarding-reminders", label: "Reminder outbox", icon: Mail },
   { href: "/admin/workspaces", label: "Workspaces", icon: Folder },
   { href: "/admin/email-health", label: "Email Health", icon: Mail },
+  { href: "/admin/neetocal", label: "NeetoCal", icon: Webhook },
   { href: "/admin/audit-logs", label: "Audit Logs", icon: ScrollText },
 ];
 
