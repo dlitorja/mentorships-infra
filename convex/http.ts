@@ -5071,8 +5071,11 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
   // orchestrated by the caller.
   const body = (await request.json().catch(() => ({}))) as {
     cursor?: string | null;
+    onboardingCursor?: string | null;
   };
   const cursor = typeof body.cursor === "string" ? body.cursor : null;
+  const requestedOnboardingCursor =
+    typeof body.onboardingCursor === "string" ? body.onboardingCursor : null;
 
   const page = await ctx.runQuery(
     (internal as any).onboardingQuestionnaire.listStaleDraftsForReminder,
@@ -5094,8 +5097,10 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
     reminderCount: number;
     lastReminderSentAt: number | null;
   }> = [];
+  let onboardingNextCursor: string | null = null;
+  let onboardingDone = false;
   if (page.isDone) {
-    let onboardingCursor: string | null = null;
+    let onboardingCursor: string | null = requestedOnboardingCursor;
     for (let i = 0; i < 10; i++) {
       const onboardingPage: {
         candidates: Array<{
@@ -5115,16 +5120,31 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
       onboardingCandidates = onboardingCandidates.concat(
         onboardingPage.candidates
       );
-      if (onboardingPage.isDone || onboardingPage.candidates.length === 0) {
+      if (onboardingPage.isDone) {
+        onboardingDone = true;
+        onboardingNextCursor = null;
         break;
       }
-      if (!onboardingPage.nextCursor) break;
-      onboardingCursor = onboardingPage.nextCursor;
+      // Greptile P1: an empty page is not the end. Eligible rows can
+      // sit behind pages of cancelled / already-reminded rows.
+      onboardingNextCursor = onboardingPage.nextCursor;
+      if (!onboardingNextCursor) {
+        onboardingDone = true;
+        break;
+      }
+      onboardingCursor = onboardingNextCursor;
       if (onboardingCandidates.length >= 50) break;
     }
   }
 
-  return new Response(JSON.stringify({ ...page, onboardingCandidates }), {
+  return new Response(
+    JSON.stringify({
+      ...page,
+      onboardingCandidates,
+      onboardingNextCursor,
+      onboardingDone,
+    }),
+    {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });

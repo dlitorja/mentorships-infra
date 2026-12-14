@@ -103,6 +103,11 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
         lastReminderSentAt: number | null;
       }> = [];
       let cursor: string | null = null;
+      // Greptile P1 (round 2): the onboarding scan has its own
+      // cursor, carried across requests when a request hits the
+      // per-call page cap. Starting over at null each hour would
+      // strand eligible students behind old filtered pages.
+      let onboardingCursor: string | null = null;
       // Greptile round-27 P1 #2: no page cap. `isDone` (end
       // of partition) is the only correct stop signal; the
       // old `SCAN_MAX_PAGES = 5` cap trapped the scan on a
@@ -114,7 +119,7 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
             "Content-Type": "application/json",
             Authorization: `Bearer ${process.env.CONVEX_HTTP_KEY ?? ""}`,
           },
-          body: JSON.stringify({ cursor }),
+          body: JSON.stringify({ cursor, onboardingCursor }),
         });
         if (!res.ok) {
           const text = await res.text().catch(() => "");
@@ -146,6 +151,8 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
             reminderCount: number;
             lastReminderSentAt: number | null;
           }>;
+          onboardingNextCursor?: string | null;
+          onboardingDone?: boolean;
         };
         collected.push(...json.candidates);
         onboardingCandidates.push(...(json.onboardingCandidates ?? []));
@@ -159,9 +166,17 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
         // newer draft that's eligible sits behind them.
         // Only stop when `isDone` (end of the partition) or
         // we've collected enough candidates to cap the batch.
-        if (json.isDone) break;
-        if (!json.nextCursor) break;
-        cursor = json.nextCursor;
+        if (!json.isDone) {
+          if (!json.nextCursor) break;
+          cursor = json.nextCursor;
+          continue;
+        }
+        // Submission scan finished. Continue the onboarding scan
+        // from the cursor the handler returned; stop only when it
+        // reports done or the batch is full.
+        onboardingCursor = json.onboardingNextCursor ?? null;
+        if (json.onboardingDone || !onboardingCursor) break;
+        if (onboardingCandidates.length >= 50) break;
       }
       return { drafts: collected, onboardingCandidates };
     });
