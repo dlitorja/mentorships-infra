@@ -18,7 +18,7 @@ export async function createAndUploadZip(params: {
   const date = new Date().toISOString().split("T")[0];
   const key = `exports/${date}/${workspaceId}/${filename}`;
 
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
 
   return new Promise((resolve, reject) => {
     const archive = archiver("zip", {

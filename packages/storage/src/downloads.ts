@@ -19,7 +19,7 @@ export async function getDownloadUrl(
   expiresInSeconds: number = DEFAULT_URL_EXPIRY,
   bucket: string = B2_BUCKET_NAME
 ): Promise<string> {
-  const client = getB2Client();
+  const client = getB2Client(bucket);
 
   const command = new GetObjectCommand({
     Bucket: bucket,
@@ -35,7 +35,7 @@ export async function getDownloadUrlWithContentDisposition(
   expiresInSeconds: number = DEFAULT_URL_EXPIRY,
   bucket: string = B2_BUCKET_NAME
 ): Promise<string> {
-  const client = getB2Client();
+  const client = getB2Client(bucket);
 
   const command = new GetObjectCommand({
     Bucket: bucket,
@@ -52,7 +52,7 @@ export async function getStreamUrl(
   expiresInSeconds: number = DEFAULT_URL_EXPIRY,
   bucket: string = B2_BUCKET_NAME
 ): Promise<string> {
-  const client = getB2Client();
+  const client = getB2Client(bucket);
 
   const command = new GetObjectCommand({
     Bucket: bucket,

@@ -26,8 +26,8 @@ const CONVEX_SITE_URL = (
   .replace(/\/+$/, "")
   .replace(/\.convex\.cloud$/, ".convex.site");
 const CONVEX_HTTP_KEY = process.env.CONVEX_HTTP_KEY;
-const B2_KEY_ID = process.env.B2_KEY_ID;
-const B2_APPLICATION_KEY = process.env.B2_APPLICATION_KEY;
+const B2_KEY_ID = (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID);
+const B2_APPLICATION_KEY = (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY);
 // Workspace exports read workspace file objects and write the ZIP back
 // beside them, so every B2 call here targets the WORKSPACE bucket, not
 // the generic `B2_BUCKET_NAME` (video-editor uploads). They were

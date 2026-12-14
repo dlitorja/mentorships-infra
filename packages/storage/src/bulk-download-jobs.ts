@@ -84,7 +84,7 @@ async function streamToBuffer(body: AsyncIterable<Uint8Array>): Promise<Buffer> 
 }
 
 async function getJsonObject<T>(key: string): Promise<T | null> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
   try {
     const response = await client.send(
       new GetObjectCommand({
@@ -110,7 +110,7 @@ async function getJsonObject<T>(key: string): Promise<T | null> {
 }
 
 async function putJsonObject(key: string, value: unknown): Promise<void> {
-  const client = getB2Client();
+  const client = getB2Client(B2_BUCKET_NAME);
   await client.send(
     new PutObjectCommand({
       Bucket: B2_BUCKET_NAME,
