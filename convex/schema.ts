@@ -79,10 +79,29 @@ export default defineSchema({
     useKajabiCheckout: v.optional(v.boolean()),
     kajabiCheckoutUrlOneOnOne: v.optional(v.string()),
     kajabiCheckoutUrlGroup: v.optional(v.string()),
+    // NeetoCal (B2) projection. Convex remains authoritative for hours and
+    // booking; these fields only record the vendor-side mirror.
+    neetoTeamMemberId: v.optional(v.string()),
+    neetoMeetingSid: v.optional(v.string()),
+    neetoCalendarProvider: v.optional(v.union(
+      v.literal("google"),
+      v.literal("outlook"),
+      v.literal("icloud"),
+      v.literal("none")
+    )),
+    neetoSyncState: v.optional(v.union(
+      v.literal("pending"),
+      v.literal("ready"),
+      v.literal("failed"),
+      v.literal("disconnected")
+    )),
+    neetoSyncError: v.optional(v.string()),
+    neetoSyncedAt: v.optional(v.number()),
   }).index("by_userId", ["userId"])
     .index("by_slug", ["slug"])
     .index("by_deletedAt", ["deletedAt"])
-    .index("by_email", ["email"]),
+    .index("by_email", ["email"])
+    .index("by_neetoTeamMemberId", ["neetoTeamMemberId"]),
 
   sessions: defineTable({
     instructorId: v.id("instructors"),
@@ -205,6 +224,20 @@ export default defineSchema({
     // cleanup transition.
     recordingDeletedAt: v.optional(v.number()),
     googleCalendarEventId: v.optional(v.string()),
+    // NeetoCal (B2) projection. Set when a Convex session has been projected
+    // to a vendor booking; webhooks map back by this id, never create rows.
+    neetoBookingSid: v.optional(v.string()),
+    neetoLastEventId: v.optional(v.string()),
+    calendarSyncStatus: v.optional(v.union(
+      v.literal("pending"),
+      v.literal("synced"),
+      v.literal("failed"),
+      v.literal("skipped")
+    )),
+    calendarSyncError: v.optional(v.string()),
+    calendarSyncAttempts: v.optional(v.number()),
+    vendorMeetingEndedAt: v.optional(v.number()),
+    neetoOutcome: v.optional(v.string()),
     notes: v.optional(v.string()),
     cancelReason: v.optional(v.string()),
     deletedAt: v.optional(v.number()),
@@ -217,6 +250,9 @@ export default defineSchema({
     .index("by_scheduledAt", ["scheduledAt"])
     .index("by_studentId_status_scheduledAt", ["studentId", "status", "scheduledAt"])
     .index("by_googleCalendarEventId", ["googleCalendarEventId"])
+    // Widen for the NeetoCal projection. Staged so the backfill does not
+    // block deploy; nothing queries it in the scaffold PR.
+    .index("by_neetoBookingSid", { fields: ["neetoBookingSid"], staged: true })
     .index("by_instructorId_status_scheduledAt", ["instructorId", "status", "scheduledAt"])
     .index("by_videoRoomName", ["videoRoomName"])
     .index("by_instructorId_isAdhoc", ["instructorId", "isAdhoc"])
@@ -447,6 +483,38 @@ export default defineSchema({
   })
     .index("by_provider_eventId", ["provider", "providerEventId"])
     .index("by_receivedAt", ["receivedAt"]),
+
+  /**
+   * NeetoCal delivery ledger (P1 scaffold).
+   *
+   * This table is the idempotency + quarantine surface for signed vendor
+   * deliveries. It is deliberately separate from `webhookEvents` because it
+   * stores the raw payload and a quarantine reason, and because NeetoCal
+   * deliveries are reconciliation input under B2 — they must never create a
+   * session. B2 session writes land in `sessions` only through Convex.
+   */
+  neetocalWebhookEvents: defineTable({
+    providerEventId: v.optional(v.string()),
+    bodyHash: v.string(),
+    type: v.string(),
+    bookingSid: v.optional(v.string()),
+    receivedAt: v.number(),
+    signatureValid: v.boolean(),
+    status: v.union(
+      v.literal("received"),
+      v.literal("processed"),
+      v.literal("quarantined"),
+      v.literal("failed")
+    ),
+    error: v.optional(v.string()),
+    processedAt: v.optional(v.number()),
+    rawPayload: v.string(),
+  })
+    .index("by_bodyHash", ["bodyHash"])
+    .index("by_providerEventId", ["providerEventId"])
+    .index("by_bookingSid", ["bookingSid"])
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_status_receivedAt", ["status", "receivedAt"]),
 
   products: defineTable({
     instructorId: v.optional(v.string()),
