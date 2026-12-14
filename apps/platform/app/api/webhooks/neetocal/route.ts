@@ -78,6 +78,42 @@ function bodyHash(rawBody: string): string {
 }
 
 /**
+ * Read at most `limit` bytes. Returns null as soon as the next chunk would
+ * exceed the limit, cancelling the stream instead of buffering the whole body.
+ */
+async function readBoundedBody(
+  request: NextRequest,
+  limit: number
+): Promise<Uint8Array | null> {
+  const body = request.body;
+  if (!body) return new Uint8Array();
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/**
  * POST /api/webhooks/neetocal
  *
  * P1 scaffold: verify the HMAC, record a ledger row, and stop. No session
@@ -96,15 +132,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const rawBody = await request.text();
-  if (rawBody.length === 0) {
-    return NextResponse.json({ error: "Empty body" }, { status: 400 });
-  }
-  // Measure UTF-8 bytes, not UTF-16 code units: a payload of multibyte
-  // characters can pass a `.length` check and still be several times larger.
-  if (Buffer.byteLength(rawBody, "utf8") > MAX_BODY_BYTES) {
+  const bodyBytes = await readBoundedBody(request, MAX_BODY_BYTES);
+  if (bodyBytes === null) {
     return NextResponse.json({ error: "Payload too large" }, { status: 413 });
   }
+  if (bodyBytes.byteLength === 0) {
+    return NextResponse.json({ error: "Empty body" }, { status: 400 });
+  }
+  const rawBody = new TextDecoder().decode(bodyBytes);
 
   const signature = request.headers.get("x-neeto-webhook-signature");
   const secret = getNeetoCalWebhookSecret();

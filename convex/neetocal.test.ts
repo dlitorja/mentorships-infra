@@ -126,3 +126,40 @@ test("neetocal: purge clears expired raw payloads but keeps idempotency", async 
   );
   expect(duplicate).toMatchObject({ duplicate: true, id: recorded.id });
 });
+
+test("neetocal: purge advances past already-purged rows across batches", async () => {
+  const t = convexTest(schema, modules);
+  const receivedAt = 1_700_000_000_000;
+  for (let i = 0; i < 3; i++) {
+    await t.mutation(
+      internal.neetocal.recordWebhookEvent,
+      eventArgs({
+        providerEventId: `evt_batch_${i}`,
+        bodyHash: `hash_batch_${i}`,
+        receivedAt: receivedAt + i,
+      })
+    );
+  }
+
+  const now = receivedAt + 31 * 24 * 60 * 60 * 1000;
+  const first = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now,
+    limit: 1,
+  });
+  const second = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now,
+    limit: 1,
+  });
+  const third = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now,
+    limit: 1,
+  });
+  const fourth = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now,
+    limit: 1,
+  });
+
+  expect([first.purged, second.purged, third.purged, fourth.purged]).toEqual([
+    1, 1, 1, 0,
+  ]);
+});

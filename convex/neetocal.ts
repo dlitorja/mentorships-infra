@@ -118,7 +118,7 @@ export const purgeExpiredRawPayloads = internalMutation({
     const rows = await ctx.db
       .query("neetocalWebhookEvents")
       .withIndex("by_rawPayloadRetainUntil", (q) =>
-        q.lt("rawPayloadRetainUntil", now)
+        q.gte("rawPayloadRetainUntil", 0).lt("rawPayloadRetainUntil", now)
       )
       .take(limit);
 
