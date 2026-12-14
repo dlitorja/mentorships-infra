@@ -42,7 +42,12 @@ export async function deleteFileVersions(
   key: string,
   bucket: string = B2_BUCKET_NAME
 ): Promise<{ deletedVersions: number }> {
-  const client = getB2Client();
+  // Select credentials from the bucket. Callers that purge recordings
+  // pass RECORDINGS_BUCKET_NAME, so this must resolve RECORDINGS_B2_*
+  // rather than the broad pair (Greptile P1 on #1253/#1254): without
+  // the bucket, deletion kept requiring the broad key while uploads
+  // and playback already worked with the scoped key.
+  const client = getB2Client(bucket);
   let keyMarker: string | undefined;
   let versionIdMarker: string | undefined;
   const versions: Array<{ Key: string; VersionId: string; isUpload: boolean }> = [];

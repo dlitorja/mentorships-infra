@@ -5071,15 +5071,132 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
   // orchestrated by the caller.
   const body = (await request.json().catch(() => ({}))) as {
     cursor?: string | null;
+    onboardingCursor?: string | null;
+    draftsDone?: boolean;
   };
   const cursor = typeof body.cursor === "string" ? body.cursor : null;
+  const requestedOnboardingCursor =
+    typeof body.onboardingCursor === "string" ? body.onboardingCursor : null;
+  const draftsDone = body.draftsDone === true;
 
-  const page = await ctx.runQuery(
-    (internal as any).onboardingQuestionnaire.listStaleDraftsForReminder,
-    { cursor }
+  const page = draftsDone
+    ? {
+        candidates: [] as Array<never>,
+        nextCursor: null,
+        isDone: true,
+        pageHadEligible: false,
+      }
+    : await ctx.runQuery(
+        (internal as any).onboardingQuestionnaire.listStaleDraftsForReminder,
+        { cursor }
+      );
+
+  // HUC-107: once the submission scan is exhausted, append assigned
+  // onboardings that have no submission row at all. They use the same
+  // reminder cadence but are tracked on adminOnboardings.
+  //
+  // Greptile P2: the onboarding scan is paginated, so keep pulling
+  // pages (each `runQuery` may paginate once) until the batch is
+  // full or the partition ends. Bounded so one request can never
+  // walk the whole enrollment history.
+  let onboardingCandidates: Array<{
+    onboardingId: string;
+    studentEmail: string;
+    studentName: string | null;
+    reminderCount: number;
+    lastReminderSentAt: number | null;
+  }> = [];
+  let onboardingNextCursor: string | null = null;
+  let onboardingDone = false;
+  if (page.isDone) {
+    let onboardingCursor: string | null = requestedOnboardingCursor;
+    for (let i = 0; i < 10; i++) {
+      const onboardingPage: {
+        candidates: Array<{
+          onboardingId: string;
+          studentEmail: string;
+          studentName: string | null;
+          reminderCount: number;
+          lastReminderSentAt: number | null;
+        }>;
+        nextCursor: string | null;
+        isDone: boolean;
+      } = await ctx.runQuery(
+        (internal as any).onboardingQuestionnaire
+          .listStaleOnboardingsWithoutSubmission,
+        { cursor: onboardingCursor }
+      );
+      onboardingCandidates = onboardingCandidates.concat(
+        onboardingPage.candidates
+      );
+      if (onboardingPage.isDone) {
+        onboardingDone = true;
+        onboardingNextCursor = null;
+        break;
+      }
+      // Greptile P1: an empty page is not the end. Eligible rows can
+      // sit behind pages of cancelled / already-reminded rows.
+      onboardingNextCursor = onboardingPage.nextCursor;
+      if (!onboardingNextCursor) {
+        onboardingDone = true;
+        break;
+      }
+      onboardingCursor = onboardingNextCursor;
+      if (onboardingCandidates.length >= 50) break;
+    }
+  }
+
+  return new Response(
+    JSON.stringify({
+      ...page,
+      onboardingCandidates,
+      onboardingNextCursor,
+      onboardingDone,
+    }),
+    {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+export const httpOnboardingReminderEligibility = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const { onboardingId } = (await request.json().catch(() => ({}))) as {
+    onboardingId?: string;
+  };
+  if (!onboardingId) {
+    return new Response(JSON.stringify({ error: "onboardingId required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const result = await ctx.runQuery(
+    (internal as any).onboardingQuestionnaire.getOnboardingReminderEligibility,
+    { onboardingId }
   );
+  return new Response(JSON.stringify(result), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+});
 
-  return new Response(JSON.stringify(page), {
+export const httpMarkOnboardingReminderSent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const body = (await request.json().catch(() => ({}))) as {
+    onboardingId?: string;
+    next?: number;
+  };
+  if (!body.onboardingId || typeof body.next !== "number") {
+    return new Response(
+      JSON.stringify({ error: "onboardingId + next required" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  await ctx.runMutation(
+    (internal as any).onboardingQuestionnaire.markOnboardingReminderSent,
+    { onboardingId: body.onboardingId, next: body.next }
+  );
+  return new Response(JSON.stringify({ ok: true }), {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
@@ -5257,6 +5374,18 @@ http.route({
   path: "/onboarding/stale-questionnaire",
   method: "POST",
   handler: httpOnboardingStaleQuestionnaire,
+});
+
+http.route({
+  path: "/onboarding/reminder-eligibility",
+  method: "POST",
+  handler: httpOnboardingReminderEligibility,
+});
+
+http.route({
+  path: "/onboarding/mark-onboarding-reminder-sent",
+  method: "POST",
+  handler: httpMarkOnboardingReminderSent,
 });
 
 http.route({

@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sendMock } = vi.hoisted(() => ({ sendMock: vi.fn() }));
+const { sendMock, getB2ClientMock } = vi.hoisted(() => ({
+  sendMock: vi.fn(),
+  getB2ClientMock: vi.fn(),
+}));
 
 // Keep the real `getRecordingsBucketName` (so the missing-env test
 // exercises production code, not a copy of it) and stub only the SDK
-// client.
+// client. `getB2ClientMock` records the bucket argument so tests can
+// prove deletion resolves the scoped recordings credentials.
 vi.mock("./client", async () => {
   const actual = await vi.importActual<typeof import("./client")>("./client");
+  getB2ClientMock.mockImplementation(() => ({ send: sendMock }));
   return {
     ...actual,
-    getB2Client: () => ({ send: sendMock }),
+    getB2Client: getB2ClientMock,
   };
 });
 
@@ -30,6 +35,7 @@ const KEY = "recordings/kd7abc/rec-1.mp4";
 beforeEach(() => {
   process.env.RECORDINGS_BUCKET_NAME = REC_BUCKET;
   sendMock.mockReset();
+  getB2ClientMock.mockClear();
   signMock.mockClear();
 });
 
@@ -103,6 +109,9 @@ describe("recording object operations target the recordings bucket", () => {
         ],
       },
     });
+    // Greptile P1: deletion must resolve credentials by bucket so a
+    // runtime with only RECORDINGS_B2_* can purge recordings.
+    expect(getB2ClientMock).toHaveBeenCalledWith(REC_BUCKET);
   });
 
   it("paginates versions and deletes uploads before hide markers", async () => {
