@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { AlertTriangle, ChevronLeft, ChevronRight, Link2, Loader2, Mail, Plus, UserPlus } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight, Link2, Loader2, Mail, Pencil, Plus, UserPlus } from "lucide-react";
 import {
   getAdminStudents,
   getAdminInstructors,
@@ -21,6 +21,11 @@ import {
 } from "@/lib/queries/api-client";
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value";
 import { sessionPackStatusLabel } from "@/lib/session-pack-status";
+import { formatAccessReviewDate } from "@/lib/format-date";
+import {
+  SessionPackEditorDialog,
+  type EditableSessionPack,
+} from "@/components/admin/session-pack-editor-dialog";
 import {
   Dialog,
   DialogContent,
@@ -138,6 +143,10 @@ export default function StudentsPage(): React.JSX.Element {
   const [totalSessions, setTotalSessions] = useState(String(DEFAULT_ADD_SESSIONS_COUNT));
   const [expiresAt, setExpiresAt] = useState("");
   const [addError, setAddError] = useState("");
+  const [editPack, setEditPack] = useState<{
+    pack: EditableSessionPack;
+    studentLabel: string;
+  } | null>(null);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["admin-students", debouncedSearch, page],
@@ -626,15 +635,40 @@ export default function StudentsPage(): React.JSX.Element {
                               pack.status === "refunded" ||
                               pack.status === "expired";
                             return (
-                              <Badge key={pack.id} variant={getStatusColor(pack.status)} className="text-xs">
-                                {pack.instructorName || pack.instructorId}:{" "}
-                                {pack.status === "active" || pack.status === "depleted"
-                                  ? `${pack.remainingSessions}/${pack.totalSessions} remaining`
-                                  : sessionPackStatusLabel(pack.status)}
-                                {!closed &&
-                                  pack.expiresAt &&
-                                  ` (access review ${new Date(pack.expiresAt).toLocaleDateString()})`}
-                              </Badge>
+                              <div key={pack.id} className="flex items-center gap-1">
+                                <Badge variant={getStatusColor(pack.status)} className="text-xs">
+                                  {pack.instructorName || pack.instructorId}:{" "}
+                                  {pack.status === "active" || pack.status === "depleted"
+                                    ? `${pack.remainingSessions} of ${pack.totalSessions} remaining`
+                                    : sessionPackStatusLabel(pack.status)}
+                                  {!closed &&
+                                    pack.expiresAt &&
+                                    ` (access review ${formatAccessReviewDate(pack.expiresAt)})`}
+                                </Badge>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 px-1 text-muted-foreground"
+                                  aria-label={`Edit pack for ${primaryLabel(s)}`}
+                                  title="Edit pack"
+                                  onClick={() =>
+                                    setEditPack({
+                                      pack: {
+                                        id: pack.id,
+                                        instructorName: pack.instructorName,
+                                        totalSessions: pack.totalSessions,
+                                        remainingSessions: pack.remainingSessions,
+                                        expiresAt: pack.expiresAt,
+                                        status: pack.status,
+                                      },
+                                      studentLabel: primaryLabel(s),
+                                    })
+                                  }
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </Button>
+                              </div>
                             );
                           })}
                         </div>
@@ -776,6 +810,18 @@ export default function StudentsPage(): React.JSX.Element {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SessionPackEditorDialog
+        open={Boolean(editPack)}
+        onOpenChange={(open) => {
+          if (!open) setEditPack(null);
+        }}
+        pack={editPack?.pack ?? null}
+        studentLabel={editPack?.studentLabel ?? null}
+        onSaved={() => {
+          queryClient.invalidateQueries({ queryKey: ["admin-students"] });
+        }}
+      />
     </div>
   );
 }

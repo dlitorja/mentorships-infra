@@ -8,6 +8,8 @@ import { releaseSeatCore } from "./lib/seatLifecycle";
 import { restoreInventoryForPack } from "./lib/inventory";
 import { packProductFields } from "./lib/sessionPackProduct";
 import { migrateNotificationsForUser } from "./notificationsCenter";
+import { writeAuditLog } from "./auditLog";
+import { isAdminUser } from "./admin";
 
 /** Returns a session pack by its ID, or null if not authenticated. */
 export const getSessionPackById = query({
@@ -645,6 +647,152 @@ export const setSessionPackTotals = mutation({
       totalSessions,
       remainingSessions,
       status,
+    });
+
+    return await ctx.db.get(args.id);
+  },
+});
+
+/**
+ * HUC-194: admin-only edit of a pack's session counts and access-review date.
+ *
+ * This is deliberately narrower than `setSessionPackTotals`: it requires an
+ * admin (not the owning instructor), a reason, and optimistic concurrency,
+ * and it writes an audit row. Access review is a date only — changing it must
+ * never forfeit sessions, so status is recomputed but sessions are untouched.
+ */
+export const adminUpdatePackDetails = mutation({
+  args: {
+    id: v.id("sessionPacks"),
+    totalSessions: v.number(),
+    remainingSessions: v.number(),
+    expiresAt: v.union(v.number(), v.null()),
+    expectedTotalSessions: v.number(),
+    expectedRemainingSessions: v.number(),
+    expectedExpiresAt: v.union(v.number(), v.null()),
+    reason: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+
+    // Reuse the canonical admin gate: it checks both `users.userId` and
+    // `users.clerkId`, so a linked row whose Clerk subject differs from its
+    // internal userId still authorizes correctly.
+    if (!(await isAdminUser(ctx, identity.subject))) {
+      throw new Error("Forbidden: Admin role required");
+    }
+
+    const pack = await ctx.db.get(args.id);
+    if (!pack || pack.deletedAt) {
+      throw new Error("Session pack not found");
+    }
+    if (pack.status === "refunded") {
+      throw new ConvexError({
+        code: "SESSION_PACK_REFUNDED",
+        message: "Refunded packs cannot be edited",
+      });
+    }
+
+    const reason = args.reason.trim();
+    if (reason.length < 3) {
+      throw new ConvexError({
+        code: "SESSION_PACK_REASON_REQUIRED",
+        message: "A reason of at least 3 characters is required",
+      });
+    }
+    if (reason.length > 500) {
+      throw new ConvexError({
+        code: "SESSION_PACK_REASON_TOO_LONG",
+        message: "Reason must be 500 characters or fewer",
+      });
+    }
+
+    if (
+      pack.totalSessions !== args.expectedTotalSessions ||
+      pack.remainingSessions !== args.expectedRemainingSessions ||
+      (pack.expiresAt ?? null) !== args.expectedExpiresAt
+    ) {
+      throw new ConvexError({
+        code: "SESSION_PACK_EDIT_CONFLICT",
+        message: "Session pack changed before the edit could be applied",
+      });
+    }
+
+    if (
+      !Number.isInteger(args.totalSessions) ||
+      !Number.isInteger(args.remainingSessions)
+    ) {
+      throw new ConvexError({
+        code: "SESSION_PACK_INVALID_VALUE",
+        message: "Total and remaining must be integers",
+      });
+    }
+    if (args.totalSessions < 0 || args.remainingSessions < 0) {
+      throw new ConvexError({
+        code: "SESSION_PACK_INVALID_VALUE",
+        message: "Total and remaining must be non-negative",
+      });
+    }
+    if (args.remainingSessions > args.totalSessions) {
+      throw new ConvexError({
+        code: "SESSION_PACK_INVALID_VALUE",
+        message: "Remaining cannot exceed total",
+      });
+    }
+    if (args.expiresAt !== null && !Number.isFinite(args.expiresAt)) {
+      throw new ConvexError({
+        code: "SESSION_PACK_INVALID_VALUE",
+        message: "Access review date must be a valid date",
+      });
+    }
+
+    const countsChanged =
+      args.totalSessions !== pack.totalSessions ||
+      args.remainingSessions !== pack.remainingSessions;
+
+    // A date-only edit must never silently reactivate an expired/depleted
+    // pack. Count edits may reactivate because the admin explicitly changed
+    // the entitlement; a date edit is informational.
+    const status = !countsChanged
+      ? pack.status
+      : args.remainingSessions === 0
+        ? pack.status === "active" || pack.status === "depleted"
+          ? "depleted"
+          : pack.status
+        : pack.status === "depleted" || pack.status === "expired"
+          ? "active"
+          : pack.status;
+
+    await ctx.db.patch(args.id, {
+      totalSessions: args.totalSessions,
+      remainingSessions: args.remainingSessions,
+      expiresAt: args.expiresAt === null ? undefined : args.expiresAt,
+      status,
+    });
+
+    await writeAuditLog(ctx, {
+      actorId: identity.subject,
+      actorRole: "admin",
+      action: "admin_update_session_pack",
+      targetType: "sessionPack",
+      targetId: args.id,
+      details: `Updated pack: ${pack.totalSessions}→${args.totalSessions} total, ${pack.remainingSessions}→${args.remainingSessions} remaining, access review ${pack.expiresAt ?? "none"}→${args.expiresAt ?? "none"}`,
+      metadata: {
+        reason,
+        before: {
+          totalSessions: pack.totalSessions,
+          remainingSessions: pack.remainingSessions,
+          expiresAt: pack.expiresAt ?? null,
+          status: pack.status,
+        },
+        after: {
+          totalSessions: args.totalSessions,
+          remainingSessions: args.remainingSessions,
+          expiresAt: args.expiresAt,
+          status,
+        },
+      },
     });
 
     return await ctx.db.get(args.id);

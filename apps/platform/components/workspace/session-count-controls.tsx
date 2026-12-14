@@ -43,6 +43,10 @@ function formatRemainingLabel(remaining: number): string {
   return `${remaining} ${remaining === 1 ? "session" : "sessions"} remaining`;
 }
 
+function formatPackRemainingLabel(remaining: number, total: number): string {
+  return `${remaining} of ${total} ${total === 1 ? "session" : "sessions"} remaining`;
+}
+
 /**
  * Renders a pill with the remaining session count plus edit/reset controls for instructors.
  */
@@ -445,9 +449,9 @@ export function SessionCountControls({
           remainingSessions === 0 && "border-destructive/50",
           remainingSessions === 1 && "border-yellow-500/50"
         )}
-        aria-label={formatRemainingLabel(remainingSessions)}
+        aria-label={formatPackRemainingLabel(remainingSessions, totalSessions)}
       >
-        {formatRemainingLabel(remainingSessions)}
+        {formatPackRemainingLabel(remainingSessions, totalSessions)}
       </div>
     );
   }

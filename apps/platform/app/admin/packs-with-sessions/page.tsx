@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import React from "react";
+import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import type { FunctionReturnType } from "convex/server";
@@ -11,7 +11,12 @@ import { api } from "@/convex/_generated/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Loader2, Mail, Pause, PlusCircle, XCircle } from "lucide-react";
+import { Loader2, Mail, Pause, Pencil, PlusCircle, XCircle } from "lucide-react";
+import { formatAccessReviewDate } from "@/lib/format-date";
+import {
+  SessionPackEditorDialog,
+  type EditableSessionPack,
+} from "@/components/admin/session-pack-editor-dialog";
 
 type AttentionData = FunctionReturnType<typeof api.packAttention.listPacksNeedingAttention>;
 type Row = AttentionData["rows"][number];
@@ -28,6 +33,10 @@ function formatDate(value: number | null): string {
 
 export default function PacksWithSessionsPage(): React.JSX.Element {
   const queryClient = useQueryClient();
+  const [editRow, setEditRow] = useState<{
+    pack: EditableSessionPack;
+    studentLabel: string;
+  } | null>(null);
   const attentionQuery = convexQuery(api.packAttention.listPacksNeedingAttention, {});
   const { data, isLoading, error } = useQuery(attentionQuery);
 
@@ -176,7 +185,7 @@ export default function PacksWithSessionsPage(): React.JSX.Element {
                     <div className="text-xs text-muted-foreground">{row.dormantDays}d ago</div>
                   </td>
                   <td className="px-4 py-3">
-                    {row.expiresAt ? formatDate(row.expiresAt) : "No date"}
+                    {row.expiresAt ? formatAccessReviewDate(row.expiresAt) : "No date"}
                     <div className="text-xs text-muted-foreground">
                       access review
                     </div>
@@ -207,6 +216,24 @@ export default function PacksWithSessionsPage(): React.JSX.Element {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-col gap-2 items-end">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setEditRow({
+                            pack: {
+                              id: row.packId,
+                              instructorName: row.instructor.name,
+                              totalSessions: row.totalSessions,
+                              remainingSessions: row.remainingSessions,
+                              expiresAt: row.expiresAt,
+                            },
+                            studentLabel: row.student.name,
+                          })
+                        }
+                      >
+                        <Pencil className="h-3.5 w-3.5 mr-1" /> Edit pack
+                      </Button>
                       <Button
                         size="sm"
                         variant="outline"
@@ -245,6 +272,18 @@ export default function PacksWithSessionsPage(): React.JSX.Element {
           </table>
         </div>
       )}
+
+      <SessionPackEditorDialog
+        open={Boolean(editRow)}
+        onOpenChange={(open) => {
+          if (!open) setEditRow(null);
+        }}
+        pack={editRow?.pack ?? null}
+        studentLabel={editRow?.studentLabel ?? null}
+        onSaved={() => {
+          void refresh();
+        }}
+      />
     </div>
   );
 }

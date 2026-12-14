@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAllStudentSessions } from "@/lib/queries/convex/use-sessions";
 import { Loader2 } from "lucide-react";
+import { formatAccessReviewDate } from "@/lib/format-date";
 
 function formatDateTime(date: number): string {
   return new Date(date).toLocaleString("en-US", {
@@ -114,6 +115,12 @@ export function SessionsContent() {
                   {session.remainingSessions !== null && (
                     <p className="text-sm text-muted-foreground">
                       Remaining sessions in pack: {session.remainingSessions}
+                      {session.totalSessions !== null ? ` of ${session.totalSessions}` : ""}
+                    </p>
+                  )}
+                  {session.expiresAt !== null && (
+                    <p className="text-sm text-muted-foreground">
+                      Access review: {formatAccessReviewDate(session.expiresAt)}
                     </p>
                   )}
                   {session.completedAt && (
