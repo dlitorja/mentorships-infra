@@ -5,7 +5,9 @@ import { ConvexQueryClient } from "@convex-dev/react-query";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { useConvexAuth } from "convex/react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { buildAuthSyncUrl } from "@/lib/timezones";
 
 const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
 
@@ -74,6 +76,7 @@ export { convexClient, convexQueryClient };
  * `useConvex()` is `undefined` and we skip mounting this child.
  */
 function AuthDrivenInvalidator({ queryClient }: { queryClient: QueryClient }) {
+  const router = useRouter();
   const { isAuthenticated, isLoading: convexAuthLoading } = useConvexAuth();
 
   // Track whether we've already kicked the sync for the current
@@ -108,19 +111,25 @@ function AuthDrivenInvalidator({ queryClient }: { queryClient: QueryClient }) {
     // that flips `isAuthenticated` will retry (we reset on
     // sign-out, and a hard reload gives us a fresh ref with
     // `lastSyncedRef.current === false`).
-    fetch("/api/auth/sync", { method: "GET", credentials: "same-origin" })
+    fetch(buildAuthSyncUrl(), { method: "GET", credentials: "same-origin" })
       .then(async (res) => {
         if (!res.ok) {
           const text = await res.text().catch(() => "");
           console.error(
             `[AuthDrivenInvalidator] auth sync failed: ${res.status} ${text.slice(0, 200)}`,
           );
+          return;
         }
+        // The first sync can seed users.timeZone (HUC-75) while a server
+        // component (e.g. /calendar) has already rendered its pre-sync
+        // state. Refresh server components once so the timezone prompt
+        // clears without a manual reload.
+        router.refresh();
       })
       .catch((err: unknown) => {
         console.error("[AuthDrivenInvalidator] auth sync threw:", err);
       });
-  }, [convexAuthLoading, isAuthenticated, queryClient]);
+  }, [convexAuthLoading, isAuthenticated, queryClient, router]);
 
   return null;
 }

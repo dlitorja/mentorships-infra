@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildAuthSyncUrl,
   describeTimeZoneDifference,
   getTimeZoneOffsetMinutes,
 } from "./timezones";
@@ -64,5 +65,17 @@ describe("describeTimeZoneDifference", () => {
   it("returns null when either zone is missing", () => {
     expect(describeTimeZoneDifference(null, "UTC", WINTER)).toBeNull();
     expect(describeTimeZoneDifference("UTC", undefined, WINTER)).toBeNull();
+  });
+});
+
+describe("buildAuthSyncUrl", () => {
+  it("attaches the encoded browser timezone", () => {
+    expect(buildAuthSyncUrl("America/New_York")).toBe(
+      "/api/auth/sync?timeZone=America%2FNew_York"
+    );
+  });
+
+  it("omits the query parameter when no timezone is detected", () => {
+    expect(buildAuthSyncUrl(null)).toBe("/api/auth/sync");
   });
 });

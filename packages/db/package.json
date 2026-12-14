@@ -12,15 +12,15 @@
     "push": "drizzle-kit push"
   },
   "dependencies": {
-    "drizzle-orm": "^0.44.7",
+    "drizzle-orm": "^0.45.4",
     "@supabase/supabase-js": "^2.81.1",
     "@supabase/ssr": "^0.7.0",
-    "@clerk/nextjs": "^6.35.5",
+    "@clerk/nextjs": "^6.39.12",
     "postgres": "^3.4.5",
-    "zod": "^4.1.13"
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "next": "^16.4.2",
+    "next": "^16.5.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -30,4 +30,3 @@
     "typescript": "5.9.3"
   }
 }
-

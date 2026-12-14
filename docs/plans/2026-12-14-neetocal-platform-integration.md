@@ -56,6 +56,11 @@ lifts the freeze for the files listed in §3.
   writes, UTF-8 byte body limit, trimmed unauthenticated health output, and 30-day raw
   payload purge. Checks: 15 app tests, 5 Convex ledger tests, full Convex suite (1,285
   tests), platform typecheck, platform lint (0 errors; pre-existing warnings only).
+- **PR C — P1 ops + HUC-209 tooling:** stacked on PR B. Admin `/admin/neetocal` ledger
+  (sanitized, filterable) with admin-only requeue for quarantined/failed deliveries, and
+  `scripts/neetocal-webhook-smoke.mjs` + runbook for the HUC-209 staging checks. No vendor
+  calls and no session writes. Checks: 5 Convex admin tests, platform typecheck, platform
+  lint (0 errors; pre-existing warnings only).
 
 ---
 
