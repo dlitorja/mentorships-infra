@@ -112,6 +112,20 @@ describe("POST /api/webhooks/neetocal (P1 scaffold)", () => {
     expect(response.status).toBe(500);
   });
 
+  it("rejects a body over the limit by UTF-8 byte length", async () => {
+    const body = JSON.stringify({
+      event: "booking_confirmed",
+      pad: "😀".repeat(70_000),
+    });
+    // UTF-16 code units stay under the limit; UTF-8 bytes do not.
+    expect(body.length).toBeLessThan(256_000);
+    expect(Buffer.byteLength(body, "utf8")).toBeGreaterThan(256_000);
+
+    const response = await POST(request({ body }));
+    expect(response.status).toBe(413);
+    expect(mockConvexServerCall).not.toHaveBeenCalled();
+  });
+
   it("refuses an enabled route with no webhook secret", async () => {
     vi.stubEnv("NEETOCAL_WEBHOOK_SECRET", "");
     __resetNeetoCalFlagCacheForTests();

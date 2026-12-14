@@ -44,14 +44,18 @@ lifts the freeze for the files listed in §3.
 
 - **PR A — HUC-194:** implemented on `feat/huc-194-pack-dates-admin-edit`. Shared
   date-only formatter, `N of M` student views, admin pack editor with required reason,
-  optimistic concurrency, and audit. Checks: 8 formatter tests, 5 Convex mutation tests,
-  platform typecheck, platform lint (0 errors; pre-existing warnings only).
+  optimistic concurrency, and audit. Follow-up review fixes: date-only edits preserve
+  expired/depleted status, admin gate reuses `isAdminUser` (userId + clerkId), `expiresAt`
+  participates in concurrency, and Convex error codes map to 409/400/422. Checks: 9 Convex
+  mutation tests, 6 route tests, 8 formatter tests, platform typecheck, platform lint
+  (0 errors; pre-existing warnings only).
 - **PR B — P1 scaffold:** implemented on `feat/neetocal-p1-scaffold`. Server-side phase
   gates (PostHog flag + `NEETOCAL_ENABLED` / `NEETOCAL_WEBHOOK_ENABLED`), HMAC verifier,
   ledger + quarantine table, webhook route (records only; **no session writes**), health
-  route, schema widen, and env placeholders. Checks: 16 app tests, 4 Convex ledger tests,
-  full Convex suite (1,284 tests), platform typecheck, platform lint (0 errors;
-  pre-existing warnings only).
+  route, schema widen, and env placeholders. Follow-up review fixes: no retry on vendor
+  writes, UTF-8 byte body limit, trimmed unauthenticated health output, and 30-day raw
+  payload purge. Checks: 15 app tests, 5 Convex ledger tests, full Convex suite (1,285
+  tests), platform typecheck, platform lint (0 errors; pre-existing warnings only).
 
 ---
 
@@ -464,12 +468,22 @@ neetocalWebhookEvents: {
   signatureValid: boolean
   status: "received" | "processed" | "quarantined" | "failed"
   error?: string
+  processedAt?: number
   rawPayload: string
+  rawPayloadRetainUntil?: number
+  rawPayloadPurgedAt?: number
 }
 ```
 
 Indexes: `sessions.by_neetoBookingSid`, `instructors.by_neetoTeamMemberId`,
-`neetocalWebhookEvents.by_bodyHash`, `by_bookingSid`, `by_status_receivedAt`.
+`neetocalWebhookEvents.by_bodyHash`, `by_bookingSid`, `by_status_receivedAt`,
+`by_rawPayloadRetainUntil`.
+
+**Raw payload retention:** vendor payloads can contain student PII. The ledger stamps
+`rawPayloadRetainUntil = receivedAt + 30 days`; a daily cron
+(`purge-neetocal-webhook-payloads`) clears `rawPayload` in bounded batches and records
+`rawPayloadPurgedAt`. The body hash and classification remain, so idempotency and health
+still work after the body is gone.
 
 ### Migrate
 

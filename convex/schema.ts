@@ -509,11 +509,16 @@ export default defineSchema({
     error: v.optional(v.string()),
     processedAt: v.optional(v.number()),
     rawPayload: v.string(),
+    // PII retention: the raw body is cleared by the purge cron after this
+    // timestamp. The body hash remains for idempotency.
+    rawPayloadRetainUntil: v.optional(v.number()),
+    rawPayloadPurgedAt: v.optional(v.number()),
   })
     .index("by_bodyHash", ["bodyHash"])
     .index("by_providerEventId", ["providerEventId"])
     .index("by_bookingSid", ["bookingSid"])
     .index("by_receivedAt", ["receivedAt"])
+    .index("by_rawPayloadRetainUntil", ["rawPayloadRetainUntil"])
     .index("by_status_receivedAt", ["status", "receivedAt"]),
 
   products: defineTable({

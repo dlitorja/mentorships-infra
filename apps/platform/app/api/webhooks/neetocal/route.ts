@@ -100,7 +100,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (rawBody.length === 0) {
     return NextResponse.json({ error: "Empty body" }, { status: 400 });
   }
-  if (rawBody.length > MAX_BODY_BYTES) {
+  // Measure UTF-8 bytes, not UTF-16 code units: a payload of multibyte
+  // characters can pass a `.length` check and still be several times larger.
+  if (Buffer.byteLength(rawBody, "utf8") > MAX_BODY_BYTES) {
     return NextResponse.json({ error: "Payload too large" }, { status: 413 });
   }
 

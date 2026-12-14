@@ -40,44 +40,44 @@ describe("GET /api/health/neetocal", () => {
     const response = await GET();
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body.data).toMatchObject({ status: "disabled", enabled: false });
+    expect(body.data).toMatchObject({ status: "disabled" });
+    expect(body.data).not.toHaveProperty("configured");
+    expect(body.data).not.toHaveProperty("lastEvent");
     expect(mockConvexServerCall).not.toHaveBeenCalled();
   });
 
-  it("reports healthy when enabled and the ledger responds", async () => {
+  it("reports healthy without exposing configuration or ledger detail", async () => {
     const response = await GET();
     expect(response.status).toBe(200);
     const body = await response.json();
-    expect(body.data).toMatchObject({
-      status: "healthy",
-      enabled: true,
-      configured: { webhook: true },
-    });
+    expect(body.data).toMatchObject({ status: "healthy" });
+    expect(body.data).not.toHaveProperty("configured");
+    expect(body.data).not.toHaveProperty("lastEvent");
+    expect(body.data).not.toHaveProperty("recentQuarantinedCount");
     expect(mockConvexServerCall).toHaveBeenCalledWith(
       "/neetocal/webhook-events/health",
       {}
     );
   });
 
-  it("reports unhealthy when the webhook secret is missing", async () => {
+  it("reports unhealthy when the webhook secret is missing, without naming it", async () => {
     vi.stubEnv("NEETOCAL_WEBHOOK_SECRET", "");
     __resetNeetoCalFlagCacheForTests();
 
     const response = await GET();
     expect(response.status).toBe(503);
     const body = await response.json();
-    expect(body.data).toMatchObject({
-      status: "unhealthy",
-      error: "webhook_secret_missing",
-    });
+    expect(body.data).toMatchObject({ status: "unhealthy" });
+    expect(body.data).not.toHaveProperty("error");
   });
 
-  it("reports unhealthy when the ledger is unreachable", async () => {
+  it("reports unhealthy when the ledger is unreachable, without internal detail", async () => {
     mockConvexServerCall.mockRejectedValueOnce(new Error("Convex down"));
 
     const response = await GET();
     expect(response.status).toBe(503);
     const body = await response.json();
-    expect(body.data).toMatchObject({ error: "ledger_unreachable" });
+    expect(body.data).toMatchObject({ status: "unhealthy" });
+    expect(body.data).not.toHaveProperty("error");
   });
 });

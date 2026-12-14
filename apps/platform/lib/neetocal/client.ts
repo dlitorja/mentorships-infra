@@ -34,8 +34,11 @@ export type NeetoCalFetchOptions = {
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_ATTEMPTS = 3;
 
-function isRetryable(status: number): boolean {
-  return status === 429 || status >= 500;
+function isRetryable(method: NeetoCalFetchOptions["method"], status: number): boolean {
+  // B2: writes must not be replayed. Only GET (slot/status reads) is
+  // idempotent enough to retry; a POST/PATCH/DELETE may have committed at the
+  // vendor even when the response was lost.
+  return method === "GET" && (status === 429 || status >= 500);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -97,7 +100,7 @@ export async function neetoFetch<T>(
           path
         );
 
-        if (attempt < MAX_ATTEMPTS && isRetryable(response.status)) {
+        if (attempt < MAX_ATTEMPTS && isRetryable(method, response.status)) {
           lastError = error;
           await sleep(250 * 2 ** (attempt - 1));
           continue;
@@ -118,7 +121,7 @@ export async function neetoFetch<T>(
 
       lastError = new NeetoCalApiError(message, aborted ? 504 : 502, path);
 
-      if (attempt < MAX_ATTEMPTS) {
+      if (attempt < MAX_ATTEMPTS && method === "GET") {
         await sleep(250 * 2 ** (attempt - 1));
         continue;
       }

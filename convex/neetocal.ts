@@ -20,6 +20,13 @@ const neetocalEventStatus = v.union(
   v.literal("failed")
 );
 
+/**
+ * Raw vendor payloads can contain student PII (name, email, form answers).
+ * Keep them long enough to debug a delivery, then clear the body. The body
+ * hash and classification stay so idempotency and health still work.
+ */
+export const RAW_PAYLOAD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 export const recordWebhookEvent = internalMutation({
   args: {
     providerEventId: v.optional(v.string()),
@@ -68,6 +75,7 @@ export const recordWebhookEvent = internalMutation({
       signatureValid: args.signatureValid,
       status: "received",
       rawPayload: args.rawPayload,
+      rawPayloadRetainUntil: args.receivedAt + RAW_PAYLOAD_RETENTION_MS,
     });
 
     return { duplicate: false as const, id, status: "received" as const };
@@ -91,6 +99,41 @@ export const markWebhookEvent = internalMutation({
     });
 
     return { updated: true };
+  },
+});
+
+/**
+ * Clears expired raw payloads in bounded batches. Idempotent: already-purged
+ * rows have no retain-until value, so the index range skips them.
+ */
+export const purgeExpiredRawPayloads = internalMutation({
+  args: {
+    now: v.optional(v.number()),
+    limit: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const now = args.now ?? Date.now();
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
+
+    const rows = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_rawPayloadRetainUntil", (q) =>
+        q.lt("rawPayloadRetainUntil", now)
+      )
+      .take(limit);
+
+    let purged = 0;
+    for (const row of rows) {
+      if (!row.rawPayload) continue;
+      await ctx.db.patch(row._id, {
+        rawPayload: "",
+        rawPayloadPurgedAt: now,
+        rawPayloadRetainUntil: undefined,
+      });
+      purged += 1;
+    }
+
+    return { purged, scanned: rows.length };
   },
 });
 
