@@ -5097,7 +5097,17 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
   if (page.isDone) {
     let onboardingCursor: string | null = null;
     for (let i = 0; i < 10; i++) {
-      const onboardingPage = await ctx.runQuery(
+      const onboardingPage: {
+        candidates: Array<{
+          onboardingId: string;
+          studentEmail: string;
+          studentName: string | null;
+          reminderCount: number;
+          lastReminderSentAt: number | null;
+        }>;
+        nextCursor: string | null;
+        isDone: boolean;
+      } = await ctx.runQuery(
         (internal as any).onboardingQuestionnaire
           .listStaleOnboardingsWithoutSubmission,
         { cursor: onboardingCursor }
