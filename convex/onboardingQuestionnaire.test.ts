@@ -2069,8 +2069,9 @@ test("HUC-107: listStaleOnboardingsWithoutSubmission finds assigned rows with no
     internal.onboardingQuestionnaire.listStaleOnboardingsWithoutSubmission,
     {}
   );
-  expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({
+  expect(rows.isDone).toBe(true);
+  expect(rows.candidates).toHaveLength(1);
+  expect(rows.candidates[0]).toMatchObject({
     onboardingId,
     studentEmail: "huc107@example.com",
     reminderCount: 0,
@@ -2108,5 +2109,5 @@ test("HUC-107: markOnboardingReminderSent is idempotent and excludes the row fro
     internal.onboardingQuestionnaire.listStaleOnboardingsWithoutSubmission,
     {}
   );
-  expect(rows).toHaveLength(0);
+  expect(rows.candidates).toHaveLength(0);
 });

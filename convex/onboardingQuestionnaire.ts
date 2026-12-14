@@ -1196,24 +1196,35 @@ export const listStaleDraftsForReminder = internalQuery({
  * submission row at all (the Clerk user.created race). The submission-row
  * scan above never sees these students, so reminders were silently skipped.
  *
- * Bounded by STALE_BATCH_LIMIT; the tables are small and this runs hourly.
+ * One page per call (Greptile P2: do not `collect()` the whole table).
+ * The HTTP handler carries `nextCursor` and loops until it has filled
+ * the batch, so enrollment history growth costs pages, not one giant
+ * read that can fail the draft scan too.
  * Rows that have a submission (draft or submitted) are handled by the
  * existing scan, so they are excluded here to avoid double sends.
  */
 export const listStaleOnboardingsWithoutSubmission = internalQuery({
-  args: {},
-  returns: v.array(
-    v.object({
-      onboardingId: v.id("adminOnboardings"),
-      studentEmail: v.string(),
-      studentName: v.union(v.string(), v.null()),
-      reminderCount: v.number(),
-      lastReminderSentAt: v.union(v.number(), v.null()),
-    })
-  ),
-  handler: async (ctx) => {
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  returns: v.object({
+    candidates: v.array(
+      v.object({
+        onboardingId: v.id("adminOnboardings"),
+        studentEmail: v.string(),
+        studentName: v.union(v.string(), v.null()),
+        reminderCount: v.number(),
+        lastReminderSentAt: v.union(v.number(), v.null()),
+      })
+    ),
+    nextCursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
     const now = Date.now();
-    const rows = await ctx.db.query("adminOnboardings").collect();
+    const page = await ctx.db.query("adminOnboardings").paginate({
+      numItems: 100,
+      cursor: args.cursor ?? null,
+    });
+    const rows = page.page;
     const out: Array<{
       onboardingId: Id<"adminOnboardings">;
       studentEmail: string;
@@ -1269,7 +1280,11 @@ export const listStaleOnboardingsWithoutSubmission = internalQuery({
       if (out.length >= STALE_BATCH_LIMIT) break;
     }
 
-    return out;
+    return {
+      candidates: out,
+      nextCursor: page.continueCursor,
+      isDone: page.isDone,
+    };
   },
 });
 

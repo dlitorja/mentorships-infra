@@ -5082,13 +5082,37 @@ export const httpOnboardingStaleQuestionnaire = httpAction(async (ctx, request) 
   // HUC-107: once the submission scan is exhausted, append assigned
   // onboardings that have no submission row at all. They use the same
   // reminder cadence but are tracked on adminOnboardings.
-  const onboardingCandidates = page.isDone
-    ? await ctx.runQuery(
+  //
+  // Greptile P2: the onboarding scan is paginated, so keep pulling
+  // pages (each `runQuery` may paginate once) until the batch is
+  // full or the partition ends. Bounded so one request can never
+  // walk the whole enrollment history.
+  let onboardingCandidates: Array<{
+    onboardingId: string;
+    studentEmail: string;
+    studentName: string | null;
+    reminderCount: number;
+    lastReminderSentAt: number | null;
+  }> = [];
+  if (page.isDone) {
+    let onboardingCursor: string | null = null;
+    for (let i = 0; i < 10; i++) {
+      const onboardingPage = await ctx.runQuery(
         (internal as any).onboardingQuestionnaire
           .listStaleOnboardingsWithoutSubmission,
-        {}
-      )
-    : [];
+        { cursor: onboardingCursor }
+      );
+      onboardingCandidates = onboardingCandidates.concat(
+        onboardingPage.candidates
+      );
+      if (onboardingPage.isDone || onboardingPage.candidates.length === 0) {
+        break;
+      }
+      if (!onboardingPage.nextCursor) break;
+      onboardingCursor = onboardingPage.nextCursor;
+      if (onboardingCandidates.length >= 50) break;
+    }
+  }
 
   return new Response(JSON.stringify({ ...page, onboardingCandidates }), {
     status: 200,

@@ -76,7 +76,7 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
       );
     }
 
-    const drafts = await step.run("scan", async () => {
+    const scanResult = await step.run("scan", async () => {
       // Greptile P1 follow-up: return the result from step.run so
       // Inngest can restore it across a resume. Without a return
       // value, `drafts` would be empty on resume (the step
@@ -165,6 +165,13 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
       }
       return { drafts: collected, onboardingCandidates };
     });
+
+    // Greptile P1: a run that saved the pre-HUC-107 `scan` result
+    // resumes with the old bare array. Accept both shapes so the
+    // remaining sends and marks can finish instead of throwing.
+    const drafts = Array.isArray(scanResult)
+      ? { drafts: scanResult, onboardingCandidates: [] }
+      : scanResult;
 
     if (!drafts.drafts.length && drafts.onboardingCandidates.length === 0) {
       return { sent: 0 };
@@ -380,6 +387,9 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
             questionnaireUrl,
             reminderNumber: next,
             maxReminders,
+            // These students have no questionnaire row, so the
+            // "your draft is still saved" copy would be a lie.
+            hasDraft: false,
           });
           const sendResult = await sendEmail({
             to: candidate.studentEmail,
@@ -390,6 +400,20 @@ export const onboardingQuestionnaireReminders = inngest.createFunction(
             idempotencyKey: `onboarding-reminder:onboarding:${candidate.onboardingId}:${next}`,
           });
           if (!sendResult.ok) {
+            // Greptile P2: sendEmail returns (rather than throws)
+            // on config/provider failures. Report the reason so a
+            // silent skip is visible, matching the draft path.
+            const errMsg =
+              "error" in sendResult
+                ? sendResult.error
+                : `skipped: ${sendResult.reason}`;
+            reportError({
+              source: "inngest:onboarding-questionnaire-reminders:send",
+              error: new Error(errMsg),
+              level: "warn",
+              message: "Onboarding reminder email failed",
+              context: { onboardingId: candidate.onboardingId },
+            });
             return { skipped: true, reason: "send-failed" } as const;
           }
           return { sent: true, next } as const;
