@@ -108,23 +108,32 @@ async function main() {
     fail(`expected 200 for a valid delivery, got ${first.status}`, first);
     return;
   }
-  console.log(`PASS: valid delivery accepted (status ${first.status})`);
-  if (first.body && typeof first.body === "object") {
-    console.log(
-      JSON.stringify({
-        ok: first.body.ok ?? null,
-        processed: first.body.processed ?? null,
-        id: first.body.id ?? null,
-      })
-    );
+  if (first.body?.ignored === "neetocal_disabled") {
+    fail("route is disabled; enable the kill switches or run with --disabled", first);
+    return;
   }
+  if (first.body?.ok !== true || first.body?.processed !== true) {
+    fail(
+      "expected ok:true and processed:true for a valid delivery (check the ledger/status patch)",
+      first
+    );
+    return;
+  }
+  console.log(`PASS: valid delivery accepted and recorded (status ${first.status})`);
+  console.log(
+    JSON.stringify({
+      ok: first.body.ok,
+      processed: first.body.processed,
+      id: first.body.id ?? null,
+    })
+  );
 
   if (checkDuplicate) {
     const second = await post(body, signature);
     if (
       second.status !== 200 ||
-      !second.body ||
-      second.body.duplicate !== true
+      second.body?.ok !== true ||
+      second.body?.duplicate !== true
     ) {
       fail(`expected a duplicate no-op, got ${second.status}`, second);
     } else {
