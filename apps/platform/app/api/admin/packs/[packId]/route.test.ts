@@ -134,6 +134,22 @@ describe("PATCH /api/admin/packs/[packId]", () => {
     });
   });
 
+  it("maps a released-seat refusal to 409", async () => {
+    mockMutation.mockRejectedValueOnce(
+      new ConvexError({
+        code: "SESSION_PACK_SEAT_RELEASED",
+        message:
+          "This pack's seat was released when it expired. Create a new pack or re-reserve a seat instead of adding sessions here.",
+      })
+    );
+
+    const response = await PATCH(request(), context());
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "SESSION_PACK_SEAT_RELEASED",
+    });
+  });
+
   it("rejects remaining greater than total before calling Convex", async () => {
     const response = await PATCH(
       request({ remainingSessions: 5, totalSessions: 4 }),
