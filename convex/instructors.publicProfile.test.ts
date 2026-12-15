@@ -250,3 +250,43 @@ test("getPublicTestimonials is deterministic, unauthenticated-safe, and omits un
   expect(limited).toHaveLength(1);
   expect(limited[0]).toEqual(first[0]);
 });
+
+test("getPublicTestimonials clamps limit bounds", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    const instructorId = await seedInstructor(ctx, {
+      slug: "bounds-artist",
+      name: "Bounds Artist",
+    });
+    for (let i = 0; i < 105; i++) {
+      await ctx.db.insert("instructorTestimonials", {
+        instructorId,
+        name: `Author ${i}`,
+        text: `Testimonial ${i}`,
+      });
+    }
+  });
+
+  const zero = await t.query(api.instructors.getPublicTestimonials, { limit: 0 });
+  expect(zero).toHaveLength(0);
+
+  const negative = await t.query(api.instructors.getPublicTestimonials, { limit: -5 });
+  expect(negative).toHaveLength(0);
+
+  const fractional = await t.query(api.instructors.getPublicTestimonials, { limit: 2.9 });
+  expect(fractional).toHaveLength(2);
+
+  const capped = await t.query(api.instructors.getPublicTestimonials, { limit: 500 });
+  expect(capped).toHaveLength(100);
+
+  const byDefault = await t.query(api.instructors.getPublicTestimonials, {});
+  expect(byDefault).toHaveLength(50);
+
+  for (const nonFinite of [NaN, Infinity, -Infinity]) {
+    const fallback = await t.query(api.instructors.getPublicTestimonials, {
+      limit: nonFinite,
+    });
+    expect(fallback).toHaveLength(50);
+  }
+});
