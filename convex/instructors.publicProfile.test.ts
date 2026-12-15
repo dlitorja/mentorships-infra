@@ -250,3 +250,38 @@ test("getPublicTestimonials is deterministic, unauthenticated-safe, and omits un
   expect(limited).toHaveLength(1);
   expect(limited[0]).toEqual(first[0]);
 });
+
+test("getPublicTestimonials clamps limit bounds", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    const instructorId = await seedInstructor(ctx, {
+      slug: "bounds-artist",
+      name: "Bounds Artist",
+    });
+    // More than the 100-row upper cap and the 50-row default.
+    for (let i = 0; i < 105; i++) {
+      await ctx.db.insert("instructorTestimonials", {
+        instructorId,
+        name: `Student ${i}`,
+        text: `Testimonial ${i}`,
+      });
+    }
+  });
+
+  await expect(
+    t.query(api.instructors.getPublicTestimonials, { limit: 0 })
+  ).resolves.toHaveLength(0);
+  await expect(
+    t.query(api.instructors.getPublicTestimonials, { limit: -5 })
+  ).resolves.toHaveLength(0);
+  await expect(
+    t.query(api.instructors.getPublicTestimonials, { limit: 1.9 })
+  ).resolves.toHaveLength(1);
+  await expect(
+    t.query(api.instructors.getPublicTestimonials, {})
+  ).resolves.toHaveLength(50);
+  await expect(
+    t.query(api.instructors.getPublicTestimonials, { limit: 150 })
+  ).resolves.toHaveLength(100);
+});
