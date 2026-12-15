@@ -2,6 +2,7 @@ import { task, logger } from "@trigger.dev/sdk";
 import {
   EXPORT_ARTIFACT_TTL_MS,
   generateLinksCsv,
+  getWorkspaceStorageB2Credentials,
   uniqueArchiveName,
 } from "@mentorships/storage";
 import archiver from "archiver";
@@ -26,8 +27,8 @@ const CONVEX_SITE_URL = (
   .replace(/\/+$/, "")
   .replace(/\.convex\.cloud$/, ".convex.site");
 const CONVEX_HTTP_KEY = process.env.CONVEX_HTTP_KEY;
-const B2_KEY_ID = (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID);
-const B2_APPLICATION_KEY = (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY);
+// Credentials resolve at call time: WORKSPACE_STORAGE_B2_* preferred,
+// falling back to the shared B2_* pair while the scoped key rolls out.
 // Workspace exports read workspace file objects and write the ZIP back
 // beside them, so every B2 call here targets the WORKSPACE bucket, not
 // the generic `B2_BUCKET_NAME` (video-editor uploads). They were
@@ -62,16 +63,10 @@ function getWorkspaceBucket(): string {
 }
 
 function getB2Client(): S3Client {
-  if (!B2_KEY_ID || !B2_APPLICATION_KEY) {
-    throw new Error("Missing B2 credentials");
-  }
   return new S3Client({
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
-    credentials: {
-      accessKeyId: B2_KEY_ID,
-      secretAccessKey: B2_APPLICATION_KEY,
-    },
+    credentials: getWorkspaceStorageB2Credentials(),
     forcePathStyle: true,
   });
 }

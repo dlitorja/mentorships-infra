@@ -36,6 +36,9 @@
  * Env:
  *   RECORDINGS_BUCKET_NAME  target (default `mentorship-call-storage`)
  *   LEGACY_RECORDINGS_SOURCE_BUCKET  source (default `instructor-uploads`)
+ *   RECORDINGS_B2_KEY_ID, RECORDINGS_B2_APPLICATION_KEY — recordings-scoped
+ *     key (preferred). Falls back to B2_KEY_ID / B2_APPLICATION_KEY when
+ *     neither is set.
  *   B2_REGION (default `us-east-005`), B2_ENDPOINT (derived)
  */
 import {
@@ -80,11 +83,18 @@ function parseArgs(argv: string[]): Args {
 }
 
 function loadConfig() {
-  const accessKeyId = process.env.B2_KEY_ID;
-  const secretAccessKey = process.env.B2_APPLICATION_KEY;
+  const scopedKeyId = process.env.RECORDINGS_B2_KEY_ID?.trim();
+  const scopedAppKey = process.env.RECORDINGS_B2_APPLICATION_KEY?.trim();
+  if ((scopedKeyId || scopedAppKey) && !(scopedKeyId && scopedAppKey)) {
+    throw new Error(
+      "Incomplete B2 scoped credentials for recordings: set both RECORDINGS_B2_KEY_ID and RECORDINGS_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY"
+    );
+  }
+  const accessKeyId = scopedKeyId || process.env.B2_KEY_ID;
+  const secretAccessKey = scopedAppKey || process.env.B2_APPLICATION_KEY;
   if (!accessKeyId || !secretAccessKey) {
     throw new Error(
-      "Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set"
+      "Missing B2 credentials: set RECORDINGS_B2_KEY_ID / RECORDINGS_B2_APPLICATION_KEY (preferred) or B2_KEY_ID / B2_APPLICATION_KEY"
     );
   }
 

@@ -106,17 +106,34 @@ function getBucket() {
   return requireEnv("WORKSPACE_STORAGE_BUCKET_NAME", BUCKET);
 }
 
+function workspaceCredentials() {
+  // Storage backups live in the workspace storage bucket (or the
+  // CONVEX_STORAGE_BACKUP_BUCKET override). Prefer the workspace-scoped
+  // key; fall back to B2_* while it rolls out.
+  const scopedKeyId = process.env.WORKSPACE_STORAGE_B2_KEY_ID?.trim();
+  const scopedAppKey = process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY?.trim();
+  if (scopedKeyId || scopedAppKey) {
+    if (!scopedKeyId || !scopedAppKey) {
+      throw new Error(
+        "Incomplete B2 scoped credentials for workspace storage: set both WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY."
+      );
+    }
+    return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
+  }
+  return {
+    accessKeyId: requireEnv("B2_KEY_ID", process.env.B2_KEY_ID),
+    secretAccessKey: requireEnv(
+      "B2_APPLICATION_KEY",
+      process.env.B2_APPLICATION_KEY
+    ),
+  };
+}
+
 function getClient() {
   return new S3Client({
     region: REGION,
     endpoint: ENDPOINT,
-    credentials: {
-      accessKeyId: requireEnv("B2_KEY_ID", process.env.B2_KEY_ID),
-      secretAccessKey: requireEnv(
-        "B2_APPLICATION_KEY",
-        process.env.B2_APPLICATION_KEY
-      ),
-    },
+    credentials: workspaceCredentials(),
     forcePathStyle: true,
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",

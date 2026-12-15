@@ -12,6 +12,7 @@ import {
   signedWorkspaceUploadUrl,
   signedWorkspaceDownloadUrl,
 } from "./lib/b2WorkspaceUpload";
+import { getWorkspaceStorageB2Credentials } from "./lib/b2WorkspaceCredentials";
 
 import {
   B2_BINDING_AGE_MS,
@@ -2353,8 +2354,11 @@ type B2Credentials = {
 };
 
 function loadB2Credentials(): B2Credentials {
-  const accessKeyId = process.env.B2_KEY_ID;
-  const secretAccessKey = process.env.B2_APPLICATION_KEY;
+  // Workspace Storage has its own scoped key pair
+  // (`WORKSPACE_STORAGE_B2_KEY_ID` / `WORKSPACE_STORAGE_B2_APPLICATION_KEY`),
+  // falling back to the shared `B2_KEY_ID` / `B2_APPLICATION_KEY` pair
+  // while the scoped vars are being rolled out. See the helper for details.
+  const { accessKeyId, secretAccessKey } = getWorkspaceStorageB2Credentials();
   // Workspace bucket lives in `us-east-005`. Deliberately separate
   // from `B2_REGION` (which the existing `packages/storage` client
   // defaults to `us-west-002` for the instructor-uploads bucket).
@@ -2367,11 +2371,6 @@ function loadB2Credentials(): B2Credentials {
     `https://s3.${region}.backblazeb2.com`;
   const bucket =
     process.env.WORKSPACE_STORAGE_BUCKET_NAME || "mentorship-workspace-storage";
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error(
-      "Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set"
-    );
-  }
   return { accessKeyId, secretAccessKey, region, endpoint, bucket };
 }
 

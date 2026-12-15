@@ -100,6 +100,9 @@ type B2Config = {
 };
 
 function loadConfig(): B2Config {
+  // Targets the Huckleberry Drive bucket (`B2_BUCKET_NAME`, default
+  // `huckleberry-drive-files`), so it keeps the shared Drive pair
+  // `B2_KEY_ID` / `B2_APPLICATION_KEY`. See docs/runbooks/b2-credentials.md.
   const accessKeyId = process.env.B2_KEY_ID;
   const secretAccessKey = process.env.B2_APPLICATION_KEY;
   const region = process.env.B2_REGION || "us-east-005";

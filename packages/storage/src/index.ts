@@ -1,10 +1,13 @@
 export {
   getB2Client,
   getB2CredentialsForBucket,
+  getRecordingsB2Credentials,
+  getWorkspaceStorageB2Credentials,
   B2_BUCKET_NAME,
   B2_BUCKET_REGION,
   getRecordingsBucketName,
   RECORDINGS_KEY_PREFIX,
+  type B2Credentials,
 } from "./client";
 
 export {

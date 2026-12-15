@@ -132,6 +132,24 @@ export default defineConfig({
         );
         pushIfPresent("B2_KEY_ID", process.env.B2_KEY_ID);
         pushIfPresent("B2_APPLICATION_KEY", process.env.B2_APPLICATION_KEY);
+        // Workspace Storage scoped key pair (Bitwarden
+        // `mentorships-convex-workspace-prod`). Drive keeps B2_*. Synced
+        // only when present locally (e.g. exported from Bitwarden at deploy
+        // time); a missing or redacted value leaves the dashboard value
+        // untouched so the transitional B2_* fallback keeps working.
+        const pushScopedSecret = (name: string, raw: string | undefined) => {
+          const value = raw?.trim();
+          if (!value || value === "[SENSITIVE]") return;
+          emitted.push({ name, value });
+        };
+        pushScopedSecret(
+          "WORKSPACE_STORAGE_B2_KEY_ID",
+          process.env.WORKSPACE_STORAGE_B2_KEY_ID
+        );
+        pushScopedSecret(
+          "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
+          process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY
+        );
         // B2_ENDPOINT is bucket configuration — emitted only in the
         // opt-in block below, so it cannot drift from the dashboard value
         // (it was previously emitted twice).

@@ -122,6 +122,13 @@ by "only emit when the local value is non-empty". Consequences:
   skipped with a warning and the dashboard value is kept.
 - Env var names starting with `TRIGGER_` are stripped by the platform. Use a
   different name (e.g. `CONVEX_TRIGGER_CALLBACK_SECRET`).
+- Workspace Storage tasks read `WORKSPACE_STORAGE_B2_KEY_ID` /
+  `WORKSPACE_STORAGE_B2_APPLICATION_KEY` (preferred) and fall back to
+  `B2_KEY_ID` / `B2_APPLICATION_KEY` while the scoped key rolls out. The
+  scoped pair is synced only when present locally (placeholders skipped), so
+  export it from Bitwarden at deploy time or set it in the dashboard. Drive
+  tasks continue to use `B2_*`. Full inventory and rotation plan:
+  [`b2-credentials.md`](./b2-credentials.md).
 
 Prefer setting a secret in the Trigger.dev dashboard rather than on a local
 machine. The CLI has no `env set` command for blocked names.

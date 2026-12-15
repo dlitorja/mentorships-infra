@@ -1149,6 +1149,12 @@ let b2AuthCache: B2Auth | null = null;
 let b2AuthCacheTime: number = 0;
 const B2_AUTH_CACHE_TTL = 3600_000; // 1 hour
 
+/**
+ * Drive (`B2_BUCKET_NAME` = `huckleberry-drive-files`) native-API auth.
+ * Intentionally uses the shared `B2_KEY_ID` / `B2_APPLICATION_KEY` pair —
+ * Workspace Storage has its own `WORKSPACE_STORAGE_B2_*` pair. See
+ * docs/runbooks/b2-credentials.md.
+ */
 async function getB2Auth(): Promise<B2Auth> {
   if (b2AuthCache && Date.now() - b2AuthCacheTime < B2_AUTH_CACHE_TTL) {
     return b2AuthCache;
