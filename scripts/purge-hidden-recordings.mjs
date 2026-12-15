@@ -6,7 +6,10 @@
  * hide marker and prints the number of versions and bytes that would be
  * deleted. Pass --apply to delete each exact version (uploads + hide markers).
  *
- * Required env: B2_KEY_ID, B2_APPLICATION_KEY, RECORDINGS_BUCKET_NAME.
+ * Credentials: RECORDINGS_B2_KEY_ID / RECORDINGS_B2_APPLICATION_KEY preferred
+ * (recordings-scoped key); falls back to B2_KEY_ID / B2_APPLICATION_KEY when
+ * neither scoped var is set.
+ * Required env: RECORDINGS_BUCKET_NAME.
  * Optional: B2_REGION, B2_ENDPOINT, --before <ISO date> to scope by latest
  * hide timestamp.
  */
@@ -40,13 +43,27 @@ const endpoint =
   process.env.B2_ENDPOINT ||
   `https://s3.${region}.backblazeb2.com`;
 
+const scopedKeyId = process.env.RECORDINGS_B2_KEY_ID?.trim();
+const scopedAppKey = process.env.RECORDINGS_B2_APPLICATION_KEY?.trim();
+if ((scopedKeyId || scopedAppKey) && !(scopedKeyId && scopedAppKey)) {
+  console.error(
+    "Incomplete B2 scoped credentials for recordings: set both RECORDINGS_B2_KEY_ID and RECORDINGS_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY"
+  );
+  process.exit(1);
+}
+const accessKeyId = scopedKeyId || process.env.B2_KEY_ID;
+const secretAccessKey = scopedAppKey || process.env.B2_APPLICATION_KEY;
+if (!accessKeyId || !secretAccessKey) {
+  console.error(
+    "Missing B2 credentials: set RECORDINGS_B2_KEY_ID / RECORDINGS_B2_APPLICATION_KEY (preferred) or B2_KEY_ID / B2_APPLICATION_KEY"
+  );
+  process.exit(1);
+}
+
 const client = new S3Client({
   region,
   endpoint,
-  credentials: {
-    accessKeyId: process.env.B2_KEY_ID,
-    secretAccessKey: process.env.B2_APPLICATION_KEY,
-  },
+  credentials: { accessKeyId, secretAccessKey },
   forcePathStyle: true,
   requestChecksumCalculation: "WHEN_REQUIRED",
   responseChecksumValidation: "WHEN_REQUIRED",

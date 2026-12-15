@@ -26,7 +26,11 @@ export interface Env {
   // Turnstile verification
   TURNSTILE_SECRET_KEY: string;
 
-  // Backblaze B2 (S3-compatible) presigned URLs
+  // Backblaze B2 (S3-compatible) presigned URLs for Huckleberry Drive
+  // share links. Drive keeps the Drive-scoped key; Cloudflare Workers use
+  // their own secret names (`B2_ACCESS_KEY_ID` / `B2_SECRET_ACCESS_KEY`
+  // hold the same Drive key as Vercel's `B2_KEY_ID` / `B2_APPLICATION_KEY`).
+  // See docs/runbooks/b2-credentials.md.
   B2_ENDPOINT: string;
   B2_ACCESS_KEY_ID: string;
   B2_SECRET_ACCESS_KEY: string;

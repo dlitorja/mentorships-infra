@@ -41,7 +41,7 @@ hide marker and keeps billing the bytes.
 | `CONVEX_DEPLOY_KEY` | Deployment admin key — `convex export` needs admin access; Convex has no read-only deploy key. Synced from `.env.local`/CI by `trigger.config.ts` when present. Never log it. |
 | `NEXT_PUBLIC_CONVEX_URL` | Derives the deployment name used in the key path. |
 | `WORKSPACE_STORAGE_BUCKET_NAME` | Backup bucket (already used by workspace exports). |
-| `B2_KEY_ID`, `B2_APPLICATION_KEY` | B2 credentials. |
+| `WORKSPACE_STORAGE_B2_KEY_ID`, `WORKSPACE_STORAGE_B2_APPLICATION_KEY` | Workspace-scoped B2 credentials (preferred). Transitional fallback: `B2_KEY_ID`, `B2_APPLICATION_KEY` when neither workspace var is set. See `docs/runbooks/b2-credentials.md`. |
 | `B2_REGION` / `WORKSPACE_STORAGE_BUCKET_REGION` | Defaults to `us-east-005`. |
 | `CONVEX_BACKUP_ALERT_EMAIL` | Optional. Failure alerts go here via Resend. |
 

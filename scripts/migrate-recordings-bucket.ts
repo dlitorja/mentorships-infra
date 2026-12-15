@@ -36,6 +36,10 @@
  * Env:
  *   RECORDINGS_BUCKET_NAME  target (default `mentorship-call-storage`)
  *   LEGACY_RECORDINGS_SOURCE_BUCKET  source (default `instructor-uploads`)
+ *   B2_KEY_ID, B2_APPLICATION_KEY — shared credentials that cover BOTH the
+ *     legacy source bucket and the recordings target bucket. Deliberately
+ *     NOT `RECORDINGS_B2_*`: a recordings-scoped key cannot list/read/delete
+ *     objects in the distinct source bucket.
  *   B2_REGION (default `us-east-005`), B2_ENDPOINT (derived)
  */
 import {
@@ -80,11 +84,15 @@ function parseArgs(argv: string[]): Args {
 }
 
 function loadConfig() {
+  // This migration spans two buckets: the legacy source bucket
+  // (`instructor-uploads`) and the recordings target bucket. A
+  // recordings-scoped key only grants access to the target, so the
+  // operation intentionally uses the shared B2_* pair that covers both.
   const accessKeyId = process.env.B2_KEY_ID;
   const secretAccessKey = process.env.B2_APPLICATION_KEY;
   if (!accessKeyId || !secretAccessKey) {
     throw new Error(
-      "Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set"
+      "Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set (migration reads the legacy source bucket and writes the recordings target)"
     );
   }
 
