@@ -134,31 +134,41 @@ export default defineConfig({
         pushIfPresent("B2_APPLICATION_KEY", process.env.B2_APPLICATION_KEY);
         // Workspace Storage scoped key pair (Bitwarden
         // `mentorships-convex-workspace-prod`). Drive keeps B2_*. Synced
-        // only when present locally (e.g. exported from Bitwarden at deploy
-        // time); a missing or redacted value leaves the dashboard value
+        // only when BOTH halves are present and valid locally (e.g. exported
+        // from Bitwarden at deploy time). Missing or redacted values, and
+        // template placeholders such as `<COPY_FROM_BITWARDEN>` (a copied
+        // `.env.example`), are never synced: syncing one half of the pair
+        // would overwrite one dashboard value and leave a mismatched or
+        // half-set pair, breaking workspace exports/backups/cleanup. When
+        // either half is missing/invalid both dashboard values are left
         // untouched so the transitional B2_* fallback keeps working.
-        // Skip template placeholders too: copying `.env.example` verbatim
-        // puts `<COPY_FROM_BITWARDEN>` in the local env, and syncing that
-        // would overwrite a working dashboard credential.
-        const pushScopedSecret = (name: string, raw: string | undefined) => {
+        const parseSyncedSecret = (raw: string | undefined): string | null => {
           const value = raw?.trim();
-          if (!value || value === "[SENSITIVE]") return;
+          if (!value || value === "[SENSITIVE]") return null;
           if (/^<[^<>]+>$/.test(value) || /^your_[a-z0-9_]+$/i.test(value)) {
-            console.warn(
-              `[trigger.config] Skipping ${name} sync: template placeholder "${value}" is not a credential. The Trigger.dev dashboard value is left untouched.`
-            );
-            return;
+            return null;
           }
-          emitted.push({ name, value });
+          return value;
         };
-        pushScopedSecret(
-          "WORKSPACE_STORAGE_B2_KEY_ID",
-          process.env.WORKSPACE_STORAGE_B2_KEY_ID
-        );
-        pushScopedSecret(
-          "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
-          process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY
-        );
+        {
+          const keyName = "WORKSPACE_STORAGE_B2_KEY_ID";
+          const secretName = "WORKSPACE_STORAGE_B2_APPLICATION_KEY";
+          const rawKey = process.env[keyName];
+          const rawSecret = process.env[secretName];
+          const key = parseSyncedSecret(rawKey);
+          const secret = parseSyncedSecret(rawSecret);
+          if (key && secret) {
+            emitted.push({ name: keyName, value: key });
+            emitted.push({ name: secretName, value: secret });
+          } else if (rawKey?.trim() || rawSecret?.trim()) {
+            console.warn(
+              `[trigger.config] Skipping ${keyName}/${secretName} sync: ` +
+                "only one valid credential is present (the other is missing, " +
+                "redacted, or a template placeholder). Both Trigger.dev " +
+                "dashboard values are left untouched."
+            );
+          }
+        }
         // B2_ENDPOINT is bucket configuration — emitted only in the
         // opt-in block below, so it cannot drift from the dashboard value
         // (it was previously emitted twice).
