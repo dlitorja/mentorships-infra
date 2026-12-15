@@ -4,11 +4,30 @@ Use this after the NeetoCal P1 scaffold is deployed to **staging**. It verifies
 signature handling, idempotency, and the disabled-route behavior without
 creating or editing any session.
 
+## Hosts
+
+- **Canonical staging host:** `https://staging.mentorships.huckleberry.art`
+  (Vercel custom environment `staging`, bound to branch `staging`).
+- **Canonical staging webhook URL:**
+  `https://staging.mentorships.huckleberry.art/api/webhooks/neetocal`
+- **Staging health:** `https://staging.mentorships.huckleberry.art/api/health/neetocal`
+- **Production** is `https://mentorships.huckleberry.art`. `dev.mentorships.huckleberry.art`
+  is a permanent 301 redirect to the production apex; do not use `dev.` for
+  webhooks or health checks.
+- Do not configure NeetoCal against a per-deployment `*.vercel.app` preview
+  URL; preview hosts are not the canonical staging endpoint.
+
 ## Prerequisites
 
 - Staging deployment with the P1 scaffold.
-- `NEETOCAL_ENABLED=true` and `NEETOCAL_WEBHOOK_ENABLED=true` on staging for the
-  enabled checks.
+- Staging-only env names: `NEETOCAL_SUBDOMAIN`, `NEETOCAL_API_KEY`
+  (workspace API key, type `General`), `NEETOCAL_WEBHOOK_SECRET`,
+  `NEETOCAL_TEMPLATE_ID`, `NEETOCAL_ENABLED=true`, `NEETOCAL_WEBHOOK_ENABLED=true`.
+  Keep all of these unset in production.
+- NeetoCal webhook configured for the staging URL above. The handler has no
+  event allowlist and records every event; enable the available booking events
+  (at minimum the P0 target set: confirmed, rescheduled, cancelled, no-show,
+  meeting ended, outcome changed, payment/refund).
 - `NEETOCAL_WEBHOOK_SECRET` set in the deployment. Copy it from the deployment
   environment into your shell; never paste it into a PR, issue, transcript, or
   committed file.
@@ -16,8 +35,12 @@ creating or editing any session.
 
 ```bash
 export NEETOCAL_WEBHOOK_URL=https://staging.mentorships.huckleberry.art/api/webhooks/neetocal
-export NEETOCAL_WEBHOOK_SECRET=<COPY_FROM_VERCEL>
+export NEETOCAL_WEBHOOK_SECRET=<COPY_FROM_STAGING_VERCEL>
 ```
+
+The script defaults to the canonical staging URL and refuses the production
+apex/`dev.` hosts; `NEETOCAL_WEBHOOK_URL` is only an override for a
+non-production preview or local host.
 
 ## 1. Valid delivery
 
