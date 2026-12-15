@@ -199,3 +199,94 @@ test("public profile queries hide unlisted and soft-deleted instructors", async 
     ).resolves.toEqual([]);
   }
 });
+
+test("getPublicTestimonials is deterministic, unauthenticated-safe, and omits undefined role", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    const listedId = await seedInstructor(ctx, {
+      slug: "deterministic-artist",
+      name: "Deterministic Artist",
+    });
+    const hiddenId = await seedInstructor(ctx, {
+      slug: "hidden-testimonial-artist",
+      name: "Hidden",
+      isListed: false,
+    });
+
+    await ctx.db.insert("instructorTestimonials", {
+      instructorId: listedId,
+      name: "With Role",
+      text: "First testimonial",
+      role: "Illustrator",
+    });
+    await ctx.db.insert("instructorTestimonials", {
+      instructorId: listedId,
+      name: "Without Role",
+      text: "Second testimonial",
+    });
+    await ctx.db.insert("instructorTestimonials", {
+      instructorId: hiddenId,
+      name: "Hidden Author",
+      text: "Must not leak",
+    });
+  });
+
+  // No identity: this is the anonymous public landing-page path.
+  const first = await t.query(api.instructors.getPublicTestimonials, {});
+  const second = await t.query(api.instructors.getPublicTestimonials, {});
+
+  expect(first).toEqual(second);
+  expect(first).toHaveLength(2);
+  expect(first.every((row) => row.instructorSlug === "deterministic-artist")).toBe(true);
+
+  const withRole = first.find((row) => row.author === "With Role");
+  const withoutRole = first.find((row) => row.author === "Without Role");
+  expect(withRole?.role).toBe("Illustrator");
+  expect(withoutRole).toBeDefined();
+  expect("role" in (withoutRole as Record<string, unknown>)).toBe(false);
+
+  const limited = await t.query(api.instructors.getPublicTestimonials, { limit: 1 });
+  expect(limited).toHaveLength(1);
+  expect(limited[0]).toEqual(first[0]);
+});
+
+test("getPublicTestimonials clamps limit bounds", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    const instructorId = await seedInstructor(ctx, {
+      slug: "bounds-artist",
+      name: "Bounds Artist",
+    });
+    for (let i = 0; i < 105; i++) {
+      await ctx.db.insert("instructorTestimonials", {
+        instructorId,
+        name: `Author ${i}`,
+        text: `Testimonial ${i}`,
+      });
+    }
+  });
+
+  const zero = await t.query(api.instructors.getPublicTestimonials, { limit: 0 });
+  expect(zero).toHaveLength(0);
+
+  const negative = await t.query(api.instructors.getPublicTestimonials, { limit: -5 });
+  expect(negative).toHaveLength(0);
+
+  const fractional = await t.query(api.instructors.getPublicTestimonials, { limit: 2.9 });
+  expect(fractional).toHaveLength(2);
+
+  const capped = await t.query(api.instructors.getPublicTestimonials, { limit: 500 });
+  expect(capped).toHaveLength(100);
+
+  const byDefault = await t.query(api.instructors.getPublicTestimonials, {});
+  expect(byDefault).toHaveLength(50);
+
+  for (const nonFinite of [NaN, Infinity, -Infinity]) {
+    const fallback = await t.query(api.instructors.getPublicTestimonials, {
+      limit: nonFinite,
+    });
+    expect(fallback).toHaveLength(50);
+  }
+});

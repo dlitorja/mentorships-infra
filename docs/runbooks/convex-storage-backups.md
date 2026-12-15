@@ -64,7 +64,7 @@ ledger reference is still an orphan candidate.
 | `NEXT_PUBLIC_CONVEX_URL` | Deployment name + cloud URL. |
 | `CONVEX_SITE_URL` or `NEXT_PUBLIC_CONVEX_URL` | HTTP action host; `.convex.cloud` is normalized to `.convex.site`. |
 | `CONVEX_HTTP_KEY` | Authenticates `/storage-backup/inventory` (the same internal-caller key used elsewhere). |
-| `B2_KEY_ID`, `B2_APPLICATION_KEY` | B2 credentials. |
+| `WORKSPACE_STORAGE_B2_KEY_ID`, `WORKSPACE_STORAGE_B2_APPLICATION_KEY` | Workspace-scoped B2 credentials (preferred). Transitional fallback: `B2_KEY_ID`, `B2_APPLICATION_KEY` when neither workspace var is set. See `docs/runbooks/b2-credentials.md`. |
 | `WORKSPACE_STORAGE_BUCKET_NAME` | Bucket, unless `CONVEX_STORAGE_BACKUP_BUCKET` overrides it. |
 | `WORKSPACE_STORAGE_BUCKET_REGION` / `B2_REGION` | Defaults to `us-east-005`. |
 | `CONVEX_BACKUP_ALERT_EMAIL` | Optional failure/usage/orphan email recipient. |

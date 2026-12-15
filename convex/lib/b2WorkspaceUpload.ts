@@ -32,6 +32,7 @@ import {
   NotFound,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { getWorkspaceStorageB2Credentials } from "./b2WorkspaceCredentials";
 
 const WORKSPACE_REGION = process.env.WORKSPACE_STORAGE_BUCKET_REGION || "us-east-005";
 const WORKSPACE_ENDPOINT =
@@ -41,22 +42,20 @@ const WORKSPACE_BUCKET = process.env.WORKSPACE_STORAGE_BUCKET_NAME || "mentorshi
 
 const URL_EXPIRY_SECONDS = 3600;
 
-let workspaceClient: S3Client | null = null;
+const workspaceClients = new Map<string, S3Client>();
 
 function getWorkspaceClient(): S3Client {
-  if (workspaceClient) return workspaceClient;
-  const accessKeyId = process.env.B2_KEY_ID;
-  const secretAccessKey = process.env.B2_APPLICATION_KEY;
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error("Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set");
-  }
-  workspaceClient = new S3Client({
+  const credentials = getWorkspaceStorageB2Credentials();
+  const existing = workspaceClients.get(credentials.accessKeyId);
+  if (existing) return existing;
+  const client = new S3Client({
     region: WORKSPACE_REGION,
     endpoint: WORKSPACE_ENDPOINT,
-    credentials: { accessKeyId, secretAccessKey },
+    credentials,
     forcePathStyle: true,
   });
-  return workspaceClient;
+  workspaceClients.set(credentials.accessKeyId, client);
+  return client;
 }
 
 export async function signedWorkspaceUploadUrl(

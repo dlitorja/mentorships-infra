@@ -7,6 +7,7 @@ import {
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-http";
 import { normalizeBaseUrl } from "./packages/emails/src/base-url";
 import { resolveAxiomLogExportSettings } from "./src/axiom-log-export";
+import { collectWorkspaceScopedB2Env } from "./src/trigger-scoped-b2-env";
 
 /**
  * Trigger.dev run logs (including scheduled task output) are not visible in
@@ -132,6 +133,15 @@ export default defineConfig({
         );
         pushIfPresent("B2_KEY_ID", process.env.B2_KEY_ID);
         pushIfPresent("B2_APPLICATION_KEY", process.env.B2_APPLICATION_KEY);
+        // Workspace Storage scoped key pair (Bitwarden
+        // `mentorships-convex-workspace-prod`). Drive keeps B2_*. Both
+        // halves are validated together: a partial or placeholder pair is
+        // skipped as a unit so the dashboard credentials are never split.
+        const scopedB2 = collectWorkspaceScopedB2Env(process.env);
+        for (const warning of scopedB2.warnings) {
+          console.warn(warning);
+        }
+        emitted.push(...scopedB2.entries);
         // B2_ENDPOINT is bucket configuration — emitted only in the
         // opt-in block below, so it cannot drift from the dashboard value
         // (it was previously emitted twice).

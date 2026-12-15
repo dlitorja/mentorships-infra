@@ -18,6 +18,7 @@ import {
   CONVEX_BACKUP_PREFIX,
   CONVEX_BACKUP_RETENTION_DAYS,
   buildConvexBackupKey,
+  getWorkspaceStorageB2Credentials,
   selectExpiredConvexBackupVersions,
 } from "@mentorships/storage";
 import { resolveFrom } from "../../packages/emails/src/envelope";
@@ -113,15 +114,10 @@ function getBackupBucket(): string {
 }
 
 function getB2Client(): S3Client {
-  const accessKeyId = requireEnv("B2_KEY_ID", (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID));
-  const secretAccessKey = requireEnv(
-    "B2_APPLICATION_KEY",
-    (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY)
-  );
   return new S3Client({
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
-    credentials: { accessKeyId, secretAccessKey },
+    credentials: getWorkspaceStorageB2Credentials(),
     forcePathStyle: true,
   });
 }

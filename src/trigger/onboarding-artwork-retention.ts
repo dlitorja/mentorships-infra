@@ -4,6 +4,7 @@ import {
   ListObjectVersionsCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
+import { getWorkspaceStorageB2Credentials } from "@mentorships/storage";
 
 /**
  * Deletes onboarding-questionnaire artwork six months after upload.
@@ -66,15 +67,10 @@ function getWorkspaceBucket(): string {
 }
 
 function getB2Client(): S3Client {
-  const accessKeyId = (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID);
-  const secretAccessKey = (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY);
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error("Missing B2 credentials");
-  }
   return new S3Client({
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
-    credentials: { accessKeyId, secretAccessKey },
+    credentials: getWorkspaceStorageB2Credentials(),
     forcePathStyle: true,
   });
 }
