@@ -1,8 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import { useQuery, useSuspenseQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation, useConvexQuery } from "@convex-dev/react-query";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 
@@ -174,11 +174,15 @@ export type PublicTestimonial = {
 
 /**
  * Fetches public testimonials for the landing page carousel.
+ *
+ * Uses the native Convex websocket subscription instead of the TanStack
+ * HTTP queryFn: the one-shot HTTP path is what intermittently returned
+ * Convex's generic 500 on this public query in production, while the
+ * subscription succeeded. Returns an empty list while loading/on no data
+ * so the carousel can render without suspending.
  */
-export function usePublicTestimonials() {
-  return useSuspenseQuery(
-    convexQuery(api.instructors.getPublicTestimonials, {})
-  );
+export function usePublicTestimonials(): PublicTestimonial[] {
+  return useConvexQuery(api.instructors.getPublicTestimonials, {}) ?? [];
 }
 
 /**

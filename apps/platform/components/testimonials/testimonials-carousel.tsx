@@ -14,7 +14,7 @@ import {
 import { usePublicTestimonials } from '@/lib/queries/convex/use-instructors';
 
 export function TestimonialsCarousel(): React.JSX.Element {
-  const { data: testimonials } = usePublicTestimonials();
+  const testimonials = usePublicTestimonials();
   const [api, setApi] = useState<CarouselApi>();
   const [paused, setPaused] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);

@@ -199,3 +199,54 @@ test("public profile queries hide unlisted and soft-deleted instructors", async 
     ).resolves.toEqual([]);
   }
 });
+
+test("getPublicTestimonials is deterministic, unauthenticated-safe, and omits undefined role", async () => {
+  const t = convexTest(schema, modules);
+
+  await t.run(async (ctx) => {
+    const listedId = await seedInstructor(ctx, {
+      slug: "deterministic-artist",
+      name: "Deterministic Artist",
+    });
+    const hiddenId = await seedInstructor(ctx, {
+      slug: "hidden-testimonial-artist",
+      name: "Hidden",
+      isListed: false,
+    });
+
+    await ctx.db.insert("instructorTestimonials", {
+      instructorId: listedId,
+      name: "With Role",
+      text: "First testimonial",
+      role: "Illustrator",
+    });
+    await ctx.db.insert("instructorTestimonials", {
+      instructorId: listedId,
+      name: "Without Role",
+      text: "Second testimonial",
+    });
+    await ctx.db.insert("instructorTestimonials", {
+      instructorId: hiddenId,
+      name: "Hidden Author",
+      text: "Must not leak",
+    });
+  });
+
+  // No identity: this is the anonymous public landing-page path.
+  const first = await t.query(api.instructors.getPublicTestimonials, {});
+  const second = await t.query(api.instructors.getPublicTestimonials, {});
+
+  expect(first).toEqual(second);
+  expect(first).toHaveLength(2);
+  expect(first.every((row) => row.instructorSlug === "deterministic-artist")).toBe(true);
+
+  const withRole = first.find((row) => row.author === "With Role");
+  const withoutRole = first.find((row) => row.author === "Without Role");
+  expect(withRole?.role).toBe("Illustrator");
+  expect(withoutRole).toBeDefined();
+  expect("role" in (withoutRole as Record<string, unknown>)).toBe(false);
+
+  const limited = await t.query(api.instructors.getPublicTestimonials, { limit: 1 });
+  expect(limited).toHaveLength(1);
+  expect(limited[0]).toEqual(first[0]);
+});

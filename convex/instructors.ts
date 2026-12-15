@@ -3427,7 +3427,7 @@ export const getTestimonialsByInstructorId = query({
 export const getPublicTestimonials = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const limit = args.limit ?? 50;
+    const limit = Math.min(Math.max(Math.floor(args.limit ?? 50), 0), 100);
 
     const publicVisible = await ctx.db
       .query("instructors")
@@ -3447,27 +3447,40 @@ export const getPublicTestimonials = query({
     }
 
     const testimonials = await ctx.db.query("instructorTestimonials").collect();
-    const eligible = [];
+    const eligible: Array<{
+      _creationTime: number;
+      _id: string;
+      text: string;
+      author: string;
+      role?: string;
+      instructorName: string;
+      instructorSlug: string;
+    }> = [];
     for (const t of testimonials) {
       if (!t.instructorId) continue;
       const instructor = instructorByReference.get(t.instructorId);
       if (!instructor) continue;
       eligible.push({
+        _creationTime: t._creationTime,
+        _id: t._id,
         text: t.text,
         author: t.name,
-        role: t.role,
-        instructorName: instructor.name,
-        instructorSlug: instructor.slug,
+        ...(t.role ? { role: t.role } : {}),
+        instructorName: instructor.name ?? "",
+        instructorSlug: instructor.slug ?? "",
       });
     }
 
-    // Shuffle the full eligible set for equal exposure, then limit.
-    for (let i = eligible.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [eligible[i], eligible[j]] = [eligible[j], eligible[i]];
-    }
+    // Deterministic order so the query result can be cached and shared
+    // across subscribers (a previous Math.random() shuffle made every
+    // invocation different and prevented Convex result caching).
+    eligible.sort((a, b) =>
+      a._creationTime === b._creationTime
+        ? a._id.localeCompare(b._id)
+        : a._creationTime - b._creationTime
+    );
 
-    return eligible.slice(0, limit);
+    return eligible.slice(0, limit).map(({ _creationTime: _t, _id: _id, ...row }) => row);
   },
 });
 
