@@ -28,11 +28,9 @@ Default targets (override with `LCP_MONITOR_URLS`):
 
 | URL | Surface |
 | --- | --- |
-| `https://mentorships.huckleberry.art/` | marketing |
-| `https://dev.mentorships.huckleberry.art/` | platform |
-| `https://drive.huckleberry.art/` | Huckleberry Drive |
+| `https://mentorships.huckleberry.art/` | platform apex (Drive is served under `/drive`) |
 
-Four runs/day × three URLs = **12 PSI calls/day**, comfortably inside the free
+Four runs/day × one URL = **4 PSI calls/day**, comfortably inside the free
 quota. Requests are sequential to avoid burst rate limits; each has a 90s
 timeout and the task allows 10 minutes.
 
@@ -42,7 +40,7 @@ timeout and the task allows 10 minutes.
 | --- | --- | --- | --- |
 | `PAGESPEED_API_KEY` | **yes** | — | Google Cloud API key with the PageSpeed Insights API enabled. Restrict the key to that API. |
 | `LCP_MONITOR_URLS` | no | the three targets above | Comma-separated http(s) URLs; invalid entries fail the run loudly. |
-| `LCP_ALERT_THRESHOLD_MS` | no | `4000` | Alert when the effective LCP is **above** this. 4000 ms is the Core Web Vitals "poor" boundary. |
+| `LCP_ALERT_THRESHOLD_MS` | no | `2500` | Alert when the effective LCP is **above** this. 2500 ms is the Core Web Vitals "good" boundary (`LCP_GOOD_MS`). |
 | `LCP_ALERT_EMAIL` | no | `CONVEX_BACKUP_ALERT_EMAIL` | Alert recipient. If neither is set, a regression is logged but no email is sent. |
 
 `trigger.config.ts` syncs all four when non-empty and skips a
@@ -76,9 +74,9 @@ intended state for this PR.
 3. Common causes in this stack: an oversized hero image or font, a new client component that delays the hero, a slow Convex query on the landing route, or Vercel cold starts.
 4. Fix, deploy through staging, then re-run the task to confirm the value drops.
 
-Do not lower the threshold to make an alert disappear. If the product decides
-4000 ms is too strict, change `LCP_ALERT_THRESHOLD_MS` deliberately and record
-why.
+Do not raise the threshold to make an alert disappear. The default follows the
+Core Web Vitals "good" boundary (`LCP_GOOD_MS = 2500`); change it deliberately
+and record why if the product decides otherwise.
 
 ## 7. Quota and cost
 
