@@ -4,6 +4,11 @@ name: Fast-forward guard
 # `main` is an ancestor of the PR head, so the commit tested on staging is the
 # commit released. Branch protection must require this check (W7b).
 #
+# Staging branch protection also requires this check, so run it on PRs targeting
+# `staging` too. The promotion rules below apply only to PRs targeting `main`;
+# staging PRs pass with a note. This keeps the required check present without
+# applying production promotion rules to feature PRs.
+#
 # The guard does not itself perform the merge. After a GitHub rebase/rebase-ish
 # merge, fast-forward `staging` back to `main` before the next promotion (see
 # docs/runbooks/deploy-promotion.md); otherwise the next guard run fails
@@ -11,7 +16,7 @@ name: Fast-forward guard
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -27,6 +32,7 @@ jobs:
           fetch-depth: 0
 
       - name: Require the staging branch in this repository
+        if: github.base_ref == 'main'
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -39,6 +45,7 @@ jobs:
           echo "OK: source is $HEAD_REPO:staging."
 
       - name: Require main to be an ancestor of the PR head
+        if: github.base_ref == 'main'
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -48,3 +55,8 @@ jobs:
             exit 1
           fi
           echo "OK: origin/main is an ancestor of $HEAD_SHA."
+
+      - name: Note staging-target PR
+        if: github.base_ref == 'staging'
+        run: |
+          echo "PR targets staging; fast-forward promotion rules apply only to PRs into main."
