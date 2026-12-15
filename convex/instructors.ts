@@ -3427,7 +3427,10 @@ export const getTestimonialsByInstructorId = query({
 export const getPublicTestimonials = query({
   args: { limit: v.optional(v.number()) },
   handler: async (ctx, args) => {
-    const limit = Math.min(Math.max(Math.floor(args.limit ?? 50), 0), 100);
+    const rawLimit = args.limit ?? 50;
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.floor(rawLimit), 0), 100)
+      : 50;
 
     const publicVisible = await ctx.db
       .query("instructors")
