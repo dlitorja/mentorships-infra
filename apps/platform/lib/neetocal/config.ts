@@ -77,7 +77,11 @@ export function getNeetoCalConfig(): NeetoCalConfig {
     subdomain,
     apiKey,
     webhookSecret,
-    templateId: read("NEETOCAL_TEMPLATE_ID") || null,
+    // Canonical name is NEETOCAL_TEMPLATE_ID; accept the shorter
+    // NEETOCAL_TEMPLATE alias used in the staging Vercel environment so we
+    // do not have to rotate/rename a staging-only variable to unblock setup.
+    templateId:
+      read("NEETOCAL_TEMPLATE_ID") || read("NEETOCAL_TEMPLATE") || null,
     baseUrl: `https://${subdomain}.neetocal.com/api/external/v2`,
   };
 }
