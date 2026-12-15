@@ -132,6 +132,33 @@ export default defineConfig({
         );
         pushIfPresent("B2_KEY_ID", process.env.B2_KEY_ID);
         pushIfPresent("B2_APPLICATION_KEY", process.env.B2_APPLICATION_KEY);
+        // Workspace Storage scoped key pair (Bitwarden
+        // `mentorships-convex-workspace-prod`). Drive keeps B2_*. Synced
+        // only when present locally (e.g. exported from Bitwarden at deploy
+        // time); a missing or redacted value leaves the dashboard value
+        // untouched so the transitional B2_* fallback keeps working.
+        // Skip template placeholders too: copying `.env.example` verbatim
+        // puts `<COPY_FROM_BITWARDEN>` in the local env, and syncing that
+        // would overwrite a working dashboard credential.
+        const pushScopedSecret = (name: string, raw: string | undefined) => {
+          const value = raw?.trim();
+          if (!value || value === "[SENSITIVE]") return;
+          if (/^<[^<>]+>$/.test(value) || /^your_[a-z0-9_]+$/i.test(value)) {
+            console.warn(
+              `[trigger.config] Skipping ${name} sync: template placeholder "${value}" is not a credential. The Trigger.dev dashboard value is left untouched.`
+            );
+            return;
+          }
+          emitted.push({ name, value });
+        };
+        pushScopedSecret(
+          "WORKSPACE_STORAGE_B2_KEY_ID",
+          process.env.WORKSPACE_STORAGE_B2_KEY_ID
+        );
+        pushScopedSecret(
+          "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
+          process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY
+        );
         // B2_ENDPOINT is bucket configuration — emitted only in the
         // opt-in block below, so it cannot drift from the dashboard value
         // (it was previously emitted twice).

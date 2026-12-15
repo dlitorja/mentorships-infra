@@ -2,7 +2,11 @@ import { task, logger } from "@trigger.dev/sdk";
 import archiver from "archiver";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { EXPORT_ARTIFACT_TTL_MS, uniqueArchiveName } from "@mentorships/storage";
+import {
+  EXPORT_ARTIFACT_TTL_MS,
+  getWorkspaceStorageB2Credentials,
+  uniqueArchiveName,
+} from "@mentorships/storage";
 
 /**
  * Onboarding artwork ZIP export.
@@ -59,15 +63,10 @@ function getWorkspaceBucket(): string {
 }
 
 function getB2Client(): S3Client {
-  const accessKeyId = (process.env.WORKSPACE_B2_KEY_ID || process.env.B2_KEY_ID);
-  const secretAccessKey = (process.env.WORKSPACE_B2_APPLICATION_KEY || process.env.B2_APPLICATION_KEY);
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error("Missing B2 credentials");
-  }
   return new S3Client({
     region: B2_REGION,
     endpoint: B2_ENDPOINT,
-    credentials: { accessKeyId, secretAccessKey },
+    credentials: getWorkspaceStorageB2Credentials(),
     forcePathStyle: true,
   });
 }

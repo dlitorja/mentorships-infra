@@ -64,8 +64,8 @@
  *   - Bare `http` token: NOT supported (only `https` has this).
  *
  * Usage:
- *   B2_KEY_ID=<key> \
- *     B2_APPLICATION_KEY=<secret> \
+ *   WORKSPACE_STORAGE_B2_KEY_ID=<key> \
+ *     WORKSPACE_STORAGE_B2_APPLICATION_KEY=<secret> \
  *     WORKSPACE_STORAGE_BUCKET_REGION=us-east-005 \
  *     npx tsx scripts/set-b2-bucket-cors.ts [--dry-run]
  *
@@ -76,9 +76,12 @@
  *               docs before applying.
  *
  * Env vars (all required unless --dry-run):
- *   B2_KEY_ID, B2_APPLICATION_KEY — B2 application key with
- *     `listBuckets` + `writeBucketEncryption` (or the broader
- *     `admin` capability, which covers bucket config).
+ *   WORKSPACE_STORAGE_B2_KEY_ID, WORKSPACE_STORAGE_B2_APPLICATION_KEY —
+ *     workspace-scoped B2 key (Bitwarden
+ *     `mentorships-convex-workspace-prod`) with `listBuckets` +
+ *     `writeBucketEncryption` (or the broader `admin` capability,
+ *     which covers bucket config). Transitional fallback: if neither
+ *     var is set, B2_KEY_ID / B2_APPLICATION_KEY are used instead.
  *   WORKSPACE_STORAGE_BUCKET_NAME (defaults to
  *     `mentorship-workspace-storage`) — bucket that owns
  *     workspace uploads.
@@ -161,18 +164,35 @@ const CORS_RULES: CORSConfiguration = {
   ],
 };
 
-function buildClient(): S3Client {
+function resolveWorkspaceCredentials(): {
+  accessKeyId: string;
+  secretAccessKey: string;
+} {
+  const scopedKeyId = process.env.WORKSPACE_STORAGE_B2_KEY_ID?.trim();
+  const scopedAppKey = process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY?.trim();
+  if (scopedKeyId || scopedAppKey) {
+    if (!scopedKeyId || !scopedAppKey) {
+      throw new Error(
+        "Incomplete B2 scoped credentials for workspace storage: set both WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY.",
+      );
+    }
+    return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
+  }
   const accessKeyId = process.env.B2_KEY_ID;
   const secretAccessKey = process.env.B2_APPLICATION_KEY;
   if (!accessKeyId || !secretAccessKey) {
     throw new Error(
-      "Missing B2 credentials: B2_KEY_ID and B2_APPLICATION_KEY must be set (use --dry-run to skip auth).",
+      "Missing B2 credentials: set WORKSPACE_STORAGE_B2_KEY_ID / WORKSPACE_STORAGE_B2_APPLICATION_KEY (preferred) or B2_KEY_ID / B2_APPLICATION_KEY (fallback) (use --dry-run to skip auth).",
     );
   }
+  return { accessKeyId, secretAccessKey };
+}
+
+function buildClient(): S3Client {
   return new S3Client({
     region: BUCKET_REGION,
     endpoint: ENDPOINT,
-    credentials: { accessKeyId, secretAccessKey },
+    credentials: resolveWorkspaceCredentials(),
     forcePathStyle: true,
   });
 }
