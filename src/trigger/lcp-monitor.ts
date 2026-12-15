@@ -2,6 +2,7 @@ import { logger, schedules } from "@trigger.dev/sdk";
 import { Resend } from "resend";
 import { resolveFrom } from "../../packages/emails/src/envelope";
 import {
+  DEFAULT_LCP_ALERT_THRESHOLD_MS,
   DEFAULT_LCP_TARGETS,
   buildPageSpeedUrl,
   classifyLcp,
@@ -22,7 +23,7 @@ import {
  * audit in Google's infrastructure and returns both the Lighthouse lab value
  * and CrUX field data (when the URL has enough traffic).
  *
- * The task checks the public entry points (marketing, platform, Drive) every
+ * The task checks the production apex (`mentorships.huckleberry.art`) every
  * six hours and emails the ops recipient when the effective LCP crosses the
  * threshold. It never fails the run because CrUX has no data for a URL, and it
  * skips cleanly (logged) when `PAGESPEED_API_KEY` is not configured — a
@@ -33,18 +34,18 @@ import {
  *   PAGESPEED_API_KEY      Google Cloud API key with the PageSpeed Insights API
  *                          enabled. This is the current blocker.
  * Optional env:
- *   LCP_MONITOR_URLS       comma-separated override (defaults to the three
- *                          production entry points)
- *   LCP_ALERT_THRESHOLD_MS default 4000 (the "poor" CWV boundary)
+ *   LCP_MONITOR_URLS       comma-separated override (defaults to the production
+ *                          apex)
+ *   LCP_ALERT_THRESHOLD_MS default 2500 (LCP_GOOD_MS, the "good" CWV boundary)
  *   LCP_ALERT_EMAIL        recipient; falls back to
  *                          CONVEX_BACKUP_ALERT_EMAIL
  *
  * Quota: PSI allows a small number of unauthenticated requests per day; always
- * send the key. Four runs/day × three URLs is well inside the free quota.
+ * send the key. Four runs/day × one URL is well inside the free quota.
  */
 
 const STRATEGY = "mobile" as const;
-const DEFAULT_THRESHOLD_MS = 4000;
+const DEFAULT_THRESHOLD_MS = DEFAULT_LCP_ALERT_THRESHOLD_MS;
 const FETCH_TIMEOUT_MS = 90_000;
 
 function thresholdFromEnv(): number {
