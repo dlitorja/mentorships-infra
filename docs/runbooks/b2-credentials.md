@@ -57,7 +57,7 @@ pair, which in production holds the `drive-prod-scoped` key.
 | `src/trigger/convex-storage-orphan-report.ts` | Trigger.dev | Weekly orphan/usage report written to the backup bucket | `WORKSPACE_STORAGE_B2_*` when bucket equals `WORKSPACE_STORAGE_BUCKET_NAME` | `B2_*` |
 | `scripts/set-b2-bucket-cors.ts` | Operator script | Applies CORS rules to the workspace bucket | `WORKSPACE_STORAGE_B2_*` | `B2_*` |
 | `scripts/restore-convex-backup.mjs` | Operator script | Lists/downloads/verifies DB backups | `WORKSPACE_STORAGE_B2_*` | `B2_*` |
-| `scripts/restore-convex-storage.mjs` | Operator script | Restores Convex Storage blobs from backups | `WORKSPACE_STORAGE_B2_*` | `B2_*` |
+| `scripts/restore-convex-storage.mjs` | Operator script | Restores Convex Storage blobs from backups; resolves credentials by the actual bucket (workspace bucket → workspace key, `CONVEX_STORAGE_BACKUP_BUCKET` override → `B2_*`, matching the backup writer) | `WORKSPACE_STORAGE_B2_*` when bucket is `WORKSPACE_STORAGE_BUCKET_NAME` | `B2_*` otherwise |
 
 > **Backup bucket override caveat:** if `CONVEX_STORAGE_BACKUP_BUCKET` is set to
 > a bucket other than `WORKSPACE_STORAGE_BUCKET_NAME`, `getB2CredentialsForBucket`
@@ -84,7 +84,8 @@ pair, which in production holds the `drive-prod-scoped` key.
 | `apps/platform/app/api/video/recording/[sessionId]/route.ts` | Vercel (`mentorships-infra-platform`) | Signed stream/download URLs via `@mentorships/storage` | `RECORDINGS_B2_*` | `B2_*` |
 | `src/trigger/recording-transfer.ts`, `recording-retention.ts`, `reconcile-recordings-bucket.ts`, `lib/recording-cleanup.ts`, `lib/recording-reconciliation.ts` | Trigger.dev | Upload from Daily, retention purge, bucket reconciliation | `RECORDINGS_B2_*` | `B2_*` |
 | `convex/recordingRetention` / recording callbacks | Convex | Record metadata only (no B2 credential calls) | n/a | n/a |
-| `scripts/migrate-recordings-bucket.ts`, `scripts/purge-hidden-recordings.mjs` | Operator scripts | Bucket migration / hidden-version purge | `RECORDINGS_B2_*` | `B2_*` |
+| `scripts/purge-hidden-recordings.mjs` | Operator script | Hidden-version purge in the recordings bucket | `RECORDINGS_B2_*` | `B2_*` |
+| `scripts/migrate-recordings-bucket.ts` | Operator script | Moves recordings from the legacy source bucket (`instructor-uploads`) to `mentorship-call-storage` | — (intentionally uses shared `B2_*`: the migration reads/delete the **source** bucket and writes the target, and a recordings-scoped key cannot access the source bucket) | — |
 
 > **Provisioning callout:** the `mentorships-infra-platform` Vercel project
 > currently has `RECORDINGS_BUCKET_NAME` but no `RECORDINGS_B2_*` vars. Before

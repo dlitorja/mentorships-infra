@@ -137,9 +137,18 @@ export default defineConfig({
         // only when present locally (e.g. exported from Bitwarden at deploy
         // time); a missing or redacted value leaves the dashboard value
         // untouched so the transitional B2_* fallback keeps working.
+        // Skip template placeholders too: copying `.env.example` verbatim
+        // puts `<COPY_FROM_BITWARDEN>` in the local env, and syncing that
+        // would overwrite a working dashboard credential.
         const pushScopedSecret = (name: string, raw: string | undefined) => {
           const value = raw?.trim();
           if (!value || value === "[SENSITIVE]") return;
+          if (/^<[^<>]+>$/.test(value) || /^your_[a-z0-9_]+$/i.test(value)) {
+            console.warn(
+              `[trigger.config] Skipping ${name} sync: template placeholder "${value}" is not a credential. The Trigger.dev dashboard value is left untouched.`
+            );
+            return;
+          }
           emitted.push({ name, value });
         };
         pushScopedSecret(

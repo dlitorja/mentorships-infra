@@ -106,20 +106,7 @@ function getBucket() {
   return requireEnv("WORKSPACE_STORAGE_BUCKET_NAME", BUCKET);
 }
 
-function workspaceCredentials() {
-  // Storage backups live in the workspace storage bucket (or the
-  // CONVEX_STORAGE_BACKUP_BUCKET override). Prefer the workspace-scoped
-  // key; fall back to B2_* while it rolls out.
-  const scopedKeyId = process.env.WORKSPACE_STORAGE_B2_KEY_ID?.trim();
-  const scopedAppKey = process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY?.trim();
-  if (scopedKeyId || scopedAppKey) {
-    if (!scopedKeyId || !scopedAppKey) {
-      throw new Error(
-        "Incomplete B2 scoped credentials for workspace storage: set both WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY."
-      );
-    }
-    return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
-  }
+function sharedCredentials() {
   return {
     accessKeyId: requireEnv("B2_KEY_ID", process.env.B2_KEY_ID),
     secretAccessKey: requireEnv(
@@ -129,11 +116,59 @@ function workspaceCredentials() {
   };
 }
 
+/** Returns the scoped pair if set (throwing on a half-set pair), else null. */
+function scopedCredentials(keyVar, secretVar, consumer) {
+  const scopedKeyId = process.env[keyVar]?.trim();
+  const scopedAppKey = process.env[secretVar]?.trim();
+  if (!scopedKeyId && !scopedAppKey) return null;
+  if (!scopedKeyId || !scopedAppKey) {
+    throw new Error(
+      `Incomplete B2 scoped credentials for ${consumer}: set both ${keyVar} and ${secretVar}, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY.`
+    );
+  }
+  return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
+}
+
+function workspaceCredentials() {
+  return (
+    scopedCredentials(
+      "WORKSPACE_STORAGE_B2_KEY_ID",
+      "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
+      "workspace storage"
+    ) ?? sharedCredentials()
+  );
+}
+
+/**
+ * Mirror `getB2CredentialsForBucket()` / the backup writer: the workspace
+ * scoped pair only applies when the actual backup bucket IS
+ * `WORKSPACE_STORAGE_BUCKET_NAME`. A separate
+ * `CONVEX_STORAGE_BACKUP_BUCKET` override is written with `B2_*`, so the
+ * restore must use the same pair rather than the workspace key.
+ */
+function credentialsForBucket(bucket) {
+  const recordingsBucket = process.env.RECORDINGS_BUCKET_NAME?.trim();
+  if (recordingsBucket && bucket === recordingsBucket) {
+    return (
+      scopedCredentials(
+        "RECORDINGS_B2_KEY_ID",
+        "RECORDINGS_B2_APPLICATION_KEY",
+        "recordings"
+      ) ?? sharedCredentials()
+    );
+  }
+  const workspaceBucket = process.env.WORKSPACE_STORAGE_BUCKET_NAME?.trim();
+  if (workspaceBucket && bucket === workspaceBucket) {
+    return workspaceCredentials();
+  }
+  return sharedCredentials();
+}
+
 function getClient() {
   return new S3Client({
     region: REGION,
     endpoint: ENDPOINT,
-    credentials: workspaceCredentials(),
+    credentials: credentialsForBucket(getBucket()),
     forcePathStyle: true,
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
