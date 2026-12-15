@@ -53,6 +53,7 @@ import type * as instructors from "../instructors.js";
 import type * as kajabiPurchaseInbox from "../kajabiPurchaseInbox.js";
 import type * as legacyMappings from "../legacyMappings.js";
 import type * as lib_authorDisplay from "../lib/authorDisplay.js";
+import type * as lib_b2WorkspaceCredentials from "../lib/b2WorkspaceCredentials.js";
 import type * as lib_b2WorkspaceUpload from "../lib/b2WorkspaceUpload.js";
 import type * as lib_inventory from "../lib/inventory.js";
 import type * as lib_onboardingReminderEligibility from "../lib/onboardingReminderEligibility.js";
@@ -174,6 +175,7 @@ declare const fullApi: ApiFromModules<{
   kajabiPurchaseInbox: typeof kajabiPurchaseInbox;
   legacyMappings: typeof legacyMappings;
   "lib/authorDisplay": typeof lib_authorDisplay;
+  "lib/b2WorkspaceCredentials": typeof lib_b2WorkspaceCredentials;
   "lib/b2WorkspaceUpload": typeof lib_b2WorkspaceUpload;
   "lib/inventory": typeof lib_inventory;
   "lib/onboardingReminderEligibility": typeof lib_onboardingReminderEligibility;
