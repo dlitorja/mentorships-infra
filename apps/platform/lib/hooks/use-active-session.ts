@@ -28,12 +28,31 @@ import type { Id } from "@/convex/_generated/dataModel";
  * Without the poll, the Join/End call pill can stay stale until the
  * user refreshes.
  */
-export function useCurrentOrUpcomingSessionForWorkspace(workspaceId: Id<"workspaces"> | null) {
+
+/**
+ * Build the Convex query args for the workspace session query.
+ *
+ * ConvexQueryClient subscribes to every `convexQuery` key added to the
+ * TanStack cache regardless of `enabled`, so passing `{ workspaceId: null }`
+ * fires a real subscription that fails argument validation at 0ms. The
+ * only safe disabled state is the library's `"skip"` sentinel.
+ */
+export function currentOrUpcomingSessionArgs(
+  workspaceId: Id<"workspaces"> | null | undefined
+): { workspaceId: Id<"workspaces"> } | "skip" {
+  return workspaceId ? { workspaceId } : "skip";
+}
+
+export function useCurrentOrUpcomingSessionForWorkspace(
+  workspaceId: Id<"workspaces"> | null | undefined
+) {
+  const args = currentOrUpcomingSessionArgs(workspaceId);
   return useQuery({
-    ...convexQuery(api.sessions.getCurrentOrUpcomingSessionForWorkspace, {
-      workspaceId: workspaceId as Id<"workspaces">,
-    }),
-    enabled: workspaceId !== null,
-    refetchInterval: 5000,
+    ...convexQuery(
+      api.sessions.getCurrentOrUpcomingSessionForWorkspace,
+      args
+    ),
+    enabled: args !== "skip",
+    refetchInterval: args === "skip" ? false : 5000,
   });
 }
