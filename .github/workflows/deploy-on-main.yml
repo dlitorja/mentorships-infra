@@ -182,9 +182,14 @@ jobs:
       # malformed Clerk publishable key; the workflow stayed green while
       # production was down. This gate polls the platform health endpoint until
       # it reports healthy on this exact commit, and fails the run otherwise.
+      # Poll the apex production host directly: dev.mentorships.huckleberry.art
+      # now 301-redirects to it, and the old curl call did not follow redirects,
+      # so the gate looped on HTTP 301 until the 5-minute timeout. Redirects are
+      # followed explicitly below (capped, HTTPS-only) with bounded connect and
+      # total timeouts.
       - name: Verify production health
         env:
-          HEALTH_URL: https://dev.mentorships.huckleberry.art/api/health
+          HEALTH_URL: https://mentorships.huckleberry.art/api/health
           SHA: ${{ steps.ctx.outputs.sha }}
           ALIAS_RESULTS: /tmp/alias-results.json
           PLATFORM_PROJECT_ID: prj_Qcxbu6iZDxeUibBLGaydhOQ916pB
@@ -240,14 +245,17 @@ jobs:
             [ "$result" = "yes" ]
           }
 
-          # Hard 5-minute wall-clock budget: each request has a 10 s timeout and
-          # the sleep is clamped to the remaining time, so the step cannot run
-          # for ten minutes.
+          # Hard 5-minute wall-clock budget: each request has a 10 s total
+          # timeout (5 s connect timeout), redirects are followed explicitly
+          # (max 5, HTTPS-only), and the sleep is clamped to the remaining time,
+          # so the step cannot run for ten minutes.
           deadline=$((SECONDS + 300))
           while [ "$SECONDS" -lt "$deadline" ]; do
             remaining=$((deadline - SECONDS))
             [ "$remaining" -le 0 ] && break
-            state=$(curl -sS -o /tmp/health.json -w "%{http_code}" -m 10 "$HEALTH_URL" 2>/dev/null || true)
+            state=$(curl -sS -o /tmp/health.json -w "%{http_code}" \
+              -L --max-redirs 5 --proto-redir '=https' \
+              --connect-timeout 5 --max-time 10 "$HEALTH_URL" 2>/dev/null || true)
             state=${state:-000}
             if [ "$state" = "200" ]; then
               verdict=$(node -e '
