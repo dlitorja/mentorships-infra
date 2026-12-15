@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_LCP_ALERT_THRESHOLD_MS,
   DEFAULT_LCP_TARGETS,
+  LCP_GOOD_MS,
   buildPageSpeedUrl,
   classifyLcp,
   effectiveLcp,
@@ -33,9 +35,17 @@ const PSI_PAYLOAD = {
 };
 
 describe("lcp monitor helpers", () => {
-  it("falls back to the production targets when no override is set", () => {
+  it("falls back to the mentorships apex when no override is set", () => {
+    expect([...DEFAULT_LCP_TARGETS]).toEqual([
+      "https://mentorships.huckleberry.art/",
+    ]);
     expect(parseMonitorUrls(undefined)).toEqual([...DEFAULT_LCP_TARGETS]);
     expect(parseMonitorUrls("  ")).toEqual([...DEFAULT_LCP_TARGETS]);
+  });
+
+  it("defaults the alert threshold to the Core Web Vitals good boundary", () => {
+    expect(DEFAULT_LCP_ALERT_THRESHOLD_MS).toBe(LCP_GOOD_MS);
+    expect(DEFAULT_LCP_ALERT_THRESHOLD_MS).toBe(2500);
   });
 
   it("dedupes overrides and rejects invalid or non-http URLs", () => {

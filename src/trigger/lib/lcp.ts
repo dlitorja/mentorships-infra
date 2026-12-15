@@ -8,6 +8,8 @@
 /** Core Web Vitals thresholds for Largest Contentful Paint. */
 export const LCP_GOOD_MS = 2500;
 export const LCP_POOR_MS = 4000;
+/** Alert when effective LCP is above the Core Web Vitals "good" boundary. */
+export const DEFAULT_LCP_ALERT_THRESHOLD_MS = LCP_GOOD_MS;
 
 export type LcpRating = "good" | "needs-improvement" | "poor" | "unknown";
 
@@ -34,16 +36,14 @@ export type LcpRegression = {
 };
 
 /**
- * Production targets. Override with `LCP_MONITOR_URLS` (comma separated).
+ * Production target. Override with `LCP_MONITOR_URLS` (comma separated).
  *
- * These are the three buyer/student entry points: marketing, platform, Drive.
- * Keep the list short — every URL is one PageSpeed Insights call and the
- * unauthenticated quota is tiny.
+ * The cutover moved the platform to the apex; `dev.` redirects and Drive is
+ * served under the apex `/drive` path, so monitoring only the apex avoids
+ * measuring redirects or duplicate surfaces.
  */
 export const DEFAULT_LCP_TARGETS = [
   "https://mentorships.huckleberry.art/",
-  "https://dev.mentorships.huckleberry.art/",
-  "https://drive.huckleberry.art/",
 ] as const;
 
 /**
