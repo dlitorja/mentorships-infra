@@ -6,23 +6,43 @@
  * never prints the webhook secret or signature. This is an ops script, not a
  * session-writing tool: P1 records the delivery only.
  *
- * Usage:
- *   NEETOCAL_WEBHOOK_URL=https://.../api/webhooks/neetocal \
+ * Usage (defaults to the canonical staging host):
  *   NEETOCAL_WEBHOOK_SECRET=<from Vercel> \
  *   node scripts/neetocal-webhook-smoke.mjs [--duplicate] [--reject] [--disabled]
+ *
+ * Override the target only for a non-production preview/local host:
+ *   NEETOCAL_WEBHOOK_URL=https://<preview-host>/api/webhooks/neetocal
+ *
+ * The canonical staging URL is:
+ *   https://staging.mentorships.huckleberry.art/api/webhooks/neetocal
  */
 
 import { createHmac, randomUUID } from "node:crypto";
 
-const url = process.env.NEETOCAL_WEBHOOK_URL;
+const CANONICAL_STAGING_WEBHOOK_URL =
+  "https://staging.mentorships.huckleberry.art/api/webhooks/neetocal";
+
+const url = process.env.NEETOCAL_WEBHOOK_URL || CANONICAL_STAGING_WEBHOOK_URL;
 const secret = process.env.NEETOCAL_WEBHOOK_SECRET;
 
-if (!url) {
-  console.error("NEETOCAL_WEBHOOK_URL is required");
-  process.exit(1);
-}
 if (!secret) {
   console.error("NEETOCAL_WEBHOOK_SECRET is required");
+  process.exit(1);
+}
+
+try {
+  const parsed = new URL(url);
+  if (
+    parsed.hostname === "mentorships.huckleberry.art" ||
+    parsed.hostname === "dev.mentorships.huckleberry.art"
+  ) {
+    console.error(
+      "Refusing production host (mentorships.huckleberry.art / dev.mentorships.huckleberry.art); this smoke is staging-only."
+    );
+    process.exit(1);
+  }
+} catch {
+  console.error("NEETOCAL_WEBHOOK_URL is not a valid URL");
   process.exit(1);
 }
 
