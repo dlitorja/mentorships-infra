@@ -282,4 +282,11 @@ test("getPublicTestimonials clamps limit bounds", async () => {
 
   const byDefault = await t.query(api.instructors.getPublicTestimonials, {});
   expect(byDefault).toHaveLength(50);
+
+  for (const nonFinite of [NaN, Infinity, -Infinity]) {
+    const fallback = await t.query(api.instructors.getPublicTestimonials, {
+      limit: nonFinite,
+    });
+    expect(fallback).toHaveLength(50);
+  }
 });
