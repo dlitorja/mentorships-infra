@@ -123,27 +123,19 @@ function scopedCredentials(keyVar, secretVar, consumer) {
   if (!scopedKeyId && !scopedAppKey) return null;
   if (!scopedKeyId || !scopedAppKey) {
     throw new Error(
-      `Incomplete B2 scoped credentials for ${consumer}: set both ${keyVar} and ${secretVar}.`
+      `Incomplete B2 scoped credentials for ${consumer}: set both ${keyVar} and ${secretVar}, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY.`
     );
   }
   return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
 }
 
-function requireScopedCredentials(keyVar, secretVar, consumer) {
-  const scoped = scopedCredentials(keyVar, secretVar, consumer);
-  if (!scoped) {
-    throw new Error(
-      `Missing B2 scoped credentials for ${consumer}: set both ${keyVar} and ${secretVar}.`
-    );
-  }
-  return scoped;
-}
-
 function workspaceCredentials() {
-  return requireScopedCredentials(
-    "WORKSPACE_STORAGE_B2_KEY_ID",
-    "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
-    "workspace storage"
+  return (
+    scopedCredentials(
+      "WORKSPACE_STORAGE_B2_KEY_ID",
+      "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
+      "workspace storage"
+    ) ?? sharedCredentials()
   );
 }
 
@@ -157,10 +149,12 @@ function workspaceCredentials() {
 function credentialsForBucket(bucket) {
   const recordingsBucket = process.env.RECORDINGS_BUCKET_NAME?.trim();
   if (recordingsBucket && bucket === recordingsBucket) {
-    return requireScopedCredentials(
-      "RECORDINGS_B2_KEY_ID",
-      "RECORDINGS_B2_APPLICATION_KEY",
-      "recordings"
+    return (
+      scopedCredentials(
+        "RECORDINGS_B2_KEY_ID",
+        "RECORDINGS_B2_APPLICATION_KEY",
+        "recordings"
+      ) ?? sharedCredentials()
     );
   }
   const workspaceBucket = process.env.WORKSPACE_STORAGE_BUCKET_NAME?.trim();
