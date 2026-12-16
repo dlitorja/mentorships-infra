@@ -38,6 +38,20 @@ export function isNeetoCalWebhookEnvEnabled(): boolean {
   return read("NEETOCAL_WEBHOOK_ENABLED").toLowerCase() === "true";
 }
 
+/**
+ * P1 provisioning/sync kill switch. Outbound team-member/link provisioning and
+ * availability pushes must remain off until an explicit staging canary
+ * instructor is supplied and reviewed. Kept separate from the read-only P1
+ * scaffold switches so turning on the scaffold cannot trigger vendor writes.
+ */
+export function isNeetoCalSyncEnvEnabled(): boolean {
+  return read("NEETOCAL_SYNC_ENABLED").toLowerCase() === "true";
+}
+
+export function getNeetoCalTemplateId(): string | null {
+  return read("NEETOCAL_TEMPLATE_ID") || read("NEETOCAL_TEMPLATE") || null;
+}
+
 export function hasNeetoCalApiConfig(): boolean {
   return Boolean(read("NEETOCAL_SUBDOMAIN") && read("NEETOCAL_API_KEY"));
 }
@@ -80,8 +94,7 @@ export function getNeetoCalConfig(): NeetoCalConfig {
     // Canonical name is NEETOCAL_TEMPLATE_ID; accept the shorter
     // NEETOCAL_TEMPLATE alias used in the staging Vercel environment so we
     // do not have to rotate/rename a staging-only variable to unblock setup.
-    templateId:
-      read("NEETOCAL_TEMPLATE_ID") || read("NEETOCAL_TEMPLATE") || null,
+    templateId: getNeetoCalTemplateId(),
     baseUrl: `https://${subdomain}.neetocal.com/api/external/v2`,
   };
 }
