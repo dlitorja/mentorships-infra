@@ -50,7 +50,7 @@ export default async function InstructorCoursesPage({
   }
 
   const { bundles, courses } = portal;
-  const showNeilGraySections = isNeilGrayPortal(slug);
+  const showNeilGraySections = isNeilGrayPortal(portal.slug);
   const showHolidaySale = HOLIDAY_SALE.isActive && [...bundles, ...courses].some((item) => item.sale);
 
   return (
