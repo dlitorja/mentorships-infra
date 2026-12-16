@@ -25,7 +25,9 @@ const mocks = vi.hoisted(() => {
     reportError: vi.fn(),
     toastError: vi.fn(),
     startRecording: vi.fn(),
+    stopRecording: vi.fn(),
     recordingStarted: null as (() => void) | null,
+    recordingStopped: null as (() => void) | null,
     recordingError: null as ((ev?: { errorMsg?: string }) => void) | null,
     dailyIsRecording: false,
   };
@@ -38,13 +40,16 @@ vi.mock("@clerk/nextjs", () => ({
 vi.mock("@daily-co/daily-react", () => ({
   useRecording: (args?: {
     onRecordingStarted?: () => void;
+    onRecordingStopped?: () => void;
     onRecordingError?: (ev?: { errorMsg?: string }) => void;
   }) => {
     mocks.recordingStarted = args?.onRecordingStarted ?? null;
+    mocks.recordingStopped = args?.onRecordingStopped ?? null;
     mocks.recordingError = args?.onRecordingError ?? null;
     return {
       isRecording: mocks.dailyIsRecording,
       startRecording: mocks.startRecording,
+      stopRecording: mocks.stopRecording,
     };
   },
 }));
@@ -105,6 +110,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   mocks.dailyIsRecording = false;
   mocks.recordingStarted = null;
+  mocks.recordingStopped = null;
   mocks.recordingError = null;
   mocks.useUser.mockReturnValue({
     user: { id: "clerk_instructor_1" },
@@ -123,6 +129,7 @@ beforeEach(() => {
   mocks.releaseVideoRecordingStart.mockResolvedValue({ released: true });
   mocks.confirmVideoRecordingStart.mockResolvedValue({ confirmed: true });
   mocks.startRecording.mockReset();
+  mocks.stopRecording.mockReset();
   cleanup();
 });
 
@@ -496,5 +503,60 @@ describe("useMidCallRecording", () => {
     // The one-shot latch stays closed even if Daily later stops.
     expect(ref.current.hasStarted).toBe(true);
     expect(ref.current.canStart).toBe(false);
+  });
+
+  it("stops an active recording from the instructor side", () => {
+    mocks.dailyIsRecording = true;
+    const { ref } = renderRecordingHook();
+
+    expect(ref.current.canStop).toBe(true);
+    expect(ref.current.isStopping).toBe(false);
+
+    act(() => {
+      ref.current.stop();
+    });
+
+    expect(mocks.stopRecording).toHaveBeenCalledTimes(1);
+    expect(ref.current.isStopping).toBe(true);
+    expect(ref.current.canStop).toBe(false);
+
+    act(() => {
+      mocks.recordingStopped?.();
+    });
+    expect(ref.current.isStopping).toBe(false);
+  });
+
+  it("clears the stop latch and stays closed after Daily reports the recording stopped", () => {
+    mocks.dailyIsRecording = true;
+    const { ref, rerender } = renderRecordingHook();
+
+    act(() => {
+      ref.current.stop();
+    });
+    expect(ref.current.isStopping).toBe(true);
+
+    mocks.dailyIsRecording = false;
+    rerender();
+
+    expect(ref.current.isRecording).toBe(false);
+    expect(ref.current.isStopping).toBe(false);
+    expect(ref.current.canStop).toBe(false);
+    expect(ref.current.hasStarted).toBe(true);
+    expect(ref.current.canStart).toBe(false);
+  });
+
+  it("does not expose stop to the student", () => {
+    mocks.useUser.mockReturnValue({
+      user: { id: "clerk_student_1" },
+      isLoaded: true,
+    });
+    mocks.dailyIsRecording = true;
+    const { ref } = renderRecordingHook();
+
+    expect(ref.current.canStop).toBe(false);
+    act(() => {
+      ref.current.stop();
+    });
+    expect(mocks.stopRecording).not.toHaveBeenCalled();
   });
 });

@@ -51,7 +51,9 @@ describe("POST /api/observability/client", () => {
     for (const source of [
       "videoCallProvider.join.markCallStarted",
       "CallStatusPill.handleConsentResolved",
+      "RecordingConsentNotice.resolve",
       "useMidCallRecording.start",
+      "useMidCallRecording.stop",
       "StartAdhocButton",
     ]) {
       const response = await POST(
@@ -59,7 +61,7 @@ describe("POST /api/observability/client", () => {
       );
       expect(response.status).toBe(204);
     }
-    expect(mocks.reportError).toHaveBeenCalledTimes(4);
+    expect(mocks.reportError).toHaveBeenCalledTimes(6);
   });
 
   it("forwards a valid event server-side and preserves the error name", async () => {

@@ -75,18 +75,27 @@ export type MidCallRecordingResult = {
   isRecording: boolean;
   /** A start request is in flight or awaiting Daily's confirmation. */
   isStarting: boolean;
+  /** A stop request is in flight or awaiting Daily's confirmation. */
+  isStopping: boolean;
   /** A recording was started during this call (one per call). */
   hasStarted: boolean;
   /** True when this user is the session's instructor. */
   isInstructor: boolean;
   /**
-   * The record button should be actionable: instructor, joined, no
+   * The record button should start a recording: instructor, joined, no
    * recording running, and no start already performed for this call.
    */
   canStart: boolean;
-  /** Last user-facing start failure, if any. */
+  /**
+   * The record button should stop the active recording: instructor,
+   * joined, a recording is running, and no stop is already in flight.
+   */
+  canStop: boolean;
+  /** Last user-facing recording failure, if any. */
   errorMessage: string | null;
   start: () => Promise<void>;
+  /** Stop the active cloud recording (instructor only). */
+  stop: () => void;
 };
 
 /**
@@ -107,11 +116,12 @@ export type MidCallRecordingResult = {
  *      to PATCH the Daily room to `"cloud"`;
  *   3. calls Daily's `startRecording({ type: "cloud" })`.
  *
- * Scope: one start per call. There is no stop/restart UI and the data
- * model keeps one recording per session (`sessions.recordingId` /
- * `recordingUrl`). `sessions.recordingStartedAt` persists the claim, so
- * a reload cannot open a second start; Daily's `isRecording` covers the
- * live state for both parties.
+ * Scope: one start per call. The instructor can stop an active
+ * recording (for example, after the joiner declines consent), but
+ * cannot restart it — the data model keeps one recording per session
+ * (`sessions.recordingId` / `recordingUrl`). `sessions.recordingStartedAt`
+ * persists the start claim, so a reload cannot open a second start;
+ * Daily's `isRecording` covers the live state for both parties.
  */
 export function useMidCallRecording(): MidCallRecordingResult {
   const { session, status } = useVideoCallContext();
@@ -119,6 +129,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
 
   const [isPreparing, setIsPreparing] = useState(false);
   const [isAwaitingStart, setIsAwaitingStart] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [localHasStarted, setLocalHasStarted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingClock, setPendingClock] = useState<number>(() => Date.now());
@@ -193,6 +204,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
   useEffect(() => {
     setIsPreparing(false);
     setIsAwaitingStart(false);
+    setIsStopping(false);
     setLocalHasStarted(false);
     setErrorMessage(null);
     setPendingClock(Date.now());
@@ -291,6 +303,10 @@ export function useMidCallRecording(): MidCallRecordingResult {
     }
   }, [confirmStart, sessionId]);
 
+  const handleRecordingStopped = useCallback((): void => {
+    setIsStopping(false);
+  }, []);
+
   const handleRecordingError = useCallback(
     (ev?: { errorMsg?: string }): void => {
       const message =
@@ -299,6 +315,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
           : "Daily could not start the recording.";
       setErrorMessage(message);
       setIsAwaitingStart(false);
+      setIsStopping(false);
       toast.error("Recording failed", { description: message });
       void reportError({
         source: "useMidCallRecording.recordingError",
@@ -315,19 +332,25 @@ export function useMidCallRecording(): MidCallRecordingResult {
     [releaseClaim, sessionId]
   );
 
-  const { isRecording, startRecording } = useRecording({
+  const { isRecording, startRecording, stopRecording } = useRecording({
     onRecordingStarted: handleRecordingStarted,
     onRecordingError: handleRecordingError,
+    onRecordingStopped: handleRecordingStopped,
   });
 
   // Auto-started recordings (consent at join) and a page reload during
   // an active recording both report `isRecording` without firing
   // `recording-started` in this hook instance. Treat them as started so
-  // the one-shot button does not offer a duplicate start.
+  // the one-shot button does not offer a duplicate start. When Daily
+  // reports the recording is no longer running, clear any pending stop
+  // latch so the UI settles on the post-stop disabled state.
   useEffect(() => {
-    if (!isRecording) return;
-    setLocalHasStarted(true);
-    setIsAwaitingStart(false);
+    if (isRecording) {
+      setLocalHasStarted(true);
+      setIsAwaitingStart(false);
+      return;
+    }
+    setIsStopping(false);
   }, [isRecording]);
 
   // If the page reloads (or reconnects) while Daily is already
@@ -395,6 +418,11 @@ export function useMidCallRecording(): MidCallRecordingResult {
     !hasStarted &&
     !pendingClaimActive &&
     !isStarting;
+  const canStop =
+    isInstructor &&
+    status === "joined" &&
+    isRecording &&
+    !isStopping;
 
   const start = useCallback(async (): Promise<void> => {
     if (
@@ -516,13 +544,37 @@ export function useMidCallRecording(): MidCallRecordingResult {
     startRecording,
   ]);
 
+  const stop = useCallback((): void => {
+    if (!isInstructor || !isRecording || isStopping) return;
+    setIsStopping(true);
+    setErrorMessage(null);
+    try {
+      stopRecording();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setIsStopping(false);
+      setErrorMessage(message);
+      toast.error("Could not stop recording", { description: message });
+      void reportError({
+        source: "useMidCallRecording.stop",
+        error: err instanceof Error ? err : new Error(message),
+        level: "error",
+        message: "Mid-call recording stop failed",
+        context: { sessionId: session?.sessionId ?? null },
+      });
+    }
+  }, [isInstructor, isRecording, isStopping, session?.sessionId, stopRecording]);
+
   return {
     isRecording,
     isStarting,
+    isStopping,
     hasStarted,
     isInstructor,
     canStart,
+    canStop,
     errorMessage,
     start,
+    stop,
   };
 }
