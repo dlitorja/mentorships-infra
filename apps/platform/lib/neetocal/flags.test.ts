@@ -3,6 +3,7 @@ import {
   __resetNeetoCalFlagCacheForTests,
   defaultNeetoCalFlagValue,
   isNeetoCalPhaseEnabled,
+  isNeetoCalSyncEnabled,
   isNeetoCalWebhookEnabled,
 } from "./flags";
 
@@ -11,6 +12,7 @@ describe("NeetoCal phase gates", () => {
     __resetNeetoCalFlagCacheForTests();
     vi.stubEnv("NEETOCAL_ENABLED", "false");
     vi.stubEnv("NEETOCAL_WEBHOOK_ENABLED", "false");
+    vi.stubEnv("NEETOCAL_SYNC_ENABLED", "false");
     vi.stubEnv("NEETOCAL_FLAGS_DEFAULT", "");
     vi.stubEnv("NEXT_PUBLIC_URL", "");
     vi.stubEnv("NEXT_PUBLIC_POSTHOG_KEY", "");
@@ -56,5 +58,15 @@ describe("NeetoCal phase gates", () => {
     vi.stubEnv("NEETOCAL_WEBHOOK_ENABLED", "true");
     __resetNeetoCalFlagCacheForTests();
     expect(await isNeetoCalWebhookEnabled()).toBe(true);
+  });
+
+  it("requires the separate outbound sync kill switch", async () => {
+    vi.stubEnv("NEETOCAL_ENABLED", "true");
+    vi.stubEnv("NEETOCAL_FLAGS_DEFAULT", "on");
+    expect(await isNeetoCalSyncEnabled()).toBe(false);
+
+    vi.stubEnv("NEETOCAL_SYNC_ENABLED", "true");
+    __resetNeetoCalFlagCacheForTests();
+    expect(await isNeetoCalSyncEnabled()).toBe(true);
   });
 });
