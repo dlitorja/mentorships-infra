@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { resolveSessionWorkspace } from "./lib/sessionWorkspace";
 import schema from "./schema";
 
@@ -769,4 +770,85 @@ test("mid-call recording start claims once, confirms after Daily, and releases o
   );
   expect(reclaimed.pending).toBe(false);
   expect(reclaimed.alreadyStarted).toBe(false);
+});
+
+test("auto-started recordings adopt a permanent marker and do not race a pending claim", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seedWorkspacePair(t);
+
+  const insertLiveSession = async (roomName: string): Promise<Id<"sessions">> =>
+    await t.run(async (ctx) => {
+      return await ctx.db.insert("sessions", {
+        instructorId: seeded.instructorId,
+        studentId: "user_student_sessions",
+        workspaceId: seeded.workspaceId,
+        scheduledAt: Date.now(),
+        status: "scheduled",
+        recordingConsent: true,
+        callStartedAt: Date.now(),
+        videoRoomName: roomName,
+        videoRoomUrl: `https://example.daily.co/${roomName}`,
+      });
+    });
+
+  const instructor = t.withIdentity({ subject: "user_instructor_sessions" });
+  const student = t.withIdentity({ subject: "user_student_sessions" });
+
+  const autoSession = await insertLiveSession("mentorship-auto-record");
+  const autoStartedAt = 1_700_000_000_000;
+
+  await expect(
+    student.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId: autoSession,
+      startedAt: autoStartedAt,
+      autoStarted: true,
+    })
+  ).rejects.toMatchObject({
+    data: { code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" },
+  });
+
+  await expect(
+    instructor.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId: autoSession,
+      startedAt: autoStartedAt,
+      autoStarted: true,
+    })
+  ).resolves.toEqual({ confirmed: true });
+
+  const adopted = await t.run(async (ctx) => await ctx.db.get(autoSession));
+  expect(adopted?.recordingStartedAt).toBe(autoStartedAt);
+  expect(adopted?.recordingStartClaimedAt).toBeUndefined();
+
+  // Adoption is idempotent and permanently blocks a second start.
+  await expect(
+    instructor.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId: autoSession,
+      startedAt: autoStartedAt + 1,
+      autoStarted: true,
+    })
+  ).resolves.toEqual({ confirmed: true });
+  await expect(
+    instructor.mutation(api.sessions.markRecordingStarted, {
+      sessionId: autoSession,
+    })
+  ).resolves.toEqual({
+    startedAt: autoStartedAt,
+    alreadyStarted: true,
+    pending: false,
+  });
+
+  // A pending explicit start claim must not be overwritten by adoption.
+  const claimedSession = await insertLiveSession("mentorship-auto-record-claimed");
+  const claim = await instructor.mutation(api.sessions.markRecordingStarted, {
+    sessionId: claimedSession,
+  });
+  await expect(
+    instructor.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId: claimedSession,
+      startedAt: claim.startedAt + 1,
+      autoStarted: true,
+    })
+  ).resolves.toEqual({ confirmed: false });
+  const claimedRow = await t.run(async (ctx) => await ctx.db.get(claimedSession));
+  expect(claimedRow?.recordingStartedAt).toBeUndefined();
 });

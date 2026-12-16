@@ -3987,6 +3987,13 @@ export const confirmRecordingStarted = mutation({
   args: {
     sessionId: v.id("sessions"),
     startedAt: v.number(),
+    // Auto-started recordings (instructor token carries
+    // `start_cloud_recording`) never go through `markRecordingStarted`,
+    // so there is no pending claim to match. The instructor's client
+    // adopts Daily's `recording-started`/live state once to persist the
+    // permanent one-recording marker, which keeps a reload/rejoin from
+    // auto-starting a second recording after a stop.
+    autoStarted: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ confirmed: boolean }> => {
     const identity = await ctx.auth.getUserIdentity();
@@ -4012,7 +4019,26 @@ export const confirmRecordingStarted = mutation({
     }
 
     if (session.recordingStartedAt !== undefined) {
+      if (args.autoStarted) {
+        // Adoption is idempotent across tabs/reloads once a marker exists.
+        return { confirmed: true };
+      }
       return { confirmed: session.recordingStartedAt === args.startedAt };
+    }
+
+    if (args.autoStarted) {
+      if (session.callEndedAt !== undefined) {
+        return { confirmed: false };
+      }
+      // Do not race an explicit mid-call start claim. The claim's own
+      // confirmation path promotes it once Daily fires recording-started.
+      if (session.recordingStartClaimedAt !== undefined) {
+        return { confirmed: false };
+      }
+      await ctx.db.patch(args.sessionId, {
+        recordingStartedAt: args.startedAt,
+      });
+      return { confirmed: true };
     }
 
     if (session.recordingStartClaimedAt !== args.startedAt) {

@@ -35,7 +35,9 @@ vi.mock("sonner", () => ({
 
 import { CallStatusPill } from "./call-status-pill";
 
-function context(overrides: Record<string, unknown> = {}) {
+function context(
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
   return {
     session: {
       sessionId: "sessions_1",

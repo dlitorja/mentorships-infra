@@ -139,6 +139,13 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // becomes permanent) or released on error/timeout for a retry.
   const claimStartedAtRef = useRef<number | null>(null);
   const restoredClaimRef = useRef<number | null>(null);
+  // Non-null once this hook has initiated the explicit mid-call start
+  // for the current session. Keeps the auto-start adoption effect from
+  // racing that claim before Convex's reactive query catches up.
+  const initiatedStartClaimRef = useRef<number | null>(null);
+  // Auto-started recordings have no pending claim; adopt Daily's active
+  // recording into the permanent server marker once per session.
+  const adoptedAutoStartRef = useRef<string | null>(null);
 
   const sessionId = session?.sessionId ?? null;
   const serverHasStarted = session?.recordingStartedAt != null;
@@ -210,6 +217,8 @@ export function useMidCallRecording(): MidCallRecordingResult {
     setPendingClock(Date.now());
     claimStartedAtRef.current = null;
     restoredClaimRef.current = null;
+    initiatedStartClaimRef.current = null;
+    adoptedAutoStartRef.current = null;
     startRequestIdRef.current += 1;
   }, [sessionId]);
 
@@ -274,6 +283,55 @@ export function useMidCallRecording(): MidCallRecordingResult {
               error: err instanceof Error ? err : new Error(String(err)),
               level: "warn",
               message: "Failed to confirm the mid-call recording start",
+              context: { sessionId, startedAt },
+            });
+            return;
+          }
+          await new Promise((resolve) => {
+            window.setTimeout(resolve, 500 * (attempt + 1));
+          });
+        }
+      }
+    },
+    [sessionId]
+  );
+
+  /**
+   * Persists the permanent one-recording marker for a recording Daily
+   * auto-started from the instructor token (no pending claim). Retries
+   * transient failures like `confirmStart` so a reload/rejoin after a
+   * stop cannot auto-start a second recording for this session.
+   */
+  const adoptAutoStartedRecording = useCallback(
+    async (startedAt: number): Promise<void> => {
+      if (!sessionId) return;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const result = await confirmVideoRecordingStart(
+            sessionId,
+            startedAt,
+            { autoStarted: true }
+          );
+          if (!result.confirmed) {
+            void reportError({
+              source: "useMidCallRecording.adoptAutoStart",
+              error: new Error(
+                "Server did not record the auto-started recording marker"
+              ),
+              level: "warn",
+              message:
+                "Daily auto-started a recording but the permanent marker was not recorded",
+              context: { sessionId, startedAt },
+            });
+          }
+          return;
+        } catch (err) {
+          if (attempt === 2) {
+            void reportError({
+              source: "useMidCallRecording.adoptAutoStart",
+              error: err instanceof Error ? err : new Error(String(err)),
+              level: "warn",
+              message: "Failed to adopt the auto-started recording",
               context: { sessionId, startedAt },
             });
             return;
@@ -373,6 +431,30 @@ export function useMidCallRecording(): MidCallRecordingResult {
     isRecording,
     serverHasStarted,
     session?.recordingStartClaimedAt,
+  ]);
+
+  // Auto-started recordings (instructor token carried
+  // `start_cloud_recording`) never create a pending claim. Persist the
+  // same permanent marker once Daily reports the active recording so a
+  // later reload/rejoin cannot auto-start a second recording after the
+  // instructor stops this one.
+  useEffect(() => {
+    if (!isInstructor || !sessionId || !isRecording || serverHasStarted) {
+      return;
+    }
+    if ((session?.recordingStartClaimedAt ?? null) !== null) return;
+    if (claimStartedAtRef.current !== null) return;
+    if (initiatedStartClaimRef.current !== null) return;
+    if (adoptedAutoStartRef.current === sessionId) return;
+    adoptedAutoStartRef.current = sessionId;
+    void adoptAutoStartedRecording(Date.now());
+  }, [
+    adoptAutoStartedRecording,
+    isInstructor,
+    isRecording,
+    serverHasStarted,
+    session?.recordingStartClaimedAt,
+    sessionId,
   ]);
 
   // Retry a confirmation that failed before the page reloaded. The
@@ -488,6 +570,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
         throw new Error("The server could not enable recording for this call.");
       }
       claimStartedAtRef.current = prepared.recordingStartedAt;
+      initiatedStartClaimRef.current = prepared.recordingStartedAt;
 
       // Non-blocking: Daily reports `recording-started` (or
       // `recording-error`) asynchronously. Keep the UI pending until

@@ -44,7 +44,9 @@ vi.mock("sonner", () => ({
 
 import { RecordingConsentNotice } from "./recording-consent-notice";
 
-function joinedContext(overrides: Record<string, unknown> = {}) {
+function joinedContext(
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
   return {
     status: "joined",
     session: {
@@ -57,7 +59,9 @@ function joinedContext(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setRecording(overrides: Partial<typeof mocks.recording> = {}) {
+function setRecording(
+  overrides: Partial<typeof mocks.recording> = {}
+): void {
   mocks.recording = {
     isRecording: false,
     recordingId: undefined,
@@ -190,6 +194,56 @@ describe("<RecordingConsentNotice>", () => {
     render(<RecordingConsentNotice />);
 
     expect(screen.queryByTestId("recording-consent-notice")).toBeNull();
+  });
+
+  it("lets a student allow recording while recording is off without prompting", async () => {
+    mocks.useVideoCallContext.mockReturnValue(
+      joinedContext({
+        session: {
+          sessionId: "sessions_1",
+          studentId: "clerk_student_1",
+          recordingStartedAt: null,
+          recordingConsent: false,
+        },
+      })
+    );
+    const { rerender } = render(<RecordingConsentNotice />);
+
+    expect(screen.queryByTestId("recording-consent-notice")).toBeNull();
+    const allowButton = screen.getByRole("button", {
+      name: /allow recording/i,
+    });
+    fireEvent.click(allowButton);
+
+    await waitFor(() => {
+      expect(mocks.postVideoConsent).toHaveBeenCalledWith("sessions_1", true);
+    });
+
+    mocks.useVideoCallContext.mockReturnValue(joinedContext());
+    rerender(<RecordingConsentNotice />);
+    expect(
+      screen.queryByRole("button", { name: /allow recording/i })
+    ).toBeNull();
+  });
+
+  it("does not show the allow-recording control while recording is active", () => {
+    mocks.useVideoCallContext.mockReturnValue(
+      joinedContext({
+        session: {
+          sessionId: "sessions_1",
+          studentId: "clerk_student_1",
+          recordingStartedAt: null,
+          recordingConsent: false,
+        },
+      })
+    );
+    setRecording({ isRecording: true, recordingId: "rec_1" });
+    render(<RecordingConsentNotice />);
+
+    expect(screen.getByTestId("recording-consent-notice")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /allow recording/i })
+    ).toBeNull();
   });
 
   it("waits until the joiner is actually joined before prompting", () => {

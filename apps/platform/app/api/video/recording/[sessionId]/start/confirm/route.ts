@@ -12,6 +12,7 @@ export const runtime = "nodejs";
 
 const confirmSchema = z.object({
   startedAt: z.number().int().nonnegative(),
+  autoStarted: z.boolean().optional(),
 });
 
 /**
@@ -30,6 +31,11 @@ const confirmSchema = z.object({
  * Idempotent for the same `startedAt`; returns `confirmed: false` when
  * the claim was taken over or already released. Instructor-only, same
  * as the start route.
+ *
+ * `autoStarted: true` adopts a recording Daily started from the
+ * instructor's token (no pending claim) and persists the same permanent
+ * `recordingStartedAt` marker. This prevents a reload/rejoin after a
+ * stop from auto-starting a second recording for the same session.
  */
 export async function POST(
   req: NextRequest,
@@ -74,12 +80,20 @@ export async function POST(
       );
     }
 
+    const mutationArgs: {
+      sessionId: Id<"sessions">;
+      startedAt: number;
+      autoStarted?: boolean;
+    } = {
+      sessionId: parsedSessionId.data as Id<"sessions">,
+      startedAt: parsed.data.startedAt,
+    };
+    if (parsed.data.autoStarted === true) {
+      mutationArgs.autoStarted = true;
+    }
     const result = await fetchMutation(
       api.sessions.confirmRecordingStarted,
-      {
-        sessionId: parsedSessionId.data as Id<"sessions">,
-        startedAt: parsed.data.startedAt,
-      },
+      mutationArgs,
       { token }
     );
 

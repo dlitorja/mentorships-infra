@@ -79,7 +79,7 @@ vi.mock("sonner", () => ({
 import { VideoControls } from "./video-controls";
 import { RecordingConsentNotice } from "./recording-consent-notice";
 
-function setDaily(overrides: Partial<typeof mocks.daily> = {}) {
+function setDaily(overrides: Partial<typeof mocks.daily> = {}): void {
   mocks.daily = {
     isRecording: false,
     recordingId: undefined,
@@ -89,7 +89,7 @@ function setDaily(overrides: Partial<typeof mocks.daily> = {}) {
   };
 }
 
-function setCallContext(overrides: Record<string, unknown> = {}) {
+function setCallContext(overrides: Record<string, unknown> = {}): void {
   mocks.useVideoCallContext.mockReturnValue({
     status: "joined",
     session: {

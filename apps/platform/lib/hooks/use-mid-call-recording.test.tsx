@@ -545,6 +545,38 @@ describe("useMidCallRecording", () => {
     expect(ref.current.canStart).toBe(false);
   });
 
+  it("persists a permanent marker for an auto-started recording once", async () => {
+    mocks.dailyIsRecording = true;
+    const { rerender } = renderRecordingHook();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledWith(
+      "sessions_1",
+      expect.any(Number),
+      { autoStarted: true }
+    );
+    expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledTimes(1);
+
+    rerender();
+    expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-adopt an auto-started recording from the student side", async () => {
+    mocks.useUser.mockReturnValue({
+      user: { id: "clerk_student_1" },
+      isLoaded: true,
+    });
+    mocks.dailyIsRecording = true;
+    renderRecordingHook();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.confirmVideoRecordingStart).not.toHaveBeenCalled();
+  });
+
   it("does not expose stop to the student", () => {
     mocks.useUser.mockReturnValue({
       user: { id: "clerk_student_1" },

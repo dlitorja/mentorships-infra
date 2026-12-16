@@ -1010,13 +1010,18 @@ export async function releaseVideoRecordingStart(
  */
 export async function confirmVideoRecordingStart(
   sessionId: string,
-  startedAt: number
+  startedAt: number,
+  options?: { autoStarted?: boolean }
 ) {
+  const body: { startedAt: number; autoStarted?: boolean } = { startedAt };
+  if (options?.autoStarted) {
+    body.autoStarted = true;
+  }
   return apiFetch<{ confirmed: boolean }>(
     ApiRoutes.videoRecordingStartConfirm(sessionId),
     {
       method: "POST",
-      body: JSON.stringify({ startedAt }),
+      body: JSON.stringify(body),
     }
   );
 }

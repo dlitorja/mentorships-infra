@@ -106,8 +106,10 @@ export function RecordingConsentNotice(): React.ReactElement | null {
 
   const [open, setOpen] = useState(false);
   const [isResolving, setIsResolving] = useState(false);
+  const [isAllowing, setIsAllowing] = useState(false);
   const activeCycleHandledRef = useRef(false);
   const resolvingRef = useRef(false);
+  const allowingRef = useRef(false);
 
   const sessionId = session?.sessionId ?? null;
   const userId = user?.id ?? null;
@@ -124,7 +126,9 @@ export function RecordingConsentNotice(): React.ReactElement | null {
   useEffect(() => {
     activeCycleHandledRef.current = false;
     resolvingRef.current = false;
+    allowingRef.current = false;
     setIsResolving(false);
+    setIsAllowing(false);
     setOpen(false);
   }, [sessionId, userId]);
 
@@ -200,46 +204,88 @@ export function RecordingConsentNotice(): React.ReactElement | null {
     [sessionId, userId]
   );
 
-  if (!open) return null;
+  const allowRecording = useCallback(async (): Promise<void> => {
+    if (!sessionId || allowingRef.current) return;
+    allowingRef.current = true;
+    setIsAllowing(true);
+    try {
+      await postVideoConsent(sessionId, true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.error("Could not update recording choice", { description: message });
+      void reportError({
+        source: "RecordingConsentNotice.allow",
+        error: err instanceof Error ? err : new Error(message),
+        level: "error",
+        message: "Failed to enable recording consent while recording is off",
+        context: { sessionId },
+      });
+    } finally {
+      allowingRef.current = false;
+      setIsAllowing(false);
+    }
+  }, [sessionId]);
 
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        // Dismissing the notice (Esc / backdrop / close) is treated as
-        // declining recording, which is the privacy-safe default.
-        if (!next && !resolvingRef.current) {
-          void resolve(false);
-        }
-      }}
-    >
-      <DialogContent data-testid="recording-consent-notice">
-        <DialogHeader>
-          <DialogTitle>Recording in progress</DialogTitle>
-          <DialogDescription>
-            This call is being recorded. Do you consent to continue with the
-            recording? If you decline, the other participant will need to stop
-            the recording.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter className="gap-2 sm:gap-0">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void resolve(false)}
-            disabled={isResolving}
-          >
-            Decline recording
-          </Button>
-          <Button
-            type="button"
-            onClick={() => void resolve(true)}
-            disabled={isResolving}
-          >
-            Accept recording
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
+  if (open) {
+    return (
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          // Dismissing the notice (Esc / backdrop / close) is treated as
+          // declining recording, which is the privacy-safe default.
+          if (!next && !resolvingRef.current) {
+            void resolve(false);
+          }
+        }}
+      >
+        <DialogContent data-testid="recording-consent-notice">
+          <DialogHeader>
+            <DialogTitle>Recording in progress</DialogTitle>
+            <DialogDescription>
+              This call is being recorded. Do you consent to continue with the
+              recording? If you decline, the other participant will need to
+              stop the recording.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void resolve(false)}
+              disabled={isResolving}
+            >
+              Decline recording
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void resolve(true)}
+              disabled={isResolving}
+            >
+              Accept recording
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  // Student-facing way to change a previously declined consent while no
+  // recording is running. Without a pre-join prompt there would otherwise
+  // be no way for a student to allow recording later in the call.
+  if (eligible && !isRecording && session?.recordingConsent === false) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => void allowRecording()}
+        disabled={isAllowing}
+        aria-label="Allow recording"
+      >
+        {isAllowing ? "Allowing…" : "Allow recording"}
+      </Button>
+    );
+  }
+
+  return null;
 }
