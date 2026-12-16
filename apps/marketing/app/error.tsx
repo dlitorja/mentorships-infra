@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -14,7 +15,7 @@ function digestOf(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("digest" in error)) {
     return undefined;
   }
-  const digest = (error as { digest?: unknown }).digest;
+  const digest = error.digest;
   return typeof digest === "string" ? digest : undefined;
 }
 
@@ -26,7 +27,7 @@ export default function RootError({
   error: unknown;
   retry?: () => void;
   reset?: () => void;
-}) {
+}): ReactNode {
   const attemptRecovery = retry ?? reset;
   const digest = digestOf(error);
 
