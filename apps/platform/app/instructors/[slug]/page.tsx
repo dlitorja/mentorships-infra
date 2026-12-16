@@ -12,6 +12,7 @@ import { useInstructorBySlug, useInstructorTestimonials, useInstructorStudentRes
 import { useProductsByInstructor } from "@/lib/queries/convex/use-products";
 import { InstructorNavigation } from "@/components/instructors/instructor-navigation";
 import { InstructorNavigationWrapper } from "@/components/instructors/instructor-navigation-wrapper";
+import { getPortalBySlug } from "@/config/instructor-portals";
 import { type PublicInstructor } from "@/lib/queries/convex/use-instructors";
 
 interface InstructorProfilePageProps {
@@ -328,6 +329,15 @@ function InstructorProfileContent({ slug }: { slug: string }) {
                 <div>
                   <h1 className="text-4xl font-bold tracking-tight md:text-5xl">{publicInstructor.name}</h1>
                   <p className="mt-2 text-xl text-muted-foreground">{publicInstructor.tagline}</p>
+                  {getPortalBySlug(publicInstructor.slug ?? "") ? (
+                    <div className="mt-4">
+                      <Button asChild variant="outline" size="lg">
+                        <Link href={`/instructors/${publicInstructor.slug}/courses`}>
+                          View Courses
+                        </Link>
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
 
                 {publicInstructor.bio && (
