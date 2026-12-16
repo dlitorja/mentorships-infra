@@ -4035,6 +4035,16 @@ export const confirmRecordingStarted = mutation({
       if (session.recordingStartClaimedAt !== undefined) {
         return { confirmed: false };
       }
+      // Bound the client-supplied marker timestamp to the present so a
+      // stale/buggy client cannot write an arbitrary permanent value.
+      const now = Date.now();
+      if (
+        !Number.isFinite(args.startedAt) ||
+        args.startedAt < now - 5 * 60_000 ||
+        args.startedAt > now + 60_000
+      ) {
+        return { confirmed: false };
+      }
       await ctx.db.patch(args.sessionId, {
         recordingStartedAt: args.startedAt,
       });

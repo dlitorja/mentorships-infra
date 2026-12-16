@@ -795,7 +795,7 @@ test("auto-started recordings adopt a permanent marker and do not race a pending
   const student = t.withIdentity({ subject: "user_student_sessions" });
 
   const autoSession = await insertLiveSession("mentorship-auto-record");
-  const autoStartedAt = 1_700_000_000_000;
+  const autoStartedAt = Date.now();
 
   await expect(
     student.mutation(api.sessions.confirmRecordingStarted, {
@@ -806,6 +806,15 @@ test("auto-started recordings adopt a permanent marker and do not race a pending
   ).rejects.toMatchObject({
     data: { code: "VIDEO_FORBIDDEN_NOT_INSTRUCTOR" },
   });
+
+  // A far-out stale timestamp is rejected rather than persisted.
+  await expect(
+    instructor.mutation(api.sessions.confirmRecordingStarted, {
+      sessionId: autoSession,
+      startedAt: 1,
+      autoStarted: true,
+    })
+  ).resolves.toEqual({ confirmed: false });
 
   await expect(
     instructor.mutation(api.sessions.confirmRecordingStarted, {
