@@ -12,8 +12,6 @@ const keys = [
   "WORKSPACE_STORAGE_BUCKET_NAME",
   "WORKSPACE_STORAGE_B2_KEY_ID",
   "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
-  "WORKSPACE_B2_KEY_ID",
-  "WORKSPACE_B2_APPLICATION_KEY",
   "RECORDINGS_BUCKET_NAME",
   "RECORDINGS_B2_KEY_ID",
   "RECORDINGS_B2_APPLICATION_KEY",
@@ -63,28 +61,26 @@ describe("getB2CredentialsForBucket", () => {
     });
   });
 
-  it("falls back to the shared B2_* key when the workspace scoped pair is absent", () => {
+  it("throws when the workspace scoped pair is absent even if shared B2_* is set", () => {
     setEnv({
       B2_KEY_ID: "broad-id",
       B2_APPLICATION_KEY: "broad-secret",
       WORKSPACE_STORAGE_BUCKET_NAME: "workspace-bucket",
     });
-    expect(getB2CredentialsForBucket("workspace-bucket")).toEqual({
-      accessKeyId: "broad-id",
-      secretAccessKey: "broad-secret",
-    });
+    expect(() => getB2CredentialsForBucket("workspace-bucket")).toThrow(
+      /Missing B2 scoped credentials for workspace storage/
+    );
   });
 
-  it("falls back to the shared B2_* key when the recordings scoped pair is absent", () => {
+  it("throws when the recordings scoped pair is absent even if shared B2_* is set", () => {
     setEnv({
       B2_KEY_ID: "broad-id",
       B2_APPLICATION_KEY: "broad-secret",
       RECORDINGS_BUCKET_NAME: "recordings-bucket",
     });
-    expect(getB2CredentialsForBucket("recordings-bucket")).toEqual({
-      accessKeyId: "broad-id",
-      secretAccessKey: "broad-secret",
-    });
+    expect(() => getB2CredentialsForBucket("recordings-bucket")).toThrow(
+      /Missing B2 scoped credentials for recordings/
+    );
   });
 
   it("keeps Drive on B2_* even when workspace and recordings scoped keys are set", () => {
@@ -149,23 +145,10 @@ describe("getB2CredentialsForBucket", () => {
     );
   });
 
-  it("does not use the legacy WORKSPACE_B2_* names", () => {
-    setEnv({
-      B2_KEY_ID: "broad-id",
-      B2_APPLICATION_KEY: "broad-secret",
-      WORKSPACE_STORAGE_BUCKET_NAME: "workspace-bucket",
-      WORKSPACE_B2_KEY_ID: "legacy-id",
-      WORKSPACE_B2_APPLICATION_KEY: "legacy-secret",
-    });
-    expect(getB2CredentialsForBucket("workspace-bucket")).toEqual({
-      accessKeyId: "broad-id",
-      secretAccessKey: "broad-secret",
-    });
-  });
 });
 
 describe("getWorkspaceStorageB2Credentials", () => {
-  it("prefers WORKSPACE_STORAGE_B2_* over the shared B2_* pair", () => {
+  it("uses WORKSPACE_STORAGE_B2_* when set", () => {
     setEnv({
       B2_KEY_ID: "drive-id",
       B2_APPLICATION_KEY: "drive-secret",
@@ -178,27 +161,26 @@ describe("getWorkspaceStorageB2Credentials", () => {
     });
   });
 
-  it("falls back to the shared B2_* pair when workspace vars are absent", () => {
+  it("does not fall back to B2_* when workspace vars are absent", () => {
     setEnv({
       B2_KEY_ID: "drive-id",
       B2_APPLICATION_KEY: "drive-secret",
     });
-    expect(getWorkspaceStorageB2Credentials()).toEqual({
-      accessKeyId: "drive-id",
-      secretAccessKey: "drive-secret",
-    });
+    expect(() => getWorkspaceStorageB2Credentials()).toThrow(
+      /Missing B2 scoped credentials for workspace storage/
+    );
   });
 
-  it("throws when no workspace or shared credentials are set", () => {
+  it("throws when workspace scoped credentials are not set", () => {
     setEnv({});
     expect(() => getWorkspaceStorageB2Credentials()).toThrow(
-      /Missing B2 credentials/
+      /Missing B2 scoped credentials for workspace storage/
     );
   });
 });
 
 describe("getRecordingsB2Credentials", () => {
-  it("prefers RECORDINGS_B2_* and falls back to B2_*", () => {
+  it("uses RECORDINGS_B2_* when set", () => {
     setEnv({
       B2_KEY_ID: "drive-id",
       B2_APPLICATION_KEY: "drive-secret",
@@ -209,15 +191,16 @@ describe("getRecordingsB2Credentials", () => {
       accessKeyId: "rec-id",
       secretAccessKey: "rec-secret",
     });
+  });
 
+  it("does not fall back to B2_* when recordings vars are absent", () => {
     setEnv({
       B2_KEY_ID: "drive-id",
       B2_APPLICATION_KEY: "drive-secret",
     });
-    expect(getRecordingsB2Credentials()).toEqual({
-      accessKeyId: "drive-id",
-      secretAccessKey: "drive-secret",
-    });
+    expect(() => getRecordingsB2Credentials()).toThrow(
+      /Missing B2 scoped credentials for recordings/
+    );
   });
 
   it("throws when the recordings scoped pair is only half set", () => {
