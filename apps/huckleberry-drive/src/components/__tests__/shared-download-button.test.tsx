@@ -1,3 +1,4 @@
+/// <reference types="@testing-library/jest-dom" />
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -48,7 +49,7 @@ describe("SharedDownloadButton", () => {
     render(<SharedDownloadButton token="share-token-1234567890" />);
 
     const button = screen.getByRole("button", { name: "Download file" });
-    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect(button).toBeEnabled();
 
     fireEvent.click(button);
 
@@ -74,7 +75,7 @@ describe("SharedDownloadButton", () => {
     render(<SharedDownloadButton token="share-token-1234567890" />);
 
     const button = screen.getByRole("button", { name: "Download file" });
-    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(button).toBeDisabled();
 
     fireEvent.click(button);
 
@@ -89,9 +90,6 @@ describe("SharedDownloadButton", () => {
 
     render(<SharedDownloadButton token="share-token-1234567890" />);
 
-    expect(
-      (screen.getByRole("button", { name: "Download file" }) as HTMLButtonElement)
-        .disabled
-    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Download file" })).toBeDisabled();
   });
 });
