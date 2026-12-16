@@ -31,7 +31,7 @@ export default function RootError({
   const digest = digestOf(error);
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-4 text-slate-100">
+    <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4 text-slate-100">
       <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-700 bg-slate-800/30 p-6 text-center">
         <h1 className="text-2xl font-semibold text-slate-100">Something went wrong</h1>
         <p className="text-slate-300">
