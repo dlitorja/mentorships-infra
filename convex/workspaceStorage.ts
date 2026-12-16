@@ -2354,9 +2354,10 @@ type B2Credentials = {
 };
 
 function loadB2Credentials(): B2Credentials {
-  // Workspace Storage requires its own scoped key pair
-  // (`WORKSPACE_STORAGE_B2_KEY_ID` / `WORKSPACE_STORAGE_B2_APPLICATION_KEY`);
-  // a missing or half-set pair throws. See the helper for details.
+  // Workspace Storage has its own scoped key pair
+  // (`WORKSPACE_STORAGE_B2_KEY_ID` / `WORKSPACE_STORAGE_B2_APPLICATION_KEY`),
+  // falling back to the shared `B2_KEY_ID` / `B2_APPLICATION_KEY` pair
+  // while the scoped vars are being rolled out. See the helper for details.
   const { accessKeyId, secretAccessKey } = getWorkspaceStorageB2Credentials();
   // Workspace bucket lives in `us-east-005`. Deliberately separate
   // from `B2_REGION` (which the existing `packages/storage` client

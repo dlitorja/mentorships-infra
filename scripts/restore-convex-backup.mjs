@@ -77,17 +77,24 @@ function requireEnv(name, val) {
 
 function workspaceCredentials() {
   // Backups live in the workspace storage bucket (WORKSPACE_STORAGE_BUCKET_NAME).
-  // Require the workspace-scoped key; never fall back to shared B2_* (Drive).
+  // Prefer the workspace-scoped key; fall back to B2_* while it rolls out.
   const scopedKeyId = process.env.WORKSPACE_STORAGE_B2_KEY_ID?.trim();
   const scopedAppKey = process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY?.trim();
-  if (!scopedKeyId || !scopedAppKey) {
-    throw new Error(
-      scopedKeyId || scopedAppKey
-        ? "Incomplete B2 scoped credentials for workspace storage: set both WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY."
-        : "Missing B2 scoped credentials for workspace storage: set both WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY."
-    );
+  if (scopedKeyId || scopedAppKey) {
+    if (!scopedKeyId || !scopedAppKey) {
+      throw new Error(
+        "Incomplete B2 scoped credentials for workspace storage: set both WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY."
+      );
+    }
+    return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
   }
-  return { accessKeyId: scopedKeyId, secretAccessKey: scopedAppKey };
+  return {
+    accessKeyId: requireEnv("B2_KEY_ID", process.env.B2_KEY_ID),
+    secretAccessKey: requireEnv(
+      "B2_APPLICATION_KEY",
+      process.env.B2_APPLICATION_KEY
+    ),
+  };
 }
 
 function client() {

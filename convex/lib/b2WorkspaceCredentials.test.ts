@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe("getWorkspaceStorageB2Credentials", () => {
-  it("uses WORKSPACE_STORAGE_B2_* when set", () => {
+  it("prefers WORKSPACE_STORAGE_B2_* when set", () => {
     setEnv({
       B2_KEY_ID: "drive-id",
       B2_APPLICATION_KEY: "drive-secret",
@@ -37,14 +37,15 @@ describe("getWorkspaceStorageB2Credentials", () => {
     });
   });
 
-  it("does not fall back to the shared B2_* pair when workspace vars are absent", () => {
+  it("falls back to the shared B2_* pair when workspace vars are absent", () => {
     setEnv({
       B2_KEY_ID: "drive-id",
       B2_APPLICATION_KEY: "drive-secret",
     });
-    expect(() => getWorkspaceStorageB2Credentials()).toThrow(
-      /Missing B2 scoped credentials for workspace storage/
-    );
+    expect(getWorkspaceStorageB2Credentials()).toEqual({
+      accessKeyId: "drive-id",
+      secretAccessKey: "drive-secret",
+    });
   });
 
   it("throws when only one of the scoped vars is set", () => {
@@ -67,10 +68,10 @@ describe("getWorkspaceStorageB2Credentials", () => {
     );
   });
 
-  it("throws when workspace scoped credentials are not set", () => {
+  it("throws when neither workspace nor shared credentials are set", () => {
     setEnv({});
     expect(() => getWorkspaceStorageB2Credentials()).toThrow(
-      /Missing B2 scoped credentials for workspace storage/
+      /Missing B2 credentials/
     );
   });
 });

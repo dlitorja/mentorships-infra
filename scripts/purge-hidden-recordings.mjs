@@ -6,8 +6,9 @@
  * hide marker and prints the number of versions and bytes that would be
  * deleted. Pass --apply to delete each exact version (uploads + hide markers).
  *
- * Credentials: requires RECORDINGS_B2_KEY_ID / RECORDINGS_B2_APPLICATION_KEY
- * (recordings-scoped key); no fallback to shared B2_*.
+ * Credentials: RECORDINGS_B2_KEY_ID / RECORDINGS_B2_APPLICATION_KEY preferred
+ * (recordings-scoped key); falls back to B2_KEY_ID / B2_APPLICATION_KEY when
+ * neither scoped var is set.
  * Required env: RECORDINGS_BUCKET_NAME.
  * Optional: B2_REGION, B2_ENDPOINT, --before <ISO date> to scope by latest
  * hide timestamp.
@@ -44,16 +45,20 @@ const endpoint =
 
 const scopedKeyId = process.env.RECORDINGS_B2_KEY_ID?.trim();
 const scopedAppKey = process.env.RECORDINGS_B2_APPLICATION_KEY?.trim();
-if (!scopedKeyId || !scopedAppKey) {
+if ((scopedKeyId || scopedAppKey) && !(scopedKeyId && scopedAppKey)) {
   console.error(
-    scopedKeyId || scopedAppKey
-      ? "Incomplete B2 scoped credentials for recordings: set both RECORDINGS_B2_KEY_ID and RECORDINGS_B2_APPLICATION_KEY."
-      : "Missing B2 scoped credentials for recordings: set both RECORDINGS_B2_KEY_ID and RECORDINGS_B2_APPLICATION_KEY."
+    "Incomplete B2 scoped credentials for recordings: set both RECORDINGS_B2_KEY_ID and RECORDINGS_B2_APPLICATION_KEY, or unset both to fall back to B2_KEY_ID / B2_APPLICATION_KEY"
   );
   process.exit(1);
 }
-const accessKeyId = scopedKeyId;
-const secretAccessKey = scopedAppKey;
+const accessKeyId = scopedKeyId || process.env.B2_KEY_ID;
+const secretAccessKey = scopedAppKey || process.env.B2_APPLICATION_KEY;
+if (!accessKeyId || !secretAccessKey) {
+  console.error(
+    "Missing B2 credentials: set RECORDINGS_B2_KEY_ID / RECORDINGS_B2_APPLICATION_KEY (preferred) or B2_KEY_ID / B2_APPLICATION_KEY"
+  );
+  process.exit(1);
+}
 
 const client = new S3Client({
   region,
