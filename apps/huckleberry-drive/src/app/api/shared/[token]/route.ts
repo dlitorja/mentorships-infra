@@ -3,7 +3,7 @@ import { auth } from "@clerk/nextjs/server";
 import { fetchQuery, fetchMutation } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import { getDownloadUrlWithContentDisposition } from "@mentorships/storage/src/downloads";
-import { isTurnstileTokenValid, getClientIp } from "@mentorships/security";
+import { getClientIp } from "@mentorships/security";
 
 interface Params {
   params: Promise<{ token: string }>;
@@ -11,53 +11,26 @@ interface Params {
 
 export async function POST(request: NextRequest, { params }: Params): Promise<NextResponse> {
   try {
-    // Role-based access is enforced by `resolveShareByToken` so that
-    // the owning instructor can also download shares they receive from
-    // video editors. We only require an authenticated Clerk session
-    // here to keep Turnstile from being exercised by unauthenticated
-    // callers.
+    // Sharing permissions are enforced by `resolveShareByToken`: only the
+    // owning instructor, the share creator, video editors, and admins can
+    // resolve active shares. Require a Clerk session and forward its Convex
+    // token so an already-authenticated authorized user can download without
+    // an additional Turnstile challenge.
     const { userId, getToken } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const convexToken = await getToken({ template: "convex" }) ?? undefined;
+    if (!convexToken) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const { token } = await params;
 
     if (!token || token.length < 16) {
       return NextResponse.json({ error: "Invalid token" }, { status: 400 });
     }
 
-    let body: { turnstileToken?: unknown } = {};
-    try {
-      body = await request.json();
-    } catch {
-      return NextResponse.json(
-        { error: "Invalid JSON body" },
-        { status: 400 }
-      );
-    }
-
-    const turnstileToken =
-      typeof body.turnstileToken === "string" ? body.turnstileToken : "";
-    if (!turnstileToken) {
-      return NextResponse.json(
-        { error: "Turnstile token is required" },
-        { status: 401 }
-      );
-    }
-
     const ip = getClientIp(request);
-    const isValid = await isTurnstileTokenValid(turnstileToken, {
-      remoteIp: ip,
-      action: "share-download",
-    });
-    if (!isValid) {
-      return NextResponse.json(
-        { error: "Turnstile verification failed" },
-        { status: 401 }
-      );
-    }
-
     const result = await fetchQuery(api.hdShareLinks.resolveShareByToken, { token }, { token: convexToken });
 
     if (!result || result.kind === "unauthenticated") {
