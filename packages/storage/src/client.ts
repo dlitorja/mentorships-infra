@@ -16,8 +16,8 @@ export type B2Credentials = {
  *
  * - Both set: return the scoped pair.
  * - Exactly one set: throw. A half-configured scoped pair is a
- *   misconfiguration and must not silently fall back to the shared pair.
- * - Neither set: return null so the caller can apply its fallback.
+ *   misconfiguration and must not silently use another pair.
+ * - Neither set: return null so the caller can throw its required-pair error.
  */
 function getScopedB2Pair(
   keyVar: string,
@@ -29,8 +29,7 @@ function getScopedB2Pair(
   if (!accessKeyId && !secretAccessKey) return null;
   if (!accessKeyId || !secretAccessKey) {
     throw new Error(
-      `Incomplete B2 scoped credentials for ${consumer}: set both ${keyVar} and ${secretVar}, ` +
-        "or unset both to fall back to the shared B2_KEY_ID / B2_APPLICATION_KEY pair."
+      `Incomplete B2 scoped credentials for ${consumer}: set both ${keyVar} and ${secretVar}.`
     );
   }
   return { accessKeyId, secretAccessKey };
@@ -39,9 +38,8 @@ function getScopedB2Pair(
 /**
  * Shared B2 credential pair (`B2_KEY_ID` / `B2_APPLICATION_KEY`).
  *
- * Drive (bucket `huckleberry-drive-files`) owns this pair. During the
- * workspace-storage migration it is also the explicit fallback for the
- * scoped consumers.
+ * Drive (bucket `huckleberry-drive-files`) owns this pair. Workspace Storage
+ * and recordings consumers require their own scoped pairs.
  */
 function getSharedB2Credentials(consumer: string): B2Credentials {
   const accessKeyId = process.env.B2_KEY_ID;
@@ -59,17 +57,10 @@ function getSharedB2Credentials(consumer: string): B2Credentials {
  * Credentials for the Workspace Storage bucket
  * (`WORKSPACE_STORAGE_BUCKET_NAME`, e.g. `mentorship-workspace-storage`).
  *
- * Preferred: `WORKSPACE_STORAGE_B2_KEY_ID` / `WORKSPACE_STORAGE_B2_APPLICATION_KEY`
+ * Required: `WORKSPACE_STORAGE_B2_KEY_ID` / `WORKSPACE_STORAGE_B2_APPLICATION_KEY`
  * (scoped to the workspace bucket; provisioned from Bitwarden item
- * `mentorships-convex-workspace-prod`).
- *
- * Transitional fallback: when neither scoped var is set, falls back to the
- * shared `B2_KEY_ID` / `B2_APPLICATION_KEY` pair so nothing breaks before the
- * scoped key is deployed everywhere.
- *
- * REMOVE/FLAG: once `WORKSPACE_STORAGE_B2_*` is set in every runtime
- * (Convex deployment, Trigger.dev, operator scripts), delete the fallback
- * and require the scoped pair. Tracked in docs/runbooks/b2-credentials.md.
+ * `mentorships-convex-workspace-prod`). Both values must be set together; a
+ * missing or half-set pair throws.
  */
 export function getWorkspaceStorageB2Credentials(): B2Credentials {
   const scoped = getScopedB2Pair(
@@ -77,16 +68,21 @@ export function getWorkspaceStorageB2Credentials(): B2Credentials {
     "WORKSPACE_STORAGE_B2_APPLICATION_KEY",
     "workspace storage"
   );
-  if (scoped) return scoped;
-  return getSharedB2Credentials("workspace storage");
+  if (!scoped) {
+    throw new Error(
+      "Missing B2 scoped credentials for workspace storage: set both " +
+        "WORKSPACE_STORAGE_B2_KEY_ID and WORKSPACE_STORAGE_B2_APPLICATION_KEY."
+    );
+  }
+  return scoped;
 }
 
 /**
  * Credentials for the call-recordings bucket
  * (`RECORDINGS_BUCKET_NAME`, e.g. `mentorship-call-storage`).
  *
- * Preferred: `RECORDINGS_B2_KEY_ID` / `RECORDINGS_B2_APPLICATION_KEY`.
- * Transitional fallback: shared `B2_KEY_ID` / `B2_APPLICATION_KEY`.
+ * Required: `RECORDINGS_B2_KEY_ID` / `RECORDINGS_B2_APPLICATION_KEY`. Both
+ * values must be set together; a missing or half-set pair throws.
  */
 export function getRecordingsB2Credentials(): B2Credentials {
   const scoped = getScopedB2Pair(
@@ -94,24 +90,28 @@ export function getRecordingsB2Credentials(): B2Credentials {
     "RECORDINGS_B2_APPLICATION_KEY",
     "recordings"
   );
-  if (scoped) return scoped;
-  return getSharedB2Credentials("recordings");
+  if (!scoped) {
+    throw new Error(
+      "Missing B2 scoped credentials for recordings: set both " +
+        "RECORDINGS_B2_KEY_ID and RECORDINGS_B2_APPLICATION_KEY."
+    );
+  }
+  return scoped;
 }
 
 /**
  * Pick credentials for a bucket.
  *
- * - Recordings bucket (`RECORDINGS_BUCKET_NAME`) -> `RECORDINGS_B2_*`
- *   (falls back to shared `B2_*`).
- * - Workspace Storage bucket (`WORKSPACE_STORAGE_BUCKET_NAME`) ->
- *   `WORKSPACE_STORAGE_B2_*` (falls back to shared `B2_*`).
+ * - Recordings bucket (`RECORDINGS_BUCKET_NAME`) -> required `RECORDINGS_B2_*`.
+ * - Workspace Storage bucket (`WORKSPACE_STORAGE_BUCKET_NAME`) -> required
+ *   `WORKSPACE_STORAGE_B2_*`.
  * - Everything else, including the Drive bucket (`B2_BUCKET_NAME` =
  *   `huckleberry-drive-files`), uses the shared `B2_KEY_ID` /
  *   `B2_APPLICATION_KEY` pair. Scoped workspace/recordings vars never apply
  *   to Drive.
  *
  * Trigger.dev writes to two buckets (workspace + recordings) with one
- * runtime, so a single bucket-scoped key cannot cover both.
+ * runtime, so each runtime must have both scoped pairs.
  */
 export function getB2CredentialsForBucket(bucket?: string): B2Credentials {
   const recordingsBucket = process.env.RECORDINGS_BUCKET_NAME?.trim();
