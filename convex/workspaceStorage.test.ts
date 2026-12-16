@@ -44,8 +44,6 @@ process.env.WORKSPACE_STORAGE_USE_B2 = "true";
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  delete process.env.WORKSPACE_STORAGE_B2_KEY_ID;
-  delete process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY;
   delete process.env.B2_KEY_ID;
   delete process.env.B2_APPLICATION_KEY;
 });
@@ -85,8 +83,8 @@ async function seedWorkspaceWithInstructor(t: ReturnType<typeof convexTest>, arg
 }
 
 function stubB2Credentials(): void {
-  process.env.WORKSPACE_STORAGE_B2_KEY_ID = "test-b2-key-id";
-  process.env.WORKSPACE_STORAGE_B2_APPLICATION_KEY = "test-b2-secret";
+  process.env.B2_KEY_ID = "test-b2-key-id";
+  process.env.B2_APPLICATION_KEY = "test-b2-secret";
 }
 
 /**
