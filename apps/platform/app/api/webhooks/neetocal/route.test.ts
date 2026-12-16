@@ -92,64 +92,6 @@ describe("POST /api/webhooks/neetocal (P1 scaffold)", () => {
     );
   });
 
-  it("classifies the captured NeetoCal webhook wrapper shape", async () => {
-    const wrapperBodies = [
-      {
-        method: "create",
-        type: "create",
-        sid: "3g8sxp2",
-        id: "booking-uuid-1",
-      },
-      {
-        method: "update",
-        type: "update",
-        sid: "3g8sxp2",
-        id: "booking-uuid-1",
-      },
-      {
-        method: "cancel",
-        type: "cancel",
-        sid: "3g8sxp2",
-        id: "booking-uuid-1",
-      },
-    ];
-
-    for (const entry of wrapperBodies) {
-      mockConvexServerCall.mockClear();
-      const body = JSON.stringify({
-        webhook: {
-          source: "neetoCal",
-          method: entry.method,
-          id: entry.id,
-          sid: entry.sid,
-          details: [
-            {
-              field: "Correlation ID",
-              field_code: "correlation_id",
-              value: "p0-t3-corr-20261216-0655",
-            },
-          ],
-        },
-      });
-      const response = await POST(request({ body }));
-      expect(response.status).toBe(200);
-      expect(mockConvexServerCall).toHaveBeenNthCalledWith(
-        1,
-        "/neetocal/webhook-events/record",
-        expect.objectContaining({
-          type: entry.type,
-          bookingSid: entry.sid,
-          signatureValid: true,
-          rawPayload: body,
-        })
-      );
-      // Wrapper payloads share the booking UUID across create/update/cancel,
-      // so they must not be treated as a provider event id (dedupe uses hash).
-      const args = mockConvexServerCall.mock.calls[0][1] as Record<string, unknown>;
-      expect(args.providerEventId).toBeUndefined();
-    }
-  });
-
   it("acknowledges a duplicate without re-marking it", async () => {
     mockConvexServerCall.mockResolvedValueOnce({
       duplicate: true,

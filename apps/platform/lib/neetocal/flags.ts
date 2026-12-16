@@ -2,7 +2,6 @@ import { PostHog } from "posthog-node";
 import { POSTHOG_FLAGS } from "@/lib/posthog-flags";
 import {
   isNeetoCalEnvEnabled,
-  isNeetoCalSyncEnvEnabled,
   isNeetoCalWebhookEnvEnabled,
 } from "@/lib/neetocal/config";
 
@@ -148,20 +147,4 @@ export async function isNeetoCalPhaseEnabled(
 /** Convenience guard for the inbound route. */
 export async function isNeetoCalWebhookEnabled(): Promise<boolean> {
   return await isNeetoCalPhaseEnabled("webhooks");
-}
-
-/**
- * Convenience guard for P1 outbound provisioning/sync scaffolds.
- *
- * Requires BOTH the PostHog "sync" phase flag and the dedicated
- * `NEETOCAL_SYNC_ENABLED` kill switch. Even when this returns true, the P1
- * scaffold execution helper remains dry-run/non-writing until the provisioning
- * phase is promoted.
- */
-export async function isNeetoCalSyncEnabled(
-  distinctId: string = "server"
-): Promise<boolean> {
-  if (!isNeetoCalEnvEnabled()) return false;
-  if (!isNeetoCalSyncEnvEnabled()) return false;
-  return await isNeetoCalPhaseEnabled("sync", distinctId);
 }

@@ -57,34 +57,18 @@ function classify(payload: unknown): {
 } {
   const root = asRecord(payload);
   const data = nested(root, ["data", "payload"]);
-  const webhook = nested(root, ["webhook"]);
   const booking = nested(root, ["booking"]) ?? nested(data, ["booking"]);
   const bookingData = nested(data, ["booking"]);
 
-  // P0 captured the live NeetoCal shape as:
-  //   { webhook: { source, method, id, sid, details?, ... } }
-  // where `method` is create/update/cancel and `id` is the booking UUID shared
-  // across all three deliveries (not a per-event id). Prefer root event fields,
-  // then fall back to the webhook wrapper; dedupe for wrapper payloads relies
-  // on the raw-body hash rather than treating the booking id as an event id.
-  const rootEventId = pick(root, ["id", "event_id", "eventId"]);
-  const rootEventType = pick(root, [
-    "type",
-    "event",
-    "event_type",
-    "eventType",
-    "event_name",
-  ]);
-
   return {
-    type: rootEventType ?? pick(webhook, ["method"]) ?? "unknown",
-    providerEventId:
-      rootEventId ?? (webhook ? undefined : pick(data, ["id", "event_id", "eventId"])),
+    type:
+      pick(root, ["type", "event", "event_type", "eventType", "event_name"]) ??
+      "unknown",
+    providerEventId: pick(root, ["id", "event_id", "eventId"]),
     bookingSid:
       pick(root, ["booking_sid", "bookingSid", "booking_id"]) ??
       pick(booking, ["sid", "id"]) ??
       pick(bookingData, ["sid", "id"]) ??
-      pick(webhook, ["sid", "id"]) ??
       pick(data, ["booking_sid", "bookingSid"]),
   };
 }
