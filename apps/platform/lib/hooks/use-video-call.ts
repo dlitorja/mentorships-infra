@@ -83,6 +83,14 @@ export type UseVideoCallResult = {
   errorMessage: string | null;
   durationSeconds: number;
   /**
+   * The session whose Daily room this client is actually joined to, or
+   * null when not joined. Distinct from the provider's currently
+   * selected session during a call/session transition; recording
+   * adoption and joiner notices must match this before acting on Daily
+   * recording state.
+   */
+  joinedSessionId: Id<"sessions"> | null;
+  /**
    * PR #4c-4: flips to `true` synchronously when `leave()` is
    * invoked. The provider's auto-join effect uses this as a guard
    * so a programmatic leave does not race `endCall` into a
@@ -1501,6 +1509,7 @@ export function useVideoCall(
       remoteParticipantName,
       errorMessage,
       durationSeconds,
+      joinedSessionId,
       hasProgrammaticallyLeft,
       staleRoomNotice,
       dismissStaleRoomNotice,
@@ -1519,6 +1528,7 @@ export function useVideoCall(
       remoteParticipantName,
       errorMessage,
       durationSeconds,
+      joinedSessionId,
       hasProgrammaticallyLeft,
       staleRoomNotice,
       dismissStaleRoomNotice,

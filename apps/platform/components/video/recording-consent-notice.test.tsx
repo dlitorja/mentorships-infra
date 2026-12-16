@@ -49,6 +49,7 @@ function joinedContext(
 ): Record<string, unknown> {
   return {
     status: "joined",
+    joinedSessionId: "sessions_1",
     session: {
       sessionId: "sessions_1",
       studentId: "clerk_student_1",
@@ -244,6 +245,16 @@ describe("<RecordingConsentNotice>", () => {
     expect(
       screen.queryByRole("button", { name: /allow recording/i })
     ).toBeNull();
+  });
+
+  it("does not notify for a recording from a previous session's room", () => {
+    mocks.useVideoCallContext.mockReturnValue(
+      joinedContext({ joinedSessionId: "sessions_old" })
+    );
+    setRecording({ isRecording: true, recordingId: "rec_1" });
+    render(<RecordingConsentNotice />);
+
+    expect(screen.queryByTestId("recording-consent-notice")).toBeNull();
   });
 
   it("waits until the joiner is actually joined before prompting", () => {

@@ -92,6 +92,7 @@ function setDaily(overrides: Partial<typeof mocks.daily> = {}): void {
 function setCallContext(overrides: Record<string, unknown> = {}): void {
   mocks.useVideoCallContext.mockReturnValue({
     status: "joined",
+    joinedSessionId: "sessions_1",
     session: {
       sessionId: "sessions_1",
       studentId: "clerk_student_1",

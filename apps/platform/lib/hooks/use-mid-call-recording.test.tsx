@@ -93,6 +93,7 @@ function renderRecordingHook() {
 }
 
 function instructorContext(overrides: Record<string, unknown> = {}) {
+  const sessionId = (overrides.sessionId as string | undefined) ?? "sessions_1";
   return {
     session: {
       sessionId: "sessions_1",
@@ -102,6 +103,7 @@ function instructorContext(overrides: Record<string, unknown> = {}) {
       ...overrides,
     },
     status: "joined",
+    joinedSessionId: sessionId,
   };
 }
 
@@ -561,6 +563,26 @@ describe("useMidCallRecording", () => {
 
     rerender();
     expect(mocks.confirmVideoRecordingStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not adopt an old room's recording for a newly selected session", async () => {
+    mocks.dailyIsRecording = true;
+    mocks.useVideoCallContext.mockReturnValue({
+      session: {
+        sessionId: "sessions_2",
+        studentId: "clerk_student_1",
+        recordingStartedAt: null,
+        recordingStartClaimedAt: null,
+      },
+      status: "joined",
+      joinedSessionId: "sessions_1",
+    });
+    renderRecordingHook();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.confirmVideoRecordingStart).not.toHaveBeenCalled();
   });
 
   it("does not auto-adopt an auto-started recording from the student side", async () => {

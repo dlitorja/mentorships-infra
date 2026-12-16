@@ -110,6 +110,13 @@ export type VideoCallContextValue = {
   errorMessage: string | null;
   durationSeconds: number;
   /**
+   * Session whose Daily room this client is actually joined to, or new
+   * null when not joined. Guards recording adoption/notices against a
+   * selected session that has already moved on while Daily is still
+   * leaving the previous room.
+   */
+  joinedSessionId: Id<"sessions"> | null;
+  /**
    * Set when the hook left a stale room because the workspace moved on
    * to a different session (or none). See `CallRejoinNotice`.
    */

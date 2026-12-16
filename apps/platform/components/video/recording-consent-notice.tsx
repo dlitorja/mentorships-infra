@@ -99,7 +99,7 @@ function getRecordingKeys(args: {
  *     already-running recording.
  */
 export function RecordingConsentNotice(): React.ReactElement | null {
-  const { session, status } = useVideoCallContext();
+  const { session, status, joinedSessionId } = useVideoCallContext();
   const { user, isLoaded } = useUser();
   const { isRecording, recordingId, recordingStartedDate } =
     useRecording();
@@ -119,7 +119,12 @@ export function RecordingConsentNotice(): React.ReactElement | null {
       session &&
       user.id === session.studentId
   );
-  const eligible = isJoiner && status === "joined" && sessionId !== null && userId !== null;
+  const eligible =
+    isJoiner &&
+    status === "joined" &&
+    sessionId !== null &&
+    userId !== null &&
+    joinedSessionId === sessionId;
 
   // Reset dedupe state when the call or viewer changes. The component
   // may stay mounted across sessions inside the call overlay.

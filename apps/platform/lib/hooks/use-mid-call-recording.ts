@@ -124,7 +124,7 @@ export type MidCallRecordingResult = {
  * Daily's `isRecording` covers the live state for both parties.
  */
 export function useMidCallRecording(): MidCallRecordingResult {
-  const { session, status } = useVideoCallContext();
+  const { session, status, joinedSessionId } = useVideoCallContext();
   const { user, isLoaded } = useUser();
 
   const [isPreparing, setIsPreparing] = useState(false);
@@ -442,6 +442,10 @@ export function useMidCallRecording(): MidCallRecordingResult {
     if (!isInstructor || !sessionId || !isRecording || serverHasStarted) {
       return;
     }
+    // Daily can still report the old room's recording while the
+    // workspace has already selected the next session. Only adopt when
+    // this client is actually joined to the selected session's room.
+    if (joinedSessionId !== sessionId) return;
     if ((session?.recordingStartClaimedAt ?? null) !== null) return;
     if (claimStartedAtRef.current !== null) return;
     if (initiatedStartClaimRef.current !== null) return;
@@ -452,6 +456,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
     adoptAutoStartedRecording,
     isInstructor,
     isRecording,
+    joinedSessionId,
     serverHasStarted,
     session?.recordingStartClaimedAt,
     sessionId,
