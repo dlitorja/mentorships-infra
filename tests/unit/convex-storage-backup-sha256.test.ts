@@ -3,7 +3,10 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { backUpBlob } from "../../src/trigger/convex-storage-backup";
+import {
+  backUpBlob,
+  shouldSendFailureAlert,
+} from "../../src/trigger/convex-storage-backup";
 import { normalizeSha256 } from "../../src/trigger/lib/sha256";
 import { storageBlobKey } from "../../packages/storage/src/convex-storage-backup";
 
@@ -87,6 +90,21 @@ afterEach(async () => {
   await Promise.all(
     workDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
+});
+
+describe("shouldSendFailureAlert", () => {
+  it("skips failure alerts on non-final retry attempts", () => {
+    expect(shouldSendFailureAlert(1, 2)).toBe(false);
+  });
+
+  it("sends one failure alert on the final retry attempt", () => {
+    expect(shouldSendFailureAlert(2, 2)).toBe(true);
+  });
+
+  it("treats an unconfigured or single-attempt run as final", () => {
+    expect(shouldSendFailureAlert(1, undefined)).toBe(true);
+    expect(shouldSendFailureAlert(1, 1)).toBe(true);
+  });
 });
 
 describe("normalizeSha256", () => {
