@@ -4,6 +4,17 @@ import { SchedulingSettingsForm } from "@/components/instructor/scheduling-setti
 import { AvailabilitySettingsForm } from "@/components/instructor/availability-settings-form";
 import { InstructorAvailabilityPreview } from "@/components/instructor/instructor-availability-preview";
 import { GoogleCalendarCard } from "@/components/settings/google-calendar-card";
+import { NeetoCalSyncStatusCard } from "@/components/neetocal/neetocal-sync-status-card";
+import {
+  getNeetoCalTemplateId,
+  hasNeetoCalApiConfig,
+  isNeetoCalEnvEnabled,
+  isNeetoCalSyncEnvEnabled,
+} from "@/lib/neetocal/config";
+import {
+  buildNeetoCalSyncStatusCardModel,
+  hasConfiguredWorkingHours,
+} from "@/lib/neetocal/status";
 import { api } from "@/convex/_generated/api";
 import { fetchQuery } from "convex/nextjs";
 
@@ -36,6 +47,34 @@ export default async function InstructorAvailabilityPage() {
     );
   }
 
+  const neetoCalStatus = buildNeetoCalSyncStatusCardModel({
+    role: "instructor",
+    flags: {
+      envEnabled: isNeetoCalEnvEnabled(),
+      syncEnabled: isNeetoCalSyncEnvEnabled(),
+      apiConfigured: hasNeetoCalApiConfig(),
+      templateConfigured: Boolean(getNeetoCalTemplateId()),
+    },
+    instructor: {
+      email: instructorRecord.email,
+      timeZone: instructorRecord.timeZone,
+      hasWorkingHours: hasConfiguredWorkingHours(
+        instructorRecord.workingHours
+      ),
+      blockedDateRangeCount: instructorRecord.blockedDateRanges?.length ?? 0,
+      bufferMinutesBetweenSessions:
+        instructorRecord.bufferMinutesBetweenSessions,
+      minBookingLeadMinutes: instructorRecord.minBookingLeadMinutes,
+      maxBookingAdvanceDays: instructorRecord.maxBookingAdvanceDays,
+      neetoTeamMemberId: instructorRecord.neetoTeamMemberId,
+      neetoMeetingSid: instructorRecord.neetoMeetingSid,
+      neetoCalendarProvider: instructorRecord.neetoCalendarProvider,
+      neetoSyncState: instructorRecord.neetoSyncState,
+      neetoSyncError: instructorRecord.neetoSyncError,
+      neetoSyncedAt: instructorRecord.neetoSyncedAt,
+    },
+  });
+
   return (
     <ProtectedLayout currentPath="/instructor/availability">
       <div className="container mx-auto p-4 md:p-8 space-y-6">
@@ -57,6 +96,8 @@ export default async function InstructorAvailabilityPage() {
           initialMaxBookingAdvanceDays={instructorRecord.maxBookingAdvanceDays ?? null}
           initialBlockedDateRanges={instructorRecord.blockedDateRanges ?? null}
         />
+
+        <NeetoCalSyncStatusCard model={neetoCalStatus} />
 
         <GoogleCalendarCard />
 

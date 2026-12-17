@@ -115,6 +115,76 @@ test("listWebhookEventsForAdmin: rejects a non-admin", async () => {
   ).rejects.toThrow("Forbidden");
 });
 
+test("listInstructorSyncStatusForAdmin: returns sanitized instructor sync fields", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_admin_instructor_status";
+  await seedAdmin(t, adminId);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("instructors", {
+      name: "Fixture Instructor",
+      email: "fixture-instructor@example.com",
+      timeZone: "Asia/Kolkata",
+      workingHours: { 1: [{ start: "09:00", end: "17:00" }] },
+      blockedDateRanges: [{ start: "2026-12-24", end: "2026-12-24" }],
+      bufferMinutesBetweenSessions: 15,
+      minBookingLeadMinutes: 1440,
+      maxBookingAdvanceDays: 60,
+      googleRefreshToken: "never-return-this",
+      neetoTeamMemberId: "tm_fixture_1",
+      neetoMeetingSid: "mt_fixture_1",
+      neetoCalendarProvider: "google",
+      neetoSyncState: "ready",
+      neetoSyncedAt: 1_700_000_000_000,
+    });
+    await ctx.db.insert("instructors", {
+      name: "Soft Deleted",
+      email: "deleted@example.com",
+      deletedAt: 1_700_000_000_001,
+      neetoSyncState: "ready",
+    });
+  });
+
+  const result = await t
+    .withIdentity({ subject: adminId })
+    .query(api.neetocal.listInstructorSyncStatusForAdmin, { limit: 10 });
+
+  expect(result.capped).toBe(false);
+  expect(result.instructors).toHaveLength(1);
+  expect(result.instructors[0]).toMatchObject({
+    name: "Fixture Instructor",
+    email: "fixture-instructor@example.com",
+    timeZone: "Asia/Kolkata",
+    hasWorkingHours: true,
+    blockedDateRangeCount: 1,
+    neetoTeamMemberId: "tm_fixture_1",
+    neetoMeetingSid: "mt_fixture_1",
+    neetoCalendarProvider: "google",
+    neetoSyncState: "ready",
+    neetoSyncedAt: 1_700_000_000_000,
+  });
+  expect(result.instructors[0]).not.toHaveProperty("googleRefreshToken");
+  expect(result.instructors[0]).not.toHaveProperty("workingHours");
+});
+
+test("listInstructorSyncStatusForAdmin: rejects a non-admin", async () => {
+  const t = convexTest(schema, modules);
+  const studentId = "user_student_instructor_status";
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: studentId,
+      clerkId: studentId,
+      email: "student@example.com",
+      role: "student",
+    });
+  });
+
+  await expect(
+    t
+      .withIdentity({ subject: studentId })
+      .query(api.neetocal.listInstructorSyncStatusForAdmin, { limit: 10 })
+  ).rejects.toThrow("Forbidden");
+});
+
 test("requeueWebhookEventForAdmin: quarantined -> received + audit", async () => {
   const t = convexTest(schema, modules);
   const adminId = "user_admin_requeue";

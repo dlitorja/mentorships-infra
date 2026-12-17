@@ -268,6 +268,57 @@ export const listWebhookEventsForAdmin = query({
 });
 
 /**
+ * Admin-only read of sanitized instructor NeetoCal projection fields for the
+ * P1 dry-run status cards. Bounded and read-only: no raw config, no Google
+ * refresh token, and no vendor calls or writes.
+ */
+function hasWorkingHoursValue(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value as Record<string, unknown>).length > 0
+  );
+}
+
+export const listInstructorSyncStatusForAdmin = query({
+  args: { limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+    await requireAdmin(ctx, identity.subject);
+
+    const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
+    const rows = await ctx.db
+      .query("instructors")
+      .withIndex("by_deletedAt", (q) => q.eq("deletedAt", undefined))
+      .take(limit);
+
+    return {
+      capped: rows.length === limit,
+      instructors: rows.map((row) => ({
+        id: row._id,
+        name: row.name ?? null,
+        email: row.email ?? null,
+        timeZone: row.timeZone ?? null,
+        hasWorkingHours: hasWorkingHoursValue(row.workingHours),
+        blockedDateRangeCount: row.blockedDateRanges?.length ?? 0,
+        bufferMinutesBetweenSessions:
+          row.bufferMinutesBetweenSessions ?? null,
+        minBookingLeadMinutes: row.minBookingLeadMinutes ?? null,
+        maxBookingAdvanceDays: row.maxBookingAdvanceDays ?? null,
+        neetoTeamMemberId: row.neetoTeamMemberId ?? null,
+        neetoMeetingSid: row.neetoMeetingSid ?? null,
+        neetoCalendarProvider: row.neetoCalendarProvider ?? null,
+        neetoSyncState: row.neetoSyncState ?? null,
+        neetoSyncError: row.neetoSyncError ?? null,
+        neetoSyncedAt: row.neetoSyncedAt ?? null,
+      })),
+    };
+  },
+});
+
+/**
  * P1 ops action: put a quarantined/failed delivery back into `received` so a
  * later phase's mapper can process it. This does not write sessions.
  */
