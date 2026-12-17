@@ -2,6 +2,7 @@ import { logger, schedules } from "@trigger.dev/sdk";
 import {
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -125,6 +126,23 @@ async function headObject(
     const status = (error as { $metadata?: { httpStatusCode?: number } })
       .$metadata?.httpStatusCode;
     if (status === 404) return { exists: false };
+    // Backblaze B2's S3 endpoint returns 403 (with no XML body, so the
+    // SDK surfaces it as UnknownError) for HEAD on a missing key even
+    // when the key has listFiles. Confirm absence with a narrow list
+    // before treating the 403 as "not backed up yet"; a 403 on an
+    // object that does exist is still a real error.
+    if (status === 403) {
+      try {
+        const listed = await client.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 })
+        );
+        if (!(listed.Contents ?? []).some((object) => object.Key === key)) {
+          return { exists: false };
+        }
+      } catch {
+        // Fall through and surface the original HEAD error.
+      }
+    }
     throw error;
   }
 }

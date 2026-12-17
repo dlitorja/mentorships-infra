@@ -27,6 +27,8 @@ function legacyBlob(overrides: Record<string, unknown> = {}) {
 function fakeClient(
   options: {
     existingSize?: number;
+    headStatus?: number;
+    listedKeys?: string[];
     onPut?: (command: {
       input: { Key: string; Metadata: Record<string, string> };
     }) => void;
@@ -36,6 +38,13 @@ function fakeClient(
     send: vi.fn(
       async (command: { constructor: { name: string }; input: any }) => {
         if (command.constructor.name === "HeadObjectCommand") {
+          if (options.headStatus !== undefined) {
+            const error = new Error("UnknownError") as Error & {
+              $metadata?: { httpStatusCode?: number };
+            };
+            error.$metadata = { httpStatusCode: options.headStatus };
+            throw error;
+          }
           if (options.existingSize === undefined) {
             const error = new Error("NotFound") as Error & {
               $metadata?: { httpStatusCode?: number };
@@ -44,6 +53,11 @@ function fakeClient(
             throw error;
           }
           return { ContentLength: options.existingSize };
+        }
+        if (command.constructor.name === "ListObjectsV2Command") {
+          return {
+            Contents: (options.listedKeys ?? []).map((Key) => ({ Key })),
+          };
         }
         if (command.constructor.name === "PutObjectCommand") {
           options.onPut?.(command);
@@ -120,6 +134,53 @@ describe("backUpBlob legacy hash fallback", () => {
     expect(puts).toHaveLength(1);
     expect(puts[0].Key).toBe(`convex-storage-backup/sha256/${SHA}`);
     expect(puts[0].Metadata.sha256).toBe(SHA);
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it("treats B2 403 HEAD as missing when a narrow list confirms absence", async () => {
+    const workDir = await makeWorkDir();
+    stubDownload();
+    const client = fakeClient({ headStatus: 403, listedKeys: [] });
+
+    const result = await backUpBlob({
+      blob: legacyBlob({ sha256: "b".repeat(64) }),
+      client: client as never,
+      bucket: "bucket",
+      workDir,
+      deployment: "fine-bulldog-260",
+      previous: undefined,
+    }).catch((error) => error);
+
+    // The mismatched metadata hash rejects before upload, proving HEAD 403
+    // was interpreted as "missing" and the download path was reached.
+    expect(result).toBeInstanceOf(Error);
+    expect(result.message).toMatch(/sha256 mismatch/);
+    expect(
+      client.send.mock.calls.some(
+        ([command]) => command.constructor.name === "ListObjectsV2Command",
+      ),
+    ).toBe(true);
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it("still surfaces a B2 403 when the narrow list finds the object", async () => {
+    const workDir = await makeWorkDir();
+    stubDownload();
+    const client = fakeClient({
+      headStatus: 403,
+      listedKeys: [`convex-storage-backup/sha256/${SHA}`],
+    });
+
+    await expect(
+      backUpBlob({
+        blob: legacyBlob({ sha256: SHA }),
+        client: client as never,
+        bucket: "bucket",
+        workDir,
+        deployment: "fine-bulldog-260",
+        previous: undefined,
+      }),
+    ).rejects.toThrow(/UnknownError/);
     expect(await readdir(workDir)).toEqual([]);
   });
 

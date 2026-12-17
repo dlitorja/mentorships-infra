@@ -1,5 +1,10 @@
 import { logger, schedules } from "@trigger.dev/sdk";
-import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { Resend } from "resend";
 import {
   DEFAULT_ORPHAN_MIN_AGE_DAYS,
@@ -110,6 +115,21 @@ async function objectExists(
     const status = (error as { $metadata?: { httpStatusCode?: number } })
       .$metadata?.httpStatusCode;
     if (status === 404) return { exists: false };
+    // Backblaze B2's S3 endpoint returns 403 for HEAD on a missing key
+    // even when the key has listFiles; verify absence with a narrow list
+    // before treating it as not backed up.
+    if (status === 403) {
+      try {
+        const listed = await client.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 })
+        );
+        if (!(listed.Contents ?? []).some((object) => object.Key === key)) {
+          return { exists: false };
+        }
+      } catch {
+        // Fall through and surface the original HEAD error.
+      }
+    }
     throw error;
   }
 }
