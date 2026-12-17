@@ -9,11 +9,18 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PortfolioGallery } from "@/components/instructors/portfolio-gallery";
 import { useInstructorBySlug, useInstructorTestimonials, useInstructorStudentResults } from "@/lib/queries/convex/use-instructors";
-import { useProductsByInstructor } from "@/lib/queries/convex/use-products";
+import {
+  useProductsByInstructor,
+  type Product,
+} from "@/lib/queries/convex/use-products";
 import { InstructorNavigation } from "@/components/instructors/instructor-navigation";
 import { InstructorNavigationWrapper } from "@/components/instructors/instructor-navigation-wrapper";
 import { getPortalBySlug } from "@/config/instructor-portals";
 import { type PublicInstructor } from "@/lib/queries/convex/use-instructors";
+import {
+  isTestPackProductTitle,
+  resolveKajabiOffers,
+} from "@/lib/kajabi/offers";
 
 interface InstructorProfilePageProps {
   params: Promise<{ slug: string }>;
@@ -99,7 +106,6 @@ function InstructorExtras({
   instructorSlug,
   oneOnOneInventory,
   groupInventory,
-  useKajabiCheckout,
   kajabiCheckoutUrlOneOnOne,
   kajabiCheckoutUrlGroup,
 }: {
@@ -107,20 +113,30 @@ function InstructorExtras({
   instructorSlug: string;
   oneOnOneInventory: number;
   groupInventory: number;
-  useKajabiCheckout?: boolean;
   kajabiCheckoutUrlOneOnOne?: string;
   kajabiCheckoutUrlGroup?: string;
 }) {
   // These hooks require a valid instructors table id; they will only mount when we have one
-  const {
-    data: productsData,
-    isLoading: isLoadingProducts,
-    isFetched: isFetchedProducts,
-  } = useProductsByInstructor(instructorId);
+  const { data: productsData } = useProductsByInstructor(instructorId);
 
-  const activeProducts = (productsData ?? []).filter((p) => p.active);
-  const oneOnOneProduct = activeProducts.find((p) => p.mentorshipType === "one-on-one");
-  const groupProduct = activeProducts.find((p) => p.mentorshipType === "group");
+  // Native checkout is disabled for instructors. We still read active real
+  // products solely to display the correct price alongside the Kajabi button.
+  // Hide test/smoke packs defensively even if one is left active in the DB.
+  const activeProducts = (productsData ?? []).filter(
+    (p) => p.active && !p.deletedAt && !isTestPackProductTitle(p.title)
+  );
+  const pickHighestPricedProduct = (
+    mentorshipType: string
+  ): Product | undefined =>
+    activeProducts
+      .filter((p) => p.mentorshipType === mentorshipType)
+      .sort((a, b) => Number(b.price) - Number(a.price))[0];
+  const oneOnOneProduct = pickHighestPricedProduct("one-on-one");
+  const groupProduct = pickHighestPricedProduct("group");
+  const kajabiOffers = resolveKajabiOffers(instructorSlug, {
+    oneOnOne: kajabiCheckoutUrlOneOnOne,
+    group: kajabiCheckoutUrlGroup,
+  });
 
   const renderSpotsAvailable = (spots: number) => {
     if (spots === 0) {
@@ -150,70 +166,22 @@ function InstructorExtras({
     }
   };
 
-  // Kajabi external checkout mode
-  if (useKajabiCheckout) {
-    return (
-      <div>
-        <h2 className="text-2xl font-semibold mb-3">Purchase</h2>
-        <div className="space-y-4">
-          {kajabiCheckoutUrlOneOnOne && (
-            <div>
-              <p className="text-lg">
-                <span className="font-semibold">1-on-1 Mentorships</span>
-              </p>
-              {renderSpotsAvailable(oneOnOneInventory)}
-              <div className="mt-4">
-                {oneOnOneInventory === 0 ? (
-                  <Button asChild size="lg" className="vibrant-gradient-button transition-all">
-                    <Link href={`/waitlist?instructor=${instructorSlug}&type=one-on-one`}>Sign up for waitlist</Link>
-                  </Button>
-                ) : (
-                  <Button asChild size="lg" className="vibrant-gradient-button transition-all">
-                    <Link href={kajabiCheckoutUrlOneOnOne} target="_blank" rel="noopener noreferrer">
-                      Buy 1-on-1 pack
-                    </Link>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {kajabiCheckoutUrlGroup && (
-            <div className="mt-4 pt-4 border-t">
-              <p className="text-lg">
-                <span className="font-semibold">Group Mentorships</span>
-              </p>
-              {renderSpotsAvailable(groupInventory)}
-              <div className="mt-4">
-                {groupInventory === 0 ? (
-                  <Button asChild size="lg" className="vibrant-gradient-button transition-all">
-                    <Link href={`/waitlist?instructor=${instructorSlug}&type=group`}>Sign up for waitlist</Link>
-                  </Button>
-                ) : (
-                  <Button asChild size="lg" className="vibrant-gradient-button transition-all">
-                    <Link href={kajabiCheckoutUrlGroup} target="_blank" rel="noopener noreferrer">
-                      Buy group pack
-                    </Link>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // Standard internal checkout mode
+  // Native checkout is disabled for all instructors; route purchase buttons to
+  // each instructor's canonical home.huckleberry.art Kajabi offer.
   return (
     <div>
       <h2 className="text-2xl font-semibold mb-3">Purchase</h2>
+      <p className="text-sm text-muted-foreground mb-4">
+        Purchases are handled securely on Kajabi.
+      </p>
       <div className="space-y-4">
-        {oneOnOneProduct ? (
+        {kajabiOffers.oneOnOne && (
           <div>
             <p className="text-lg">
-              <span className="font-semibold">1-on-1 Mentorships:</span>{" "}
-              ${oneOnOneProduct.price} for {oneOnOneProduct.sessionsPerPack} sessions
+              <span className="font-semibold">1-on-1 Mentorships</span>
+              {oneOnOneProduct
+                ? ` — $${oneOnOneProduct.price} for ${oneOnOneProduct.sessionsPerPack} sessions`
+                : null}
             </p>
             {renderSpotsAvailable(oneOnOneInventory)}
             <div className="mt-4">
@@ -223,18 +191,22 @@ function InstructorExtras({
                 </Button>
               ) : (
                 <Button asChild size="lg" className="vibrant-gradient-button transition-all">
-                  <Link href={`/checkout?instructor=${instructorSlug}&type=one-on-one`}>Buy 1-on-1 pack</Link>
+                  <Link href={kajabiOffers.oneOnOne} target="_blank" rel="noopener noreferrer">
+                    Buy 1-on-1 pack
+                  </Link>
                 </Button>
               )}
             </div>
           </div>
-        ) : null}
+        )}
 
-        {groupProduct ? (
+        {kajabiOffers.group && (
           <div className="mt-4 pt-4 border-t">
             <p className="text-lg">
-              <span className="font-semibold">Group Mentorships:</span>{" "}
-              ${groupProduct.price} for {groupProduct.sessionsPerPack} sessions
+              <span className="font-semibold">Group Mentorships</span>
+              {groupProduct
+                ? ` — $${groupProduct.price} for ${groupProduct.sessionsPerPack} sessions`
+                : null}
             </p>
             {renderSpotsAvailable(groupInventory)}
             <div className="mt-4">
@@ -244,15 +216,17 @@ function InstructorExtras({
                 </Button>
               ) : (
                 <Button asChild size="lg" className="vibrant-gradient-button transition-all">
-                  <Link href={`/checkout?instructor=${instructorSlug}&type=group`}>Buy group pack</Link>
+                  <Link href={kajabiOffers.group} target="_blank" rel="noopener noreferrer">
+                    Buy group pack
+                  </Link>
                 </Button>
               )}
             </div>
           </div>
-        ) : null}
+        )}
 
-        {isFetchedProducts && !isLoadingProducts && !oneOnOneProduct && !groupProduct ? (
-          <p className="text-muted-foreground">No session packs available at this time.</p>
+        {!kajabiOffers.oneOnOne && !kajabiOffers.group ? (
+          <p className="text-muted-foreground">No session packs are available at this time.</p>
         ) : null}
       </div>
     </div>
@@ -379,7 +353,6 @@ function InstructorProfileContent({ slug }: { slug: string }) {
                     instructorSlug={publicInstructor.slug!}
                     oneOnOneInventory={oneOnOneInventory}
                     groupInventory={groupInventory}
-                    useKajabiCheckout={publicInstructor.useKajabiCheckout}
                     kajabiCheckoutUrlOneOnOne={publicInstructor.kajabiCheckoutUrlOneOnOne}
                     kajabiCheckoutUrlGroup={publicInstructor.kajabiCheckoutUrlGroup}
                   />
