@@ -8,6 +8,13 @@ import { Button } from '@/components/ui/button';
 import { convexQuery } from '@convex-dev/react-query';
 import { api } from '@/convex/_generated/api';
 import type { PublicInstructor } from '@/lib/queries/convex/use-instructors';
+import { usePublicActiveProducts } from '@/lib/queries/convex/use-products';
+import { getKajabiOneOnOneBillingInterval, resolveKajabiOffers } from '@/lib/kajabi/offers';
+import {
+  formatInstructorPrice,
+  getPurchaseButtonLabel,
+  selectPublicOneOnOneProduct,
+} from '@/lib/instructor-offers';
 
 function getPriorityIds(instructors: PublicInstructor[]): Set<string> {
   return new Set(
@@ -67,6 +74,7 @@ export function InstructorGrid(): React.JSX.Element {
   const { data: instructors } = useSuspenseQuery(
     convexQuery(api.instructors.getPublicInstructors, {})
   );
+  const { data: productsData } = usePublicActiveProducts();
 
   const priorityIds = getPriorityIds(instructors);
   // Keep paused instructors visible but after the available roster. Memoized
@@ -85,7 +93,18 @@ export function InstructorGrid(): React.JSX.Element {
 
   return (
     <div className='grid gap-8 md:grid-cols-2 lg:grid-cols-3'>
-      {ordered.map((instructor) => (
+      {ordered.map((instructor) => {
+        const unavailable = instructor.available === false;
+        const oneOnOneInventory = instructor.oneOnOneInventory ?? 0;
+        const soldOut = !unavailable && (Boolean(instructor.isCompletelySoldOut) || oneOnOneInventory === 0);
+        const slug = instructor.slug ?? '';
+        const product = selectPublicOneOnOneProduct(productsData, instructor._id);
+        const offerUrl = resolveKajabiOffers(slug).oneOnOne;
+        const billingInterval = getKajabiOneOnOneBillingInterval(slug);
+        const priceLabel = product
+          ? formatInstructorPrice(product.price, billingInterval)
+          : null;
+        return (
         <div
           key={instructor._id}
           className='flex flex-col'
@@ -93,22 +112,38 @@ export function InstructorGrid(): React.JSX.Element {
           <InstructorCardImage
             instructor={instructor}
             priority={priorityIds.has(instructor._id)}
-            soldOut={Boolean(instructor.isCompletelySoldOut)}
-            unavailable={instructor.available === false}
+            soldOut={soldOut}
+            unavailable={unavailable}
           />
 
           <div className='pt-4 text-center'>
             <h3 className='text-lg font-bold uppercase tracking-wide'>{instructor.name}</h3>
             <p className='mt-1 text-sm text-muted-foreground uppercase tracking-wide'>{instructor.tagline}</p>
 
-            <div className='mt-4'>
+            {soldOut ? (
+              <p className='mt-3 text-sm font-bold text-red-500'>SOLD OUT</p>
+            ) : unavailable ? (
+              <p className='mt-3 text-sm text-muted-foreground'>Currently unavailable</p>
+            ) : priceLabel ? (
+              <p className='mt-3 text-sm font-semibold'>{priceLabel}</p>
+            ) : null}
+
+            <div className='mt-4 flex flex-wrap justify-center items-center gap-2'>
+              {!soldOut && !unavailable && offerUrl && priceLabel ? (
+                <Button asChild size='sm' className='bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold'>
+                  <Link href={offerUrl} target='_blank' rel='noopener noreferrer'>
+                    {getPurchaseButtonLabel(billingInterval)}
+                  </Link>
+                </Button>
+              ) : null}
               <Button asChild variant='outline' size='sm' className='border-white/30 text-white hover:bg-white/10 uppercase tracking-wide text-xs'>
-                <Link href={`/instructors/${instructor.slug}`}>View Bio</Link>
+                <Link href={`/instructors/${slug}`}>View Bio</Link>
               </Button>
             </div>
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

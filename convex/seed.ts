@@ -107,7 +107,7 @@ const instructorData: InstructorSeedData[] = [
     isNew: false,
     testimonials: [],
     studentResults: [],
-    pricing: { oneOnOne: 475 },
+    pricing: { oneOnOne: 600 },
   },
   {
     name: "Oliver Titley",
@@ -201,7 +201,7 @@ const instructorData: InstructorSeedData[] = [
       },
     ],
     studentResults: [],
-    pricing: { oneOnOne: 475, group: 250 },
+    pricing: { oneOnOne: 600, group: 250 },
   },
   {
     name: "Amanda Kiefer",
@@ -272,7 +272,7 @@ const instructorData: InstructorSeedData[] = [
       },
     ],
     studentResults: [],
-    pricing: { oneOnOne: 460 },
+    pricing: { oneOnOne: 600 },
   },
   {
     name: "Ash Kirk",
@@ -333,7 +333,7 @@ const instructorData: InstructorSeedData[] = [
       },
     ],
     studentResults: [],
-    pricing: { oneOnOne: 375 },
+    pricing: { oneOnOne: 399 },
   },
   {
     name: "Andrea Sipl",
@@ -404,7 +404,7 @@ const instructorData: InstructorSeedData[] = [
     isNew: true,
     testimonials: [],
     studentResults: [],
-    pricing: { oneOnOne: 400 },
+    pricing: { oneOnOne: 500 },
   },
 ];
 
@@ -434,7 +434,19 @@ export const seedInstructorsWithProducts = internalMutation({
         .first();
 
       let instructorId: any;
-      let oneOnOneInventory = 3;
+      const seedOneOnOneInventory: Record<string, number> = {
+        "jordan-jardine": 2,
+        "cameron-nissen": 4,
+        "nino-vecia": 3,
+        "oliver-titley": 3,
+        "rakasa": 2,
+        "amanda-kiefer": 3,
+        "neil-gray": 3,
+        "ash-kirk": 8,
+        "andrea-sipl": 0,
+        "daniel-new": 0,
+      };
+      let oneOnOneInventory = seedOneOnOneInventory[instructor.slug] ?? 3;
       let groupInventory = instructor.pricing.group ? 2 : 0;
 
       if (existingInstructor) {
@@ -477,7 +489,7 @@ export const seedInstructorsWithProducts = internalMutation({
       const oneOnOneProductId = await ctx.db.insert("products", {
         instructorId: instructorId,
         title: "1-on-1 Mentorship",
-        description: `${instructor.name} - 4-session 1-on-1 mentorship pack`,
+        description: `${instructor.name} - 1-on-1 mentorship subscription (billed monthly)`,
         price: instructor.pricing.oneOnOne.toString(),
         currency: "usd",
         sessionsPerPack: 4,
@@ -491,7 +503,7 @@ export const seedInstructorsWithProducts = internalMutation({
         groupProductId = await ctx.db.insert("products", {
           instructorId: instructorId,
           title: "Group Mentorship",
-          description: `${instructor.name} - 4-session group mentorship pack`,
+          description: `${instructor.name} - group mentorship subscription (billed monthly)`,
           price: instructor.pricing.group.toString(),
           currency: "usd",
           sessionsPerPack: 4,

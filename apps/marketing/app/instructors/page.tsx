@@ -84,14 +84,22 @@ export default async function InstructorsPage(): Promise<React.JSX.Element> {
                           NEW
                         </Badge>
                       )}
-                      {instructor.available === false && (
+                      {instructor.available === false ? (
                         <Badge
                           className="absolute top-4 right-4 bg-amber-600 text-white px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide"
                           aria-label="Currently unavailable"
                         >
                           UNAVAILABLE
                         </Badge>
-                      )}
+                      ) : Boolean(instructor.isCompletelySoldOut) ||
+                        (instructor.oneOnOneInventory ?? 0) === 0 ? (
+                        <Badge
+                          className="absolute top-4 right-4 bg-red-600 text-white px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide"
+                          aria-label="Sold out"
+                        >
+                          SOLD OUT
+                        </Badge>
+                      ) : null}
                     </Link>
 
                     <div className="mt-4">
