@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getNeetoCalConfig } from "./config";
+import { getNeetoCalConfig, isNeetoCalSyncEnvEnabled } from "./config";
 
 describe("NeetoCal config template id", () => {
   beforeEach(() => {
@@ -27,5 +27,14 @@ describe("NeetoCal config template id", () => {
 
   it("returns null when neither name is set", () => {
     expect(getNeetoCalConfig().templateId).toBeNull();
+  });
+
+  it("keeps the P1 outbound sync kill switch off unless explicitly true", () => {
+    vi.stubEnv("NEETOCAL_SYNC_ENABLED", "");
+    expect(isNeetoCalSyncEnvEnabled()).toBe(false);
+    vi.stubEnv("NEETOCAL_SYNC_ENABLED", "false");
+    expect(isNeetoCalSyncEnvEnabled()).toBe(false);
+    vi.stubEnv("NEETOCAL_SYNC_ENABLED", "true");
+    expect(isNeetoCalSyncEnvEnabled()).toBe(true);
   });
 });

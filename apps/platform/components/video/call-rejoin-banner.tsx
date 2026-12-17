@@ -18,9 +18,9 @@ import { useVideoCallContext } from "@/lib/video/video-context";
  * the user knows why the call closed and whether a new call is waiting.
  *
  * We deliberately do NOT render a "Join" button here. Joining goes
- * through `<CallStatusPill />`, which owns the recording-consent modal
- * required before `markCallStarted` / `call.join()`. A second join path
- * would bypass consent.
+ * through `<CallStatusPill />`, which owns the join flow (including
+ * the starter's pre-join consent choice and the in-call recording
+ * notice for the joiner). A second join path would bypass it.
  */
 export function CallRejoinBanner(): React.ReactElement | null {
   const { rejoinNotice, dismissRejoinNotice, session, status } =

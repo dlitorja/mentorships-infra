@@ -75,18 +75,27 @@ export type MidCallRecordingResult = {
   isRecording: boolean;
   /** A start request is in flight or awaiting Daily's confirmation. */
   isStarting: boolean;
+  /** A stop request is in flight or awaiting Daily's confirmation. */
+  isStopping: boolean;
   /** A recording was started during this call (one per call). */
   hasStarted: boolean;
   /** True when this user is the session's instructor. */
   isInstructor: boolean;
   /**
-   * The record button should be actionable: instructor, joined, no
+   * The record button should start a recording: instructor, joined, no
    * recording running, and no start already performed for this call.
    */
   canStart: boolean;
-  /** Last user-facing start failure, if any. */
+  /**
+   * The record button should stop the active recording: instructor,
+   * joined, a recording is running, and no stop is already in flight.
+   */
+  canStop: boolean;
+  /** Last user-facing recording failure, if any. */
   errorMessage: string | null;
   start: () => Promise<void>;
+  /** Stop the active cloud recording (instructor only). */
+  stop: () => void;
 };
 
 /**
@@ -107,18 +116,20 @@ export type MidCallRecordingResult = {
  *      to PATCH the Daily room to `"cloud"`;
  *   3. calls Daily's `startRecording({ type: "cloud" })`.
  *
- * Scope: one start per call. There is no stop/restart UI and the data
- * model keeps one recording per session (`sessions.recordingId` /
- * `recordingUrl`). `sessions.recordingStartedAt` persists the claim, so
- * a reload cannot open a second start; Daily's `isRecording` covers the
- * live state for both parties.
+ * Scope: one start per call. The instructor can stop an active
+ * recording (for example, after the joiner declines consent), but
+ * cannot restart it — the data model keeps one recording per session
+ * (`sessions.recordingId` / `recordingUrl`). `sessions.recordingStartedAt`
+ * persists the start claim, so a reload cannot open a second start;
+ * Daily's `isRecording` covers the live state for both parties.
  */
 export function useMidCallRecording(): MidCallRecordingResult {
-  const { session, status } = useVideoCallContext();
+  const { session, status, joinedSessionId } = useVideoCallContext();
   const { user, isLoaded } = useUser();
 
   const [isPreparing, setIsPreparing] = useState(false);
   const [isAwaitingStart, setIsAwaitingStart] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const [localHasStarted, setLocalHasStarted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [pendingClock, setPendingClock] = useState<number>(() => Date.now());
@@ -128,6 +139,13 @@ export function useMidCallRecording(): MidCallRecordingResult {
   // becomes permanent) or released on error/timeout for a retry.
   const claimStartedAtRef = useRef<number | null>(null);
   const restoredClaimRef = useRef<number | null>(null);
+  // Non-null once this hook has initiated the explicit mid-call start
+  // for the current session. Keeps the auto-start adoption effect from
+  // racing that claim before Convex's reactive query catches up.
+  const initiatedStartClaimRef = useRef<number | null>(null);
+  // Auto-started recordings have no pending claim; adopt Daily's active
+  // recording into the permanent server marker once per session.
+  const adoptedAutoStartRef = useRef<string | null>(null);
 
   const sessionId = session?.sessionId ?? null;
   const serverHasStarted = session?.recordingStartedAt != null;
@@ -193,11 +211,14 @@ export function useMidCallRecording(): MidCallRecordingResult {
   useEffect(() => {
     setIsPreparing(false);
     setIsAwaitingStart(false);
+    setIsStopping(false);
     setLocalHasStarted(false);
     setErrorMessage(null);
     setPendingClock(Date.now());
     claimStartedAtRef.current = null;
     restoredClaimRef.current = null;
+    initiatedStartClaimRef.current = null;
+    adoptedAutoStartRef.current = null;
     startRequestIdRef.current += 1;
   }, [sessionId]);
 
@@ -275,6 +296,55 @@ export function useMidCallRecording(): MidCallRecordingResult {
     [sessionId]
   );
 
+  /**
+   * Persists the permanent one-recording marker for a recording Daily
+   * auto-started from the instructor token (no pending claim). Retries
+   * transient failures like `confirmStart` so a reload/rejoin after a
+   * stop cannot auto-start a second recording for this session.
+   */
+  const adoptAutoStartedRecording = useCallback(
+    async (startedAt: number): Promise<void> => {
+      if (!sessionId) return;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const result = await confirmVideoRecordingStart(
+            sessionId,
+            startedAt,
+            { autoStarted: true }
+          );
+          if (!result.confirmed) {
+            void reportError({
+              source: "useMidCallRecording.adoptAutoStart",
+              error: new Error(
+                "Server did not record the auto-started recording marker"
+              ),
+              level: "warn",
+              message:
+                "Daily auto-started a recording but the permanent marker was not recorded",
+              context: { sessionId, startedAt },
+            });
+          }
+          return;
+        } catch (err) {
+          if (attempt === 2) {
+            void reportError({
+              source: "useMidCallRecording.adoptAutoStart",
+              error: err instanceof Error ? err : new Error(String(err)),
+              level: "warn",
+              message: "Failed to adopt the auto-started recording",
+              context: { sessionId, startedAt },
+            });
+            return;
+          }
+          await new Promise((resolve) => {
+            window.setTimeout(resolve, 500 * (attempt + 1));
+          });
+        }
+      }
+    },
+    [sessionId]
+  );
+
   const handleRecordingStarted = useCallback((): void => {
     // Daily confirmed the recording: promote the pending claim to the
     // permanent marker so reloads cannot start a second recording, and
@@ -291,6 +361,10 @@ export function useMidCallRecording(): MidCallRecordingResult {
     }
   }, [confirmStart, sessionId]);
 
+  const handleRecordingStopped = useCallback((): void => {
+    setIsStopping(false);
+  }, []);
+
   const handleRecordingError = useCallback(
     (ev?: { errorMsg?: string }): void => {
       const message =
@@ -299,6 +373,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
           : "Daily could not start the recording.";
       setErrorMessage(message);
       setIsAwaitingStart(false);
+      setIsStopping(false);
       toast.error("Recording failed", { description: message });
       void reportError({
         source: "useMidCallRecording.recordingError",
@@ -315,19 +390,25 @@ export function useMidCallRecording(): MidCallRecordingResult {
     [releaseClaim, sessionId]
   );
 
-  const { isRecording, startRecording } = useRecording({
+  const { isRecording, startRecording, stopRecording } = useRecording({
     onRecordingStarted: handleRecordingStarted,
     onRecordingError: handleRecordingError,
+    onRecordingStopped: handleRecordingStopped,
   });
 
   // Auto-started recordings (consent at join) and a page reload during
   // an active recording both report `isRecording` without firing
   // `recording-started` in this hook instance. Treat them as started so
-  // the one-shot button does not offer a duplicate start.
+  // the one-shot button does not offer a duplicate start. When Daily
+  // reports the recording is no longer running, clear any pending stop
+  // latch so the UI settles on the post-stop disabled state.
   useEffect(() => {
-    if (!isRecording) return;
-    setLocalHasStarted(true);
-    setIsAwaitingStart(false);
+    if (isRecording) {
+      setLocalHasStarted(true);
+      setIsAwaitingStart(false);
+      return;
+    }
+    setIsStopping(false);
   }, [isRecording]);
 
   // If the page reloads (or reconnects) while Daily is already
@@ -350,6 +431,35 @@ export function useMidCallRecording(): MidCallRecordingResult {
     isRecording,
     serverHasStarted,
     session?.recordingStartClaimedAt,
+  ]);
+
+  // Auto-started recordings (instructor token carried
+  // `start_cloud_recording`) never create a pending claim. Persist the
+  // same permanent marker once Daily reports the active recording so a
+  // later reload/rejoin cannot auto-start a second recording after the
+  // instructor stops this one.
+  useEffect(() => {
+    if (!isInstructor || !sessionId || !isRecording || serverHasStarted) {
+      return;
+    }
+    // Daily can still report the old room's recording while the
+    // workspace has already selected the next session. Only adopt when
+    // this client is actually joined to the selected session's room.
+    if (joinedSessionId !== sessionId) return;
+    if ((session?.recordingStartClaimedAt ?? null) !== null) return;
+    if (claimStartedAtRef.current !== null) return;
+    if (initiatedStartClaimRef.current !== null) return;
+    if (adoptedAutoStartRef.current === sessionId) return;
+    adoptedAutoStartRef.current = sessionId;
+    void adoptAutoStartedRecording(Date.now());
+  }, [
+    adoptAutoStartedRecording,
+    isInstructor,
+    isRecording,
+    joinedSessionId,
+    serverHasStarted,
+    session?.recordingStartClaimedAt,
+    sessionId,
   ]);
 
   // Retry a confirmation that failed before the page reloaded. The
@@ -395,6 +505,11 @@ export function useMidCallRecording(): MidCallRecordingResult {
     !hasStarted &&
     !pendingClaimActive &&
     !isStarting;
+  const canStop =
+    isInstructor &&
+    status === "joined" &&
+    isRecording &&
+    !isStopping;
 
   const start = useCallback(async (): Promise<void> => {
     if (
@@ -460,6 +575,7 @@ export function useMidCallRecording(): MidCallRecordingResult {
         throw new Error("The server could not enable recording for this call.");
       }
       claimStartedAtRef.current = prepared.recordingStartedAt;
+      initiatedStartClaimRef.current = prepared.recordingStartedAt;
 
       // Non-blocking: Daily reports `recording-started` (or
       // `recording-error`) asynchronously. Keep the UI pending until
@@ -516,13 +632,37 @@ export function useMidCallRecording(): MidCallRecordingResult {
     startRecording,
   ]);
 
+  const stop = useCallback((): void => {
+    if (!isInstructor || !isRecording || isStopping) return;
+    setIsStopping(true);
+    setErrorMessage(null);
+    try {
+      stopRecording();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setIsStopping(false);
+      setErrorMessage(message);
+      toast.error("Could not stop recording", { description: message });
+      void reportError({
+        source: "useMidCallRecording.stop",
+        error: err instanceof Error ? err : new Error(message),
+        level: "error",
+        message: "Mid-call recording stop failed",
+        context: { sessionId: session?.sessionId ?? null },
+      });
+    }
+  }, [isInstructor, isRecording, isStopping, session?.sessionId, stopRecording]);
+
   return {
     isRecording,
     isStarting,
+    isStopping,
     hasStarted,
     isInstructor,
     canStart,
+    canStop,
     errorMessage,
     start,
+    stop,
   };
 }
