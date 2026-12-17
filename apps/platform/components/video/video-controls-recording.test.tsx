@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   useVideoCallContext: vi.fn(),
   useMidCallRecording: vi.fn(),
   start: vi.fn(),
+  stop: vi.fn(),
 }));
 
 vi.mock("@/lib/video/video-context", () => ({
@@ -37,11 +38,14 @@ function recordingState(overrides: Record<string, unknown> = {}) {
   return {
     isRecording: false,
     isStarting: false,
+    isStopping: false,
     hasStarted: false,
     isInstructor: true,
     canStart: true,
+    canStop: false,
     errorMessage: null,
     start: mocks.start,
+    stop: mocks.stop,
     ...overrides,
   };
 }
@@ -75,12 +79,53 @@ describe("<VideoControls> recording", () => {
     expect(mocks.start).toHaveBeenCalledTimes(1);
   });
 
-  it("disables the button once recording is running", () => {
+  it("turns the recording button into an enabled Stop control while recording", () => {
     mocks.useMidCallRecording.mockReturnValue(
-      recordingState({ isRecording: true, hasStarted: true, canStart: false })
+      recordingState({
+        isRecording: true,
+        hasStarted: true,
+        canStart: false,
+        canStop: true,
+      })
     );
     render(<VideoControls />);
-    const button = screen.getByRole("button", { name: /recording in progress/i });
+    const button = screen.getByRole("button", { name: /stop recording/i });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(mocks.stop).toHaveBeenCalledTimes(1);
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it("disables the button once recording has stopped for this call", () => {
+    mocks.useMidCallRecording.mockReturnValue(
+      recordingState({
+        isRecording: false,
+        hasStarted: true,
+        canStart: false,
+        canStop: false,
+      })
+    );
+    render(<VideoControls />);
+    const button = screen.getByRole("button", {
+      name: /recording already started/i,
+    });
+    expect(button).toBeDisabled();
+  });
+
+  it("shows a spinner while stopping", () => {
+    mocks.useMidCallRecording.mockReturnValue(
+      recordingState({
+        isRecording: true,
+        hasStarted: true,
+        isStopping: true,
+        canStop: false,
+        canStart: false,
+      })
+    );
+    render(<VideoControls />);
+    const button = screen.getByRole("button", {
+      name: /stopping recording/i,
+    });
     expect(button).toBeDisabled();
   });
 

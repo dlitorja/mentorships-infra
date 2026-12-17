@@ -1,4 +1,4 @@
-import { getClientIp, isTurnstileTokenValid } from "@mentorships/security";
+import { getClientIp } from "@mentorships/security";
 import type { Env } from "../lib/env";
 import { callConvexMutation, callConvexQuery } from "../lib/convex";
 import { getDownloadUrlWithContentDisposition } from "../lib/b2";
@@ -39,8 +39,9 @@ interface LogShareAccessResult {
 /**
  * POST /shared/:token
  * Worker-side port of apps/huckleberry-drive/src/app/api/shared/[token]/route.ts.
- * Verifies a Turnstile token, resolves the share via Convex, logs access, and
- * returns a signed B2 download URL.
+ * Requires the caller's Clerk Convex token, resolves the share via Convex
+ * (which enforces sharing permissions), logs access, and returns a signed
+ * B2 download URL.
  */
 export async function handleSharedDownload(
   request: Request,
@@ -53,34 +54,24 @@ export async function handleSharedDownload(
     return json({ error: "Invalid token" }, 400);
   }
 
-  let body: { turnstileToken?: unknown; convexToken?: unknown } = {};
+  let body: { convexToken?: unknown } = {};
   try {
     body = await request.json();
   } catch {
     return json({ error: "Invalid JSON body" }, 400);
   }
 
-  const turnstileToken = typeof body.turnstileToken === "string" ? body.turnstileToken : "";
-  if (!turnstileToken) {
-    return json({ error: "Turnstile token is required" }, 401);
+  const convexToken = typeof body.convexToken === "string" ? body.convexToken : "";
+  if (!convexToken) {
+    return json({ error: "Unauthorized" }, 401);
   }
 
   const ip = getClientIp(request);
-  const isValid = await isTurnstileTokenValid(turnstileToken, {
-    secretKey: env.TURNSTILE_SECRET_KEY,
-    remoteIp: ip,
-    action: "share-download",
-  });
-  if (!isValid) {
-    return json({ error: "Turnstile verification failed" }, 401);
-  }
-
-  const convexToken = typeof body.convexToken === "string" ? body.convexToken : undefined;
 
   // Verify the Convex token so the KV cache can be keyed by the authenticated
   // user ID and the cache TTL can be bounded by the token's lifetime. If the
   // token is invalid, treat the caller as unauthenticated and skip the cache.
-  const verified = convexToken ? await verifyConvexToken(convexToken, env) : null;
+  const verified = await verifyConvexToken(convexToken, env);
   const userId = verified?.userId;
   const tokenExpirationSeconds = verified?.expirationSeconds;
 
