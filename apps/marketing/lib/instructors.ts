@@ -583,7 +583,7 @@ background: ["Gaming", "Indie"],
       {
         kind: "oneOnOne",
         label: "Buy 1-on-1 mentorship",
-        url: "https://home.huckleberry.art/offers/2jdobcAD/checkout",
+        url: "https://home.huckleberry.art/offers/hVpGToUo/checkout",
       },
     ],
   },
