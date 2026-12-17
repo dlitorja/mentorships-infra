@@ -9,7 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PortfolioGallery } from "@/components/instructors/portfolio-gallery";
 import { useInstructorBySlug, useInstructorTestimonials, useInstructorStudentResults } from "@/lib/queries/convex/use-instructors";
-import { useProductsByInstructor } from "@/lib/queries/convex/use-products";
+import {
+  useProductsByInstructor,
+  type Product,
+} from "@/lib/queries/convex/use-products";
 import { InstructorNavigation } from "@/components/instructors/instructor-navigation";
 import { InstructorNavigationWrapper } from "@/components/instructors/instructor-navigation-wrapper";
 import { getPortalBySlug } from "@/config/instructor-portals";
@@ -122,7 +125,9 @@ function InstructorExtras({
   const activeProducts = (productsData ?? []).filter(
     (p) => p.active && !p.deletedAt && !isTestPackProductTitle(p.title)
   );
-  const pickHighestPricedProduct = (mentorshipType: string) =>
+  const pickHighestPricedProduct = (
+    mentorshipType: string
+  ): Product | undefined =>
     activeProducts
       .filter((p) => p.mentorshipType === mentorshipType)
       .sort((a, b) => Number(b.price) - Number(a.price))[0];

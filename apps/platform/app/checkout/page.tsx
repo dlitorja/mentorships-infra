@@ -15,6 +15,10 @@ import {
 } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
 import { resolveKajabiOffers } from "@/lib/kajabi/offers";
+import {
+  useCheckoutInstructorBySlug,
+  useInstructorBySlug,
+} from "@/lib/queries/convex/use-instructors";
 
 /**
  * Native platform checkout is intentionally disabled for instructors for now.
@@ -26,7 +30,27 @@ function CheckoutContent(): React.JSX.Element {
   const searchParams = useSearchParams();
   const instructorSlug = (searchParams.get("instructor") ?? "").trim();
   const mentorshipType = searchParams.get("type");
-  const offers = instructorSlug ? resolveKajabiOffers(instructorSlug) : {};
+  const {
+    data: instructorData,
+    isLoading: isLoadingInstructor,
+  } = useCheckoutInstructorBySlug(instructorSlug);
+  const { data: publicInstructor } = useInstructorBySlug(instructorSlug);
+  const offers = instructorSlug
+    ? resolveKajabiOffers(instructorSlug, {
+        oneOnOne: publicInstructor?.kajabiCheckoutUrlOneOnOne,
+        group: publicInstructor?.kajabiCheckoutUrlGroup,
+      })
+    : {};
+
+  const instructorUnavailable =
+    Boolean(instructorSlug) &&
+    !isLoadingInstructor &&
+    instructorData !== null &&
+    (instructorData?.available === false || instructorData?.isActive === false);
+  const instructorNotFound =
+    Boolean(instructorSlug) &&
+    !isLoadingInstructor &&
+    instructorData === null;
 
   const offerEntries: Array<[string, string]> = [];
   if (mentorshipType === "one-on-one") {
@@ -46,9 +70,61 @@ function CheckoutContent(): React.JSX.Element {
     }
   }
 
-  const backHref = instructorSlug
-    ? `/instructors/${instructorSlug}`
-    : "/instructors";
+  if (
+    Boolean(instructorSlug) &&
+    isLoadingInstructor
+  ) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
+        <Card className="max-w-2xl w-full">
+          <CardHeader>
+            <CardTitle>Checkout</CardTitle>
+            <CardDescription>Loading...</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex justify-center py-8">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (instructorUnavailable || instructorNotFound) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
+        <Card className="max-w-2xl w-full">
+          <CardHeader>
+            <CardTitle>Checkout</CardTitle>
+            <CardDescription>
+              {instructorUnavailable
+                ? "Currently unavailable"
+                : "Instructor not available for checkout"}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-muted-foreground">
+              {instructorUnavailable
+                ? "This instructor isn't accepting new students right now."
+                : "This instructor link may be out of date, or the instructor may have left the platform."}
+            </p>
+            <Button asChild variant="outline">
+              <Link href="/instructors">Browse instructors</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const actionableOffers = instructorUnavailable || instructorNotFound
+    ? []
+    : offerEntries;
+  const backHref =
+    instructorSlug && !instructorNotFound && !instructorUnavailable
+      ? `/instructors/${instructorSlug}`
+      : "/instructors";
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
@@ -63,9 +139,9 @@ function CheckoutContent(): React.JSX.Element {
             through the instructor&apos;s Kajabi offer.
           </p>
 
-          {offerEntries.length > 0 ? (
+          {actionableOffers.length > 0 ? (
             <div className="flex flex-col gap-3">
-              {offerEntries.map(([label, url]) => (
+              {actionableOffers.map(([label, url]) => (
                 <Button key={url} asChild size="lg" className="vibrant-gradient-button transition-all">
                   <Link href={url} target="_blank" rel="noopener noreferrer">
                     {label}
@@ -85,7 +161,9 @@ function CheckoutContent(): React.JSX.Element {
               href={backHref}
               className="text-sm text-muted-foreground hover:text-foreground"
             >
-              {instructorSlug ? "← Back to instructor profile" : "← Browse instructors"}
+              {instructorSlug && !instructorNotFound && !instructorUnavailable
+                ? "← Back to instructor profile"
+                : "← Browse instructors"}
             </Link>
           </div>
         </CardContent>
