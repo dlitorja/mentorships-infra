@@ -51,28 +51,43 @@ function CheckoutContent(): React.JSX.Element {
     Boolean(instructorSlug) &&
     !isLoadingInstructor &&
     instructorData === null;
+  const oneOnOneInventory = publicInstructor?.oneOnOneInventory ?? 0;
+  const groupInventory = publicInstructor?.groupInventory ?? 0;
+  const selectedOfferSoldOut =
+    Boolean(instructorSlug) &&
+    !isLoadingInstructor &&
+    instructorData !== null &&
+    !instructorUnavailable &&
+    (mentorshipType === "one-on-one"
+      ? oneOnOneInventory === 0
+      : mentorshipType === "group"
+        ? groupInventory === 0
+        : Boolean(publicInstructor?.isCompletelySoldOut) ||
+          (oneOnOneInventory === 0 && (!offers.group || groupInventory === 0)));
 
   const offerEntries: Array<[string, string]> = [];
-  if (mentorshipType === "one-on-one") {
-    if (offers.oneOnOne) {
-      offerEntries.push(["Buy 1-on-1 mentorship on Kajabi", offers.oneOnOne]);
-    }
-  } else if (mentorshipType === "group") {
-    if (offers.group) {
-      offerEntries.push(["Buy group mentorship on Kajabi", offers.group]);
-    }
-  } else {
-    if (offers.oneOnOne) {
-      offerEntries.push(["Buy 1-on-1 mentorship on Kajabi", offers.oneOnOne]);
-    }
-    if (offers.group) {
-      offerEntries.push(["Buy group mentorship on Kajabi", offers.group]);
+  if (!selectedOfferSoldOut) {
+    if (mentorshipType === "one-on-one") {
+      if (offers.oneOnOne && oneOnOneInventory > 0) {
+        offerEntries.push(["Purchase 1-on-1 Mentorship Subscription", offers.oneOnOne]);
+      }
+    } else if (mentorshipType === "group") {
+      if (offers.group && groupInventory > 0) {
+        offerEntries.push(["Purchase Group Mentorship Subscription", offers.group]);
+      }
+    } else {
+      if (offers.oneOnOne && oneOnOneInventory > 0) {
+        offerEntries.push(["Purchase 1-on-1 Mentorship Subscription", offers.oneOnOne]);
+      }
+      if (offers.group && groupInventory > 0) {
+        offerEntries.push(["Purchase Group Mentorship Subscription", offers.group]);
+      }
     }
   }
 
   if (
     Boolean(instructorSlug) &&
-    isLoadingInstructor
+    (isLoadingInstructor || (instructorData !== null && publicInstructor === undefined))
   ) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
@@ -91,7 +106,7 @@ function CheckoutContent(): React.JSX.Element {
     );
   }
 
-  if (instructorUnavailable || instructorNotFound) {
+  if (instructorUnavailable || instructorNotFound || selectedOfferSoldOut) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center px-4 py-12">
         <Card className="max-w-2xl w-full">
@@ -100,14 +115,18 @@ function CheckoutContent(): React.JSX.Element {
             <CardDescription>
               {instructorUnavailable
                 ? "Currently unavailable"
-                : "Instructor not available for checkout"}
+                : selectedOfferSoldOut
+                  ? "Sold out"
+                  : "Instructor not available for checkout"}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <p className="text-muted-foreground">
               {instructorUnavailable
                 ? "This instructor isn't accepting new students right now."
-                : "This instructor link may be out of date, or the instructor may have left the platform."}
+                : selectedOfferSoldOut
+                  ? "This mentorship is currently sold out. Join the waitlist on the instructor profile to be notified when a spot opens."
+                  : "This instructor link may be out of date, or the instructor may have left the platform."}
             </p>
             <Button asChild variant="outline">
               <Link href="/instructors">Browse instructors</Link>
@@ -118,7 +137,7 @@ function CheckoutContent(): React.JSX.Element {
     );
   }
 
-  const actionableOffers = instructorUnavailable || instructorNotFound
+  const actionableOffers = instructorUnavailable || instructorNotFound || selectedOfferSoldOut
     ? []
     : offerEntries;
   const backHref =
