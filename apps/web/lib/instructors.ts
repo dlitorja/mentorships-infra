@@ -20,7 +20,7 @@ export interface Instructor {
   profileImage: string; // Path to profile image
   workImages: string[]; // Paths to portfolio/work images
   pricing: {
-    oneOnOne: number; // Price for 1-on-1 mentorship pack
+    oneOnOne: number; // Monthly price for 1-on-1 mentorship subscription
     group?: number; // Optional group pricing
   };
   socialLinks?: {
@@ -107,7 +107,7 @@ export const mockInstructors: Instructor[] = [
       "/instructors/nino-vecia/work-5.png",
     ],
     pricing: {
-      oneOnOne: 475,
+      oneOnOne: 600,
     },
     socialLinks: {
       website: "https://ninovecia.com",
@@ -183,8 +183,7 @@ export const mockInstructors: Instructor[] = [
       "/instructors/rakasa/work-4.jpg",
     ],
     pricing: {
-      oneOnOne: 475,
-      group: 250,
+      oneOnOne: 600,
     },
     socialLinks: {
       instagram: "https://www.instagram.com/rakasa_art",
@@ -255,7 +254,7 @@ export const mockInstructors: Instructor[] = [
       "/instructors/neil-gray/work-9.jpg",
     ],
     pricing: {
-      oneOnOne: 460,
+      oneOnOne: 600,
     },
     socialLinks: {
       artstation: "https://www.artstation.com/neilgray",
@@ -295,7 +294,7 @@ export const mockInstructors: Instructor[] = [
       "/instructors/ash-kirk/work-4.jpg",
     ],
     pricing: {
-      oneOnOne: 375,
+      oneOnOne: 399,
     },
     socialLinks: {
       twitter: "https://twitter.com/anearbycat",
@@ -403,7 +402,7 @@ export const mockInstructors: Instructor[] = [
       "/instructors/daniel-new/work-10.jpg",
     ],
     pricing: {
-      oneOnOne: 400,
+      oneOnOne: 500,
     },
     socialLinks: {
       youtube: "https://www.youtube.com/@danielnewart",

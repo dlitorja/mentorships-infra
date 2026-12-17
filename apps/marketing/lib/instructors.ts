@@ -55,8 +55,6 @@ export interface Instructor {
   }[];
 }
 
-const KAJABI_PLACEHOLDER = "https://huckleberryart.kajabi.com/offers/REPLACE_ME";
-
 const TEST_INSTRUCTOR_SLUG = process.env.NEXT_PUBLIC_TEST_INSTRUCTOR_WAITLIST_SLUG || "test-instructor-waitlist";
 
 const testInstructors: Instructor[] = [
@@ -176,7 +174,7 @@ background: ["Gaming", "Indie"],
       "/instructors/nino-vecia/work-4.png",
       "/instructors/nino-vecia/work-5.png",
     ],
-    pricing: { oneOnOne: 475 },
+    pricing: { oneOnOne: 600 },
     offers: [
       {
         kind: "oneOnOne",
@@ -284,18 +282,12 @@ background: ["Gaming", "Indie"],
       "/instructors/rakasa/mentee-before-after/mentee-success-1.jpg",
       "/instructors/rakasa/mentee-before-after/mentee-success-2.jpg",
     ],
-    pricing: { oneOnOne: 475, group: 250 },
+    pricing: { oneOnOne: 600 },
     offers: [
       {
         kind: "oneOnOne",
         label: "Buy 1-on-1 mentorship",
         url: "https://home.huckleberry.art/offers/GgkFAbpC/checkout",
-      },
-      {
-        kind: "group",
-        label: "Buy group mentorship",
-        url: `${KAJABI_PLACEHOLDER}?instructor=rakasa&type=group`,
-        active: false, // Placeholder URL - hide until real URL is available
       },
     ],
     testimonials: [
@@ -350,7 +342,7 @@ background: ["Gaming", "Indie"],
       "/instructors/neil-gray/mentee-before-after/mentee-success-4.jpg",
       "/instructors/neil-gray/mentee-before-after/mentee-success-5.jpg",
     ],
-    pricing: { oneOnOne: 460 },
+    pricing: { oneOnOne: 600 },
     offers: [
       {
         kind: "oneOnOne",
@@ -399,7 +391,7 @@ background: ["Gaming", "Indie"],
       "/instructors/ash-kirk/work-3.jpg",
       "/instructors/ash-kirk/work-4.jpg",
     ],
-    pricing: { oneOnOne: 375 },
+    pricing: { oneOnOne: 399 },
     offers: [
       {
         kind: "oneOnOne",
@@ -554,6 +546,7 @@ background: ["Gaming", "Indie"],
       "/instructors/keven-mallqui/work-2.jpg",
       "/instructors/keven-mallqui/work-3.jpg",
     ],
+    pricing: { oneOnOne: 430 },
     offers: [
       {
         kind: "oneOnOne",
@@ -585,11 +578,12 @@ background: ["Gaming", "Indie"],
       "/instructors/jeszika-le-vye/work-2.jpg",
       "/instructors/jeszika-le-vye/work-3.jpg",
     ],
+    pricing: { oneOnOne: 450 },
     offers: [
       {
         kind: "oneOnOne",
         label: "Buy 1-on-1 mentorship",
-        url: "https://home.huckleberry.art/offers/2jdobcAD",
+        url: "https://home.huckleberry.art/offers/hVpGToUo/checkout",
       },
     ],
   },

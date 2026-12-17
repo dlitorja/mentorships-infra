@@ -8,6 +8,7 @@ import {
 } from "@convex-dev/react-query";
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
+import type { PublicProduct } from "@/lib/instructors-public";
 
 /**
  * PR admin-mirror #4: hook layer for the marketing /admin/instructors
@@ -44,6 +45,7 @@ export type PublicInstructor = {
   isCompletelySoldOut?: boolean;
   oneOnOneInventory?: number;
   groupInventory?: number;
+  useKajabiCheckout?: boolean;
 };
 
 export type PublicTestimonial = {
@@ -296,4 +298,21 @@ export function totalPagesFor(total: number | undefined, pageSize: number): numb
 export function normalizeInstructorList(rows: InstructorWithStats[] | undefined): InstructorWithStats[] {
   if (!rows) return [];
   return rows.map((r) => ({ ...r }));
+}
+
+/**
+ * Active public products for the landing/listing cards so price comes from
+ * the same Convex products table as the profile page.
+ */
+export function usePublicActiveProducts(): {
+  data: PublicProduct[];
+  isLoading: boolean;
+} {
+  const query = useQuery({
+    ...convexQuery(api.products.getPublicActiveProducts, {}),
+  });
+  return {
+    data: (query.data ?? []) as PublicProduct[],
+    isLoading: query.isLoading,
+  };
 }

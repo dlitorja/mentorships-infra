@@ -11,6 +11,23 @@
  * URL is a valid `home.huckleberry.art/offers/...` URL.
  */
 
+
+/**
+ * Billing cadence for each instructor's canonical 1-on-1 Kajabi offer,
+ * verified against the live checkout API on 2026-12-17. All public 1-on-1
+ * offers are monthly subscriptions; unknown/future canonical offers default
+ * to monthly.
+ */
+const KAJABI_ONE_ON_ONE_BILLING_INTERVALS: Readonly<
+  Record<string, "month" | "one_time">
+> = {};
+
+export function getKajabiOneOnOneBillingInterval(
+  slug: string
+): "month" | "one_time" {
+  return KAJABI_ONE_ON_ONE_BILLING_INTERVALS[slug] ?? "month";
+}
+
 export type KajabiInstructorOffers = {
   oneOnOne?: string;
   group?: string;
@@ -71,7 +88,7 @@ export const KAJABI_INSTRUCTOR_OFFERS: Readonly<
     oneOnOne: "https://home.huckleberry.art/offers/LepFVokr/checkout",
   },
   "jeszika-le-vye": {
-    oneOnOne: "https://home.huckleberry.art/offers/2jdobcAD/checkout",
+    oneOnOne: "https://home.huckleberry.art/offers/hVpGToUo/checkout",
   },
   "jordan-jardine": {
     oneOnOne: "https://home.huckleberry.art/offers/qbekGLEo/checkout",

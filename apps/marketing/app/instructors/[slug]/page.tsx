@@ -19,6 +19,12 @@ import {
   type PublicInstructorProfile,
   type PublicProduct,
 } from "@/lib/instructors-public";
+import {
+  formatInstructorPrice,
+  getKajabiOneOnOneBillingInterval,
+  getPurchaseButtonLabel,
+  selectPublicOneOnOneProduct,
+} from "@/lib/instructor-offers";
 
 // The roster lives in Convex and changes without a deploy.
 export const dynamic = "force-dynamic";
@@ -165,6 +171,8 @@ function NativePurchaseSection({
   const slug = instructor.slug;
   if (!slug) return null;
 
+  const oneOnOneBillingInterval = getKajabiOneOnOneBillingInterval(slug);
+
   const activeProducts = products.filter(
     (product) => product.active && product.deletedAt === undefined
   );
@@ -184,7 +192,7 @@ function NativePurchaseSection({
   if (!oneOnOneProduct && !groupProduct) {
     return (
       <p className="text-sm text-muted-foreground">
-        No session packs are available at this time.
+        No mentorships are available at this time.
       </p>
     );
   }
@@ -204,13 +212,22 @@ function NativePurchaseSection({
     const checkoutUrl = PLATFORM_URL
       ? `${PLATFORM_URL}/checkout?instructor=${slug}&type=${kind}`
       : "";
+    const priceLabel =
+      kind === "one-on-one"
+        ? formatInstructorPrice(product.price, oneOnOneBillingInterval)
+        : `$${product.price} per month`;
+    const buttonLabel =
+      kind === "group"
+        ? "Purchase Group Mentorship Subscription"
+        : getPurchaseButtonLabel(oneOnOneBillingInterval);
 
     return (
       <div>
-        <p className="text-sm text-white/80">
-          <span className="font-semibold">{label}</span> — ${product.price} for{" "}
-          {product.sessionsPerPack} sessions
-        </p>
+        {inventory > 0 ? (
+          <p className="text-sm text-white/80">
+            <span className="font-semibold">{label}</span> — {priceLabel}
+          </p>
+        ) : null}
         {renderSpotsAvailable(inventory)}
         <div className="mt-3">
           {inventory === 0 || checkoutUrl ? (
@@ -219,9 +236,7 @@ function NativePurchaseSection({
             // which this app does not implement, so signup silently failed.
             <OfferButton
               kind={offerKind}
-              label={
-                kind === "group" ? "Buy group pack" : "Buy 1-on-1 pack"
-              }
+              label={buttonLabel}
               url={checkoutUrl}
               inventory={{
                 oneOnOne: instructor.oneOnOneInventory ?? 0,
@@ -280,6 +295,12 @@ export default async function InstructorProfilePage({
   const navigation = getInstructorNavigation(roster, slug);
   const socialLinks = normalizeSocials(instructor.socials);
 
+  const oneOnOneProduct = selectPublicOneOnOneProduct(products, instructorId);
+  const oneOnOneBillingInterval = getKajabiOneOnOneBillingInterval(slug);
+  const oneOnOnePriceLabel = oneOnOneProduct
+    ? formatInstructorPrice(oneOnOneProduct.price, oneOnOneBillingInterval)
+    : undefined;
+
   // Kajabi URLs stay saved after an admin flips the instructor back to
   // native checkout. Gate on the mode flag, not on URL presence, or
   // marketing keeps sending buyers to a disabled Kajabi offer.
@@ -290,8 +311,9 @@ export default async function InstructorProfilePage({
             ? [
                 {
                   kind: "oneOnOne" as const,
-                  label: "Buy 1-on-1 mentorship",
+                  label: getPurchaseButtonLabel(oneOnOneBillingInterval),
                   url: instructor.kajabiCheckoutUrlOneOnOne,
+                  priceLabel: oneOnOnePriceLabel,
                 },
               ]
             : []),
@@ -299,7 +321,7 @@ export default async function InstructorProfilePage({
             ? [
                 {
                   kind: "group" as const,
-                  label: "Buy group mentorship",
+                  label: "Purchase Group Mentorship Subscription",
                   url: instructor.kajabiCheckoutUrlGroup,
                 },
               ]

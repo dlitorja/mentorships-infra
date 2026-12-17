@@ -18,9 +18,14 @@ import { InstructorNavigationWrapper } from "@/components/instructors/instructor
 import { getPortalBySlug } from "@/config/instructor-portals";
 import { type PublicInstructor } from "@/lib/queries/convex/use-instructors";
 import {
+  getKajabiOneOnOneBillingInterval,
   isTestPackProductTitle,
   resolveKajabiOffers,
 } from "@/lib/kajabi/offers";
+import {
+  formatInstructorPrice,
+  getPurchaseButtonLabel,
+} from "@/lib/instructor-offers";
 
 interface InstructorProfilePageProps {
   params: Promise<{ slug: string }>;
@@ -137,6 +142,11 @@ function InstructorExtras({
     oneOnOne: kajabiCheckoutUrlOneOnOne,
     group: kajabiCheckoutUrlGroup,
   });
+  const oneOnOneBillingInterval = getKajabiOneOnOneBillingInterval(instructorSlug);
+  const oneOnOnePriceLabel = oneOnOneProduct
+    ? formatInstructorPrice(oneOnOneProduct.price, oneOnOneBillingInterval)
+    : null;
+  const oneOnOneButtonLabel = getPurchaseButtonLabel(oneOnOneBillingInterval);
 
   const renderSpotsAvailable = (spots: number) => {
     if (spots === 0) {
@@ -179,8 +189,8 @@ function InstructorExtras({
           <div>
             <p className="text-lg">
               <span className="font-semibold">1-on-1 Mentorships</span>
-              {oneOnOneProduct
-                ? ` — $${oneOnOneProduct.price} for ${oneOnOneProduct.sessionsPerPack} sessions`
+              {oneOnOneInventory > 0 && oneOnOnePriceLabel
+                ? ` — ${oneOnOnePriceLabel}`
                 : null}
             </p>
             {renderSpotsAvailable(oneOnOneInventory)}
@@ -192,7 +202,7 @@ function InstructorExtras({
               ) : (
                 <Button asChild size="lg" className="vibrant-gradient-button transition-all">
                   <Link href={kajabiOffers.oneOnOne} target="_blank" rel="noopener noreferrer">
-                    Buy 1-on-1 pack
+                    {oneOnOneButtonLabel}
                   </Link>
                 </Button>
               )}
@@ -204,8 +214,8 @@ function InstructorExtras({
           <div className="mt-4 pt-4 border-t">
             <p className="text-lg">
               <span className="font-semibold">Group Mentorships</span>
-              {groupProduct
-                ? ` — $${groupProduct.price} for ${groupProduct.sessionsPerPack} sessions`
+              {groupInventory > 0 && groupProduct
+                ? ` — $${groupProduct.price} per month`
                 : null}
             </p>
             {renderSpotsAvailable(groupInventory)}
@@ -217,7 +227,7 @@ function InstructorExtras({
               ) : (
                 <Button asChild size="lg" className="vibrant-gradient-button transition-all">
                   <Link href={kajabiOffers.group} target="_blank" rel="noopener noreferrer">
-                    Buy group pack
+                    Purchase Group Mentorship Subscription
                   </Link>
                 </Button>
               )}
@@ -226,7 +236,7 @@ function InstructorExtras({
         )}
 
         {!kajabiOffers.oneOnOne && !kajabiOffers.group ? (
-          <p className="text-muted-foreground">No session packs are available at this time.</p>
+          <p className="text-muted-foreground">No mentorships are available at this time.</p>
         ) : null}
       </div>
     </div>
@@ -359,8 +369,8 @@ function InstructorProfileContent({ slug }: { slug: string }) {
                 ) : instructorIdForQueries ? (
                   <p className="text-muted-foreground">
                     {publicInstructor.name ?? "This instructor"} isn&apos;t
-                    currently accepting new students. If you already have a
-                    pack with them, you can still book from your dashboard.
+                    currently accepting new students. If you already have
+                    sessions with them, you can still book from your dashboard.
                   </p>
                 ) : null}
 

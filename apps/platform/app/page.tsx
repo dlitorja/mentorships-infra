@@ -69,7 +69,7 @@ export default function HomePage(): React.JSX.Element {
                 <div className='w-16 h-16 mx-auto mb-6 rounded-full bg-primary/20 flex items-center justify-center'>
                   <span className='text-2xl font-bold text-primary'>2</span>
                 </div>
-                <h3 className='text-xl font-semibold uppercase tracking-wide mb-3 text-white'>Purchase a Package</h3>
+                <h3 className='text-xl font-semibold uppercase tracking-wide mb-3 text-white'>Purchase a Mentorship Subscription</h3>
                 <p className='text-muted-foreground leading-relaxed'>
                   When you&apos;re ready, complete your purchase on the instructor&apos;s offer page.
                 </p>
