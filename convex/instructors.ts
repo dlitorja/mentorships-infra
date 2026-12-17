@@ -1394,10 +1394,10 @@ export const getCheckoutInstructorBySlug = query({
       isActive: instructor.isActive !== false,
       isListed: instructor.isListed !== false,
       available: instructor.isActive !== false,
-      oneOnOneInventory: (instructor as any).oneOnOneInventory ?? 0,
-      groupInventory: (instructor as any).groupInventory ?? 0,
-      kajabiCheckoutUrlOneOnOne: (instructor as any).kajabiCheckoutUrlOneOnOne,
-      kajabiCheckoutUrlGroup: (instructor as any).kajabiCheckoutUrlGroup,
+      oneOnOneInventory: instructor.oneOnOneInventory ?? 0,
+      groupInventory: instructor.groupInventory ?? 0,
+      kajabiCheckoutUrlOneOnOne: instructor.kajabiCheckoutUrlOneOnOne,
+      kajabiCheckoutUrlGroup: instructor.kajabiCheckoutUrlGroup,
     };
   },
 });
@@ -1531,7 +1531,7 @@ async function toInstructorListItem(
     deletedAt: inst.deletedAt,
     isCompletelySoldOut: extra?.isCompletelySoldOut,
     available: extra?.available ?? inst.isActive !== false,
-    useKajabiCheckout: (inst as any).useKajabiCheckout ?? false,
+    useKajabiCheckout: inst.useKajabiCheckout ?? false,
   };
 }
 
