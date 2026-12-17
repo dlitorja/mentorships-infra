@@ -1394,6 +1394,10 @@ export const getCheckoutInstructorBySlug = query({
       isActive: instructor.isActive !== false,
       isListed: instructor.isListed !== false,
       available: instructor.isActive !== false,
+      oneOnOneInventory: (instructor as any).oneOnOneInventory ?? 0,
+      groupInventory: (instructor as any).groupInventory ?? 0,
+      kajabiCheckoutUrlOneOnOne: (instructor as any).kajabiCheckoutUrlOneOnOne,
+      kajabiCheckoutUrlGroup: (instructor as any).kajabiCheckoutUrlGroup,
     };
   },
 });
@@ -1488,6 +1492,7 @@ type InstructorListItem = {
   isCompletelySoldOut?: boolean;
   /** False when the instructor exists but is not accepting new students. */
   available?: boolean;
+  useKajabiCheckout?: boolean;
 };
 
 async function toInstructorListItem(
@@ -1526,6 +1531,7 @@ async function toInstructorListItem(
     deletedAt: inst.deletedAt,
     isCompletelySoldOut: extra?.isCompletelySoldOut,
     available: extra?.available ?? inst.isActive !== false,
+    useKajabiCheckout: (inst as any).useKajabiCheckout ?? false,
   };
 }
 

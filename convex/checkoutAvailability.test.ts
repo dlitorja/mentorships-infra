@@ -22,6 +22,10 @@ async function seedInstructor(
     isActive: boolean;
     isListed: boolean;
     deletedAt: number;
+    oneOnOneInventory: number;
+    groupInventory: number;
+    useKajabiCheckout: boolean;
+    kajabiCheckoutUrlOneOnOne: string;
   }> = {},
 ): Promise<Id<"instructors">> {
   return await t.run(async (ctx) => {
@@ -32,6 +36,18 @@ async function seedInstructor(
       isListed: overrides.isListed ?? true,
       ...(overrides.deletedAt !== undefined
         ? { deletedAt: overrides.deletedAt }
+        : {}),
+      ...(overrides.oneOnOneInventory !== undefined
+        ? { oneOnOneInventory: overrides.oneOnOneInventory }
+        : {}),
+      ...(overrides.groupInventory !== undefined
+        ? { groupInventory: overrides.groupInventory }
+        : {}),
+      ...(overrides.useKajabiCheckout !== undefined
+        ? { useKajabiCheckout: overrides.useKajabiCheckout }
+        : {}),
+      ...(overrides.kajabiCheckoutUrlOneOnOne !== undefined
+        ? { kajabiCheckoutUrlOneOnOne: overrides.kajabiCheckoutUrlOneOnOne }
         : {}),
     });
   });
@@ -65,7 +81,15 @@ async function seedProduct(
 
 test("checkout resolves an unlisted but active instructor", async () => {
   const t = convexTest(schema, modules);
-  await seedInstructor(t, { isListed: false, isActive: true });
+  await seedInstructor(t, {
+    isListed: false,
+    isActive: true,
+    oneOnOneInventory: 3,
+    groupInventory: 0,
+    useKajabiCheckout: true,
+    kajabiCheckoutUrlOneOnOne:
+      "https://home.huckleberry.art/offers/privateOffer/checkout",
+  });
 
   const result = await t.query(api.instructors.getCheckoutInstructorBySlug, {
     slug: "grace",
@@ -75,6 +99,11 @@ test("checkout resolves an unlisted but active instructor", async () => {
   expect(result?.available).toBe(true);
   expect(result?.isListed).toBe(false);
   expect(result?.instructorId).toBe(result?._id);
+  expect(result?.oneOnOneInventory).toBe(3);
+  expect(result?.groupInventory).toBe(0);
+  expect(result?.kajabiCheckoutUrlOneOnOne).toBe(
+    "https://home.huckleberry.art/offers/privateOffer/checkout"
+  );
 });
 
 test("checkout resolves a listed but inactive instructor with available=false", async () => {

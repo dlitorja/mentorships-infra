@@ -20,6 +20,7 @@ async function seedInstructor(
     isActive: boolean;
     isListed: boolean;
     deletedAt: number;
+    useKajabiCheckout: boolean;
   }> = {},
 ) {
   return await t.run(async (ctx) => {
@@ -34,6 +35,9 @@ async function seedInstructor(
         : {}),
       ...(overrides.deletedAt !== undefined
         ? { deletedAt: overrides.deletedAt }
+        : {}),
+      ...(overrides.useKajabiCheckout !== undefined
+        ? { useKajabiCheckout: overrides.useKajabiCheckout }
         : {}),
     });
   });
@@ -91,4 +95,14 @@ test("legacy rows with neither flag are treated as listed and active", async () 
 
   expect(rows.map((r) => r.name)).toEqual(["Legacy"]);
   expect(rows[0].available).toBe(true);
+});
+
+test("public roster includes Kajabi checkout mode flag", async () => {
+  const t = convexTest(schema, modules);
+  await seedInstructor(t, { name: "Kajabi", useKajabiCheckout: true });
+  await seedInstructor(t, { name: "Native", useKajabiCheckout: false });
+
+  const rows = await t.query(api.instructors.getPublicInstructors, {});
+  const byName = Object.fromEntries(rows.map((r) => [r.name, r.useKajabiCheckout]));
+  expect(byName).toEqual({ Kajabi: true, Native: false });
 });

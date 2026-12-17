@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 
@@ -14,51 +14,32 @@ import {
 } from '@/components/ui/carousel';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { usePublicInstructors, type PublicInstructor } from '@/lib/queries/convex/use-instructors';
+import { usePublicInstructors } from '@/lib/queries/convex/use-instructors';
+import { usePublicActiveProducts } from '@/lib/queries/convex/use-products';
+import { getKajabiOneOnOneBillingInterval, resolveKajabiOffers } from '@/lib/kajabi/offers';
+import {
+  formatInstructorPrice,
+  getPurchaseButtonLabel,
+  selectPublicOneOnOneProduct,
+} from '@/lib/instructor-offers';
 import { shuffle } from '@/lib/utils/shuffle';
-
-interface Instructor {
-  id: string;
-  name: string;
-  slug: string;
-  tagline: string;
-  bio: string;
-  profileImage: string;
-  specialties: string[];
-  isNew: boolean;
-}
-
-/**
- * Maps a Convex public instructor record into the carousel's internal shape.
- */
-function mapPublicToInstructor(inst: PublicInstructor): Instructor {
-  return {
-    id: inst._id,
-    name: inst.name ?? '',
-    slug: inst.slug ?? '',
-    tagline: inst.tagline ?? '',
-    bio: inst.bio ?? '',
-    profileImage: inst.profileImageUrl ?? '/placeholder-instructor.svg',
-    specialties: inst.specialties ?? [],
-    isNew: false,
-  };
-}
 
 /**
  * Auto-scrolling instructor carousel for the landing page.
- * Fetches public instructors from Convex, shuffles them, and displays
- * profile cards with image, name, tagline, and View Bio button.
- * Pauses on hover/focus and respects reduced-motion preference.
+ * Shows current Kajabi pricing/availability and routes available 1-on-1
+ * mentorships directly to their canonical Kajabi checkout. Sold-out and
+ * unavailable instructors never present a bookable price or purchase button.
  */
 export function InstructorCarousel(): React.JSX.Element {
   const { data: instructorsData, isLoading } = usePublicInstructors();
+  const { data: productsData } = usePublicActiveProducts();
   const [api, setApi] = useState<CarouselApi>();
   const [paused, setPaused] = useState(false);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
 
   const instructors = useMemo(() => {
     if (!instructorsData) return [];
-    return shuffle(instructorsData).map(mapPublicToInstructor);
+    return shuffle(instructorsData);
   }, [instructorsData]);
 
   useEffect(() => {
@@ -107,45 +88,81 @@ export function InstructorCarousel(): React.JSX.Element {
         className='w-full'
       >
         <CarouselContent className='-ml-4'>
-          {instructors.map((instructor, index) => (
+          {instructors.map((instructor, index) => {
+            const unavailable = instructor.available === false;
+            const oneOnOneInventory = instructor.oneOnOneInventory ?? 0;
+            const soldOut = !unavailable && (Boolean(instructor.isCompletelySoldOut) || oneOnOneInventory === 0);
+            const slug = instructor.slug ?? '';
+            const product = selectPublicOneOnOneProduct(productsData, instructor._id);
+            const offerUrl = resolveKajabiOffers(slug).oneOnOne;
+            const billingInterval = getKajabiOneOnOneBillingInterval(slug);
+            const priceLabel = product
+              ? formatInstructorPrice(product.price, billingInterval)
+              : null;
+            return (
             <CarouselItem
-              key={instructor.id}
+              key={instructor._id}
               className='pl-4 md:basis-1/2 lg:basis-1/3'
             >
               <div className='group'>
                 <Link
-                  href={`/instructors/${instructor.slug}`}
+                  href={`/instructors/${slug}`}
                   className='relative aspect-[4/3] w-full overflow-hidden cursor-pointer block rounded-lg'
                 >
                   <Image
-                    src={instructor.profileImage}
+                    src={instructor.profileImageUrl || '/placeholder-instructor.svg'}
                     alt={`${instructor.name} profile picture`}
                     fill
                     className='object-cover transition-transform duration-300 group-hover:scale-105'
                     sizes='(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw'
                     priority={index === 0}
                   />
-                  {instructor.isNew && (
+                  {unavailable && (
                     <Badge
-                      className='absolute top-4 left-4 bg-primary text-primary-foreground px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide'
-                      aria-label='New instructor'
+                      className='absolute top-4 left-4 bg-amber-600 text-white px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide'
+                      aria-label='Currently unavailable'
                     >
-                      NEW
+                      UNAVAILABLE
+                    </Badge>
+                  )}
+                  {soldOut && (
+                    <Badge
+                      className='absolute top-4 right-4 bg-red-600 text-white px-3 py-1 rounded text-xs font-semibold uppercase tracking-wide'
+                      aria-label='Sold out'
+                    >
+                      SOLD OUT
                     </Badge>
                   )}
                 </Link>
                 <div className='mt-4'>
                   <h3 className='text-xl font-bold uppercase tracking-wider text-white'>{instructor.name}</h3>
                   <p className='mt-1 text-xs uppercase tracking-wide text-muted-foreground'>{instructor.tagline}</p>
-                  <div className='mt-4'>
+
+                  {soldOut ? (
+                    <p className='mt-3 text-sm font-bold text-red-500'>SOLD OUT</p>
+                  ) : unavailable ? (
+                    <p className='mt-3 text-sm text-muted-foreground'>Currently unavailable</p>
+                  ) : priceLabel ? (
+                    <p className='mt-3 text-sm font-semibold text-white'>{priceLabel}</p>
+                  ) : null}
+
+                  <div className='mt-4 flex flex-wrap items-center gap-2'>
+                    {!soldOut && !unavailable && instructor.useKajabiCheckout === true && offerUrl && priceLabel ? (
+                      <Button asChild size='sm' className='bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold'>
+                        <Link href={offerUrl} target='_blank' rel='noopener noreferrer'>
+                          {getPurchaseButtonLabel(billingInterval)}
+                        </Link>
+                      </Button>
+                    ) : null}
                     <Button asChild variant='outline' size='sm' className='border-white/30 text-white hover:bg-white/10 uppercase tracking-wide text-xs font-semibold'>
-                      <Link href={`/instructors/${instructor.slug}`} aria-label={`View bio for ${instructor.name}`}>View Bio</Link>
+                      <Link href={`/instructors/${slug}`} aria-label={`View bio for ${instructor.name}`}>View Bio</Link>
                     </Button>
                   </div>
                 </div>
               </div>
             </CarouselItem>
-          ))}
+            );
+          })}
         </CarouselContent>
         <CarouselPrevious className='hidden md:flex -left-4 bg-card border-border text-white hover:bg-card/80' aria-label='Previous instructor' />
         <CarouselNext className='hidden md:flex -right-4 bg-card border-border text-white hover:bg-card/80' aria-label='Next instructor' />

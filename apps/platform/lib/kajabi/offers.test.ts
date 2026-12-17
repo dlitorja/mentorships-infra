@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   KAJABI_INSTRUCTOR_OFFERS,
+  getKajabiOneOnOneBillingInterval,
   isCanonicalKajabiOfferUrl,
   isTestPackProductTitle,
   resolveKajabiOffers,
@@ -35,6 +36,19 @@ describe("canonical Kajabi instructor offers", () => {
     expect(resolveKajabiOffers("cedarcia")).toEqual({
       oneOnOne: "https://home.huckleberry.art/offers/mrebEeAF/checkout",
     });
+  });
+
+  it("routes Jeszika Le Vye to her monthly subscription checkout", () => {
+    expect(resolveKajabiOffers("jeszika-le-vye")).toEqual({
+      oneOnOne: "https://home.huckleberry.art/offers/hVpGToUo/checkout",
+    });
+    expect(getKajabiOneOnOneBillingInterval("jeszika-le-vye")).toBe("month");
+  });
+
+  it("treats every mapped public 1-on-1 offer as monthly", () => {
+    for (const slug of Object.keys(KAJABI_INSTRUCTOR_OFFERS)) {
+      expect(getKajabiOneOnOneBillingInterval(slug), slug).toBe("month");
+    }
   });
 
   it("rejects mykajabi and non-home hosts", () => {

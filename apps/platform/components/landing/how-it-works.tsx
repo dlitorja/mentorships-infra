@@ -12,7 +12,7 @@ const steps = [
     icon: Calendar,
     title: "Book Your Sessions",
     description:
-      "Purchase a 4-session pack and select a recurring day of the week and time that works for you and your instructor. Sessions happen at the same day and time each week.*",
+      "Purchase a 1-on-1 mentorship subscription and select a recurring day of the week and time that works for you and your instructor. Sessions happen at the same day and time each week.*",
   },
   {
     icon: Users,
