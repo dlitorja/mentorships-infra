@@ -14,7 +14,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
-import { resolveKajabiOffers } from "@/lib/kajabi/offers";
+import {
+  getKajabiOneOnOneBillingInterval,
+  resolveKajabiOffers,
+} from "@/lib/kajabi/offers";
+import { getPurchaseButtonLabel } from "@/lib/instructor-offers";
 import {
   useCheckoutInstructorBySlug,
   useInstructorBySlug,
@@ -67,11 +71,14 @@ function CheckoutContent(): React.JSX.Element {
             (Boolean(offers.group) && groupInventory > 0)
           ));
 
+  const oneOnOneButtonLabel = getPurchaseButtonLabel(
+    getKajabiOneOnOneBillingInterval(instructorSlug)
+  );
   const offerEntries: Array<[string, string]> = [];
   if (!selectedOfferSoldOut) {
     if (mentorshipType === "one-on-one") {
       if (offers.oneOnOne && oneOnOneInventory > 0) {
-        offerEntries.push(["Purchase 1-on-1 Mentorship Subscription", offers.oneOnOne]);
+        offerEntries.push([oneOnOneButtonLabel, offers.oneOnOne]);
       }
     } else if (mentorshipType === "group") {
       if (offers.group && groupInventory > 0) {
@@ -79,7 +86,7 @@ function CheckoutContent(): React.JSX.Element {
       }
     } else {
       if (offers.oneOnOne && oneOnOneInventory > 0) {
-        offerEntries.push(["Purchase 1-on-1 Mentorship Subscription", offers.oneOnOne]);
+        offerEntries.push([oneOnOneButtonLabel, offers.oneOnOne]);
       }
       if (offers.group && groupInventory > 0) {
         offerEntries.push(["Purchase Group Mentorship Subscription", offers.group]);
