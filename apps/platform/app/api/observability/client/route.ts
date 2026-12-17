@@ -36,7 +36,7 @@ const contextValueSchema = z.record(z.string(), z.unknown());
 // authenticated user must not be able to spoof a server source such as
 // `webhooks/stripe`, so the allowlist stays explicit.
 const CLIENT_SOURCE_PATTERN =
-  /^(?:(?:useVideoCall|video-call|videoCall|videoCallProvider|useMidCallRecording|CallStatusPill|WaitingRoom)\.[A-Za-z0-9_.:-]+|StartAdhocButton)$/;
+  /^(?:(?:useVideoCall|video-call|videoCall|videoCallProvider|useMidCallRecording|CallStatusPill|RecordingConsentNotice|WaitingRoom)\.[A-Za-z0-9_.:-]+|StartAdhocButton)$/;
 
 const bodySchema = z.object({
   source: z.string().min(1).max(120).regex(CLIENT_SOURCE_PATTERN),

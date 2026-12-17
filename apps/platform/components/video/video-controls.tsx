@@ -8,6 +8,7 @@ import {
   ScreenShare,
   PhoneOff,
   Circle,
+  Square,
   Loader2,
 } from "lucide-react";
 
@@ -40,19 +41,41 @@ export function VideoControls() {
   const {
     isRecording,
     isStarting: isStartingRecording,
+    isStopping: isStoppingRecording,
     hasStarted: hasStartedRecording,
     isInstructor,
     canStart: canStartRecording,
+    canStop: canStopRecording,
     start: startRecording,
+    stop: stopRecording,
   } = useMidCallRecording();
 
   const disabled = status === "joining" || status === "leaving" || status === "idle";
+  const recordingBusy = isStartingRecording || isStoppingRecording;
   const recordingDisabled =
     disabled ||
-    isStartingRecording ||
-    isRecording ||
-    hasStartedRecording ||
-    !canStartRecording;
+    recordingBusy ||
+    (isRecording
+      ? !canStopRecording
+      : hasStartedRecording || !canStartRecording);
+  const recordingTitle = isStoppingRecording
+    ? "Stopping recording…"
+    : isRecording
+      ? "Stop recording"
+      : hasStartedRecording
+        ? "Recording already started for this call"
+        : isStartingRecording
+          ? "Starting recording…"
+          : "Start recording";
+  const recordingAriaLabel = isStoppingRecording
+    ? "Stopping recording"
+    : isRecording
+      ? "Stop recording"
+      : hasStartedRecording
+        ? "Recording already started for this call"
+        : isStartingRecording
+          ? "Starting recording"
+          : "Start recording";
 
   return (
     <div className="flex items-center justify-center gap-2 rounded-full border bg-background/95 px-3 py-2 shadow-sm backdrop-blur">
@@ -85,35 +108,25 @@ export function VideoControls() {
             isRecording || hasStartedRecording ? "destructive" : "secondary"
           }
           size="icon"
-          onClick={() => void startRecording()}
+          onClick={() => {
+            if (isRecording && canStopRecording) {
+              stopRecording();
+              return;
+            }
+            void startRecording();
+          }}
           disabled={recordingDisabled}
-          title={
-            isRecording
-              ? "Recording in progress"
-              : hasStartedRecording
-                ? "Recording already started for this call"
-                : isStartingRecording
-                  ? "Starting recording…"
-                  : "Start recording"
-          }
-          aria-label={
-            isRecording
-              ? "Recording in progress"
-              : hasStartedRecording
-                ? "Recording already started for this call"
-                : isStartingRecording
-                  ? "Starting recording"
-                  : "Start recording"
-          }
+          title={recordingTitle}
+          aria-label={recordingAriaLabel}
         >
-          {isStartingRecording ? (
+          {recordingBusy ? (
             <Loader2 className="h-4 w-4 animate-spin" />
+          ) : isRecording ? (
+            <Square className="h-4 w-4 fill-current" />
           ) : (
             <Circle
               className={
-                isRecording || hasStartedRecording
-                  ? "h-4 w-4 fill-current"
-                  : "h-4 w-4"
+                hasStartedRecording ? "h-4 w-4 fill-current" : "h-4 w-4"
               }
             />
           )}

@@ -17,6 +17,7 @@ import {
 import { VideoCall } from "@/components/video/video-call";
 import { CallStatusPill } from "@/components/video/call-status-pill";
 import { RecordingIndicator } from "@/components/video/recording-indicator";
+import { RecordingConsentNotice } from "@/components/video/recording-consent-notice";
 import { ParticipantIndicator } from "@/components/video/participant-indicator";
 import { WaitingRoom } from "@/components/video/waiting-room";
 import { TabContent } from "@/components/workspace/workspace-client-page";
@@ -159,6 +160,7 @@ export function CallOverlay({
             <div className="flex flex-wrap items-center gap-3 px-4 py-2 border-b shrink-0">
               <CallStatusPill />
               <RecordingIndicator />
+              <RecordingConsentNotice />
               <ParticipantIndicator />
               <WaitingRoom role={role} />
             </div>

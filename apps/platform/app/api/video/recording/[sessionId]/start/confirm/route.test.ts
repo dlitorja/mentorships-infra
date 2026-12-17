@@ -88,6 +88,26 @@ describe("POST /api/video/recording/[sessionId]/start/confirm", () => {
     );
   });
 
+  it("passes autoStarted through when adopting an auto-started recording", async () => {
+    const res = await POST(
+      confirmRequest({ startedAt: 1_700_000_000_000, autoStarted: true }),
+      { params }
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toEqual({ confirmed: true });
+    expect(mockFetchMutation).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        sessionId: "sessions_1",
+        startedAt: 1_700_000_000_000,
+        autoStarted: true,
+      },
+      { token: "convex-token" }
+    );
+  });
+
   it("reports a taken-over claim as unconfirmed", async () => {
     mockFetchMutation.mockResolvedValue({ confirmed: false });
 

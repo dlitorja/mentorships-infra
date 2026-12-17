@@ -73,12 +73,13 @@ function formatCountdown(msUntil: number): string {
  * TabsList. The full VideoPanel mounts below the tabs only when
  * `status === "joined"`.
  *
- * PR #4a: the Join button opens a consent modal before proceeding.
- * Both parties must confirm recording preference before either
- * `markCallStarted` (for scheduled sessions entering the join window)
- * or `call.join` (for already-active sessions) fires. The choice is
- * persisted via `POST /api/video/consent/[sessionId]` so the Daily
- * room's `enable_recording` flag matches on the next room creation.
+ * PR #4a: the instructor Join button opens a consent modal before
+ * proceeding so the starter can choose their recording preference.
+ * The student joins directly — they are notified in-call only when a
+ * recording is actively running (see `RecordingConsentNotice`). The
+ * instructor's choice is persisted via
+ * `POST /api/video/consent/[sessionId]` so the Daily room's
+ * `enable_recording` flag matches on the next room creation.
  */
 export function CallStatusPill({
   className,
@@ -127,11 +128,27 @@ export function CallStatusPill({
     Id<"sessions"> | null
   >(null);
 
-  const handleJoinClick = (): void => {
+  // The session's instructor is the call starter and still chooses
+  // their recording preference before joining (e.g. to start a
+  // scheduled call without recording). The student is the joiner: they
+  // join directly and only get a recording consent notice in-call when
+  // a recording is actually active (RecordingConsentNotice).
+  const isInstructor = Boolean(
+    isLoaded && user && session && user.id !== session.studentId
+  );
+
+  const handleJoinClick = useCallback((): void => {
     if (!session) return;
-    setPendingJoinSessionId(session.sessionId);
-    setConsentOpen(true);
-  };
+    if (isInstructor) {
+      setPendingJoinSessionId(session.sessionId);
+      setConsentOpen(true);
+      return;
+    }
+    void join().catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.error("Could not join call", { description: message });
+    });
+  }, [isInstructor, join, session]);
 
   const handleConsentResolved = useCallback(
     async (consent: boolean): Promise<void> => {
@@ -204,7 +221,7 @@ export function CallStatusPill({
   // `apps/platform/components/calendar/book-session-form.tsx:139`).
   const defaultConsent = session.recordingConsent ?? true;
 
-  const consentModal = (
+  const consentModal = isInstructor ? (
     <ConsentModal
       open={consentOpen}
       defaultRecording={defaultConsent}
@@ -213,7 +230,7 @@ export function CallStatusPill({
       }}
       onCancel={handleConsentCancel}
     />
-  );
+  ) : null;
 
   if (isInCall) {
     return (
