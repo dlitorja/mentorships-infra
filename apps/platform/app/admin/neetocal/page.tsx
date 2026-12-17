@@ -116,16 +116,18 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
             No active instructors found.
           </p>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            {entries.slice(0, 12).map((entry) => (
-              <NeetoCalSyncStatusCard key={entry.id} model={entry.model} />
-            ))}
-          </div>
-          {entries.length > 12 ? (
-            <p className="text-xs text-muted-foreground">
-              Showing the first 12 instructors by status priority.
-            </p>
-          ) : null}
+          <>
+            <div className="grid gap-4 lg:grid-cols-2">
+              {entries.slice(0, 12).map((entry) => (
+                <NeetoCalSyncStatusCard key={entry.id} model={entry.model} />
+              ))}
+            </div>
+            {entries.length > 12 ? (
+              <p className="text-xs text-muted-foreground">
+                Showing the first 12 instructors by status priority.
+              </p>
+            ) : null}
+          </>
         )}
       </section>
 
