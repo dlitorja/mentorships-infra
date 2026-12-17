@@ -222,6 +222,91 @@ describe("failure alert flow", () => {
       idempotencyKey: "convex-storage-backup-failure-run_test_generic",
     });
   });
+
+  it("falls back to the generic alert when Resend rejects the detailed send", async () => {
+    resendSendMock
+      .mockResolvedValueOnce({
+        data: null,
+        error: { message: "provider rejected" },
+      })
+      .mockResolvedValueOnce({ data: { id: "email_fallback" }, error: null });
+    const alerts = createFailureAlertContext({
+      runId: "run_test_rejected",
+      attemptNumber: 2,
+      maxAttempts: 2,
+    });
+
+    expect(
+      await alerts.sendDetailed({
+        deployment: "hardy-alligator-227",
+        failedBlobs,
+        runId: "run_test_rejected",
+      }),
+    ).toBe(false);
+    expect(
+      await alerts.sendGeneric({
+        message: "1 Convex Storage blob(s) failed",
+        runId: "run_test_rejected",
+      }),
+    ).toBe(true);
+    expect(
+      await alerts.sendGeneric({
+        message: "duplicate outer catch",
+        runId: "run_test_rejected",
+      }),
+    ).toBe(false);
+
+    expect(resendSendMock).toHaveBeenCalledTimes(2);
+    expect(resendSendMock.mock.calls[0][0].subject).toBe(
+      "Convex Storage backup completed with failures",
+    );
+    expect(resendSendMock.mock.calls[1][0].subject).toBe(
+      "Convex Storage backup FAILED",
+    );
+    for (const [, options] of resendSendMock.mock.calls) {
+      expect(options).toEqual({
+        idempotencyKey: "convex-storage-backup-failure-run_test_rejected",
+      });
+    }
+  });
+
+  it("falls back to the generic alert when the detailed send throws", async () => {
+    resendSendMock
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValueOnce({ data: { id: "email_fallback" }, error: null });
+    const alerts = createFailureAlertContext({
+      runId: "run_test_thrown",
+      attemptNumber: 2,
+      maxAttempts: 2,
+    });
+
+    expect(
+      await alerts.sendDetailed({
+        deployment: "hardy-alligator-227",
+        failedBlobs,
+        runId: "run_test_thrown",
+      }),
+    ).toBe(false);
+    expect(
+      await alerts.sendGeneric({
+        message: "1 Convex Storage blob(s) failed",
+        runId: "run_test_thrown",
+      }),
+    ).toBe(true);
+    expect(
+      await alerts.sendGeneric({
+        message: "duplicate outer catch",
+        runId: "run_test_thrown",
+      }),
+    ).toBe(false);
+
+    expect(resendSendMock).toHaveBeenCalledTimes(2);
+    for (const [, options] of resendSendMock.mock.calls) {
+      expect(options).toEqual({
+        idempotencyKey: "convex-storage-backup-failure-run_test_thrown",
+      });
+    }
+  });
 });
 
 describe("normalizeSha256", () => {
