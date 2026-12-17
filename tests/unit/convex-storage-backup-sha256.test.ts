@@ -2,13 +2,28 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   backUpBlob,
+  createFailureAlertContext,
   shouldSendFailureAlert,
 } from "../../src/trigger/convex-storage-backup";
 import { normalizeSha256 } from "../../src/trigger/lib/sha256";
 import { storageBlobKey } from "../../packages/storage/src/convex-storage-backup";
+
+const { resendSendMock } = vi.hoisted(() => ({ resendSendMock: vi.fn() }));
+vi.mock("resend", () => ({
+  Resend: class {
+    emails = { send: resendSendMock };
+  },
+}));
+
+const ORIGINAL_ENV = {
+  RESEND_API_KEY: process.env.RESEND_API_KEY,
+  CONVEX_STORAGE_BACKUP_ALERT_EMAIL:
+    process.env.CONVEX_STORAGE_BACKUP_ALERT_EMAIL,
+  EMAIL_FROM: process.env.EMAIL_FROM,
+};
 
 const CONTENT = Buffer.from("legacy convex storage bytes");
 const SHA = createHash("sha256").update(CONTENT).digest("hex");
@@ -85,8 +100,20 @@ function stubDownload() {
   );
 }
 
+beforeEach(() => {
+  resendSendMock.mockReset();
+  resendSendMock.mockResolvedValue({ data: { id: "email_test" }, error: null });
+  process.env.RESEND_API_KEY = "test-key";
+  process.env.CONVEX_STORAGE_BACKUP_ALERT_EMAIL = "alerts@example.test";
+  process.env.EMAIL_FROM = "alerts@example.test";
+});
+
 afterEach(async () => {
   vi.unstubAllGlobals();
+  for (const [key, value] of Object.entries(ORIGINAL_ENV)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   await Promise.all(
     workDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
@@ -104,6 +131,96 @@ describe("shouldSendFailureAlert", () => {
   it("treats an unconfigured or single-attempt run as final", () => {
     expect(shouldSendFailureAlert(1, undefined)).toBe(true);
     expect(shouldSendFailureAlert(1, 1)).toBe(true);
+  });
+});
+
+describe("failure alert flow", () => {
+  const failedBlobs = [
+    { storageId: "kg_test_1", error: "B2 HEAD failed <403>" },
+  ];
+
+  it("sends exactly one detailed alert on a final attempt with blob failures", async () => {
+    const alerts = createFailureAlertContext({
+      runId: "run_test_detailed",
+      attemptNumber: 2,
+      maxAttempts: 2,
+    });
+
+    expect(
+      await alerts.sendDetailed({
+        deployment: "hardy-alligator-227",
+        failedBlobs,
+        runId: "run_test_detailed",
+      }),
+    ).toBe(true);
+    // The outer catch runs after the inner throw; it must not send a second email.
+    expect(
+      await alerts.sendGeneric({
+        message: "1 Convex Storage blob(s) failed",
+        runId: "run_test_detailed",
+      }),
+    ).toBe(false);
+
+    expect(resendSendMock).toHaveBeenCalledTimes(1);
+    const [message, options] = resendSendMock.mock.calls[0];
+    expect(message.subject).toBe(
+      "Convex Storage backup completed with failures",
+    );
+    expect(options).toEqual({
+      idempotencyKey: "convex-storage-backup-failure-run_test_detailed",
+    });
+  });
+
+  it("sends nothing when an earlier attempt fails and a retry succeeds", async () => {
+    const firstAttempt = createFailureAlertContext({
+      runId: "run_test_retry",
+      attemptNumber: 1,
+      maxAttempts: 2,
+    });
+    expect(firstAttempt.isFinalAttempt).toBe(false);
+    expect(
+      await firstAttempt.sendDetailed({
+        deployment: "hardy-alligator-227",
+        failedBlobs,
+        runId: "run_test_retry",
+      }),
+    ).toBe(false);
+    expect(
+      await firstAttempt.sendGeneric({
+        message: "1 Convex Storage blob(s) failed",
+        runId: "run_test_retry",
+      }),
+    ).toBe(false);
+    // A successful retry returns without calling an alert path.
+    expect(resendSendMock).not.toHaveBeenCalled();
+  });
+
+  it("sends one generic alert with the run idempotency key on final failure", async () => {
+    const alerts = createFailureAlertContext({
+      runId: "run_test_generic",
+      attemptNumber: 2,
+      maxAttempts: 2,
+    });
+
+    expect(
+      await alerts.sendGeneric({
+        message: "NoSuchBucket",
+        runId: "run_test_generic",
+      }),
+    ).toBe(true);
+    expect(
+      await alerts.sendGeneric({
+        message: "duplicate outer catch",
+        runId: "run_test_generic",
+      }),
+    ).toBe(false);
+
+    expect(resendSendMock).toHaveBeenCalledTimes(1);
+    const [message, options] = resendSendMock.mock.calls[0];
+    expect(message.subject).toBe("Convex Storage backup FAILED");
+    expect(options).toEqual({
+      idempotencyKey: "convex-storage-backup-failure-run_test_generic",
+    });
   });
 });
 
