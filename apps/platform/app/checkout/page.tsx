@@ -62,8 +62,10 @@ function CheckoutContent(): React.JSX.Element {
       ? oneOnOneInventory === 0
       : mentorshipType === "group"
         ? groupInventory === 0
-        : Boolean(publicInstructor?.isCompletelySoldOut) ||
-          (oneOnOneInventory === 0 && (!offers.group || groupInventory === 0)));
+        : !(
+            (Boolean(offers.oneOnOne) && oneOnOneInventory > 0) ||
+            (Boolean(offers.group) && groupInventory > 0)
+          ));
 
   const offerEntries: Array<[string, string]> = [];
   if (!selectedOfferSoldOut) {
