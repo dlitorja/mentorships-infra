@@ -147,7 +147,7 @@ export function InstructorCarousel(): React.JSX.Element {
                   ) : null}
 
                   <div className='mt-4 flex flex-wrap items-center gap-2'>
-                    {!soldOut && !unavailable && offerUrl && priceLabel ? (
+                    {!soldOut && !unavailable && instructor.useKajabiCheckout === true && offerUrl && priceLabel ? (
                       <Button asChild size='sm' className='bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold'>
                         <Link href={offerUrl} target='_blank' rel='noopener noreferrer'>
                           {getPurchaseButtonLabel(billingInterval)}

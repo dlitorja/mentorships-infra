@@ -41,8 +41,12 @@ function CheckoutContent(): React.JSX.Element {
   const { data: publicInstructor } = useInstructorBySlug(instructorSlug);
   const offers = instructorSlug
     ? resolveKajabiOffers(instructorSlug, {
-        oneOnOne: publicInstructor?.kajabiCheckoutUrlOneOnOne,
-        group: publicInstructor?.kajabiCheckoutUrlGroup,
+        oneOnOne:
+          publicInstructor?.kajabiCheckoutUrlOneOnOne ??
+          instructorData?.kajabiCheckoutUrlOneOnOne,
+        group:
+          publicInstructor?.kajabiCheckoutUrlGroup ??
+          instructorData?.kajabiCheckoutUrlGroup,
       })
     : {};
 
@@ -55,8 +59,12 @@ function CheckoutContent(): React.JSX.Element {
     Boolean(instructorSlug) &&
     !isLoadingInstructor &&
     instructorData === null;
-  const oneOnOneInventory = publicInstructor?.oneOnOneInventory ?? 0;
-  const groupInventory = publicInstructor?.groupInventory ?? 0;
+  const oneOnOneInventory =
+    instructorData?.oneOnOneInventory ??
+    publicInstructor?.oneOnOneInventory ??
+    0;
+  const groupInventory =
+    instructorData?.groupInventory ?? publicInstructor?.groupInventory ?? 0;
   const selectedOfferSoldOut =
     Boolean(instructorSlug) &&
     !isLoadingInstructor &&

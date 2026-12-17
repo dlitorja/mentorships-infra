@@ -37,6 +37,7 @@ export type PublicInstructorListItem = {
   createdAt?: number;
   deletedAt?: number;
   isCompletelySoldOut?: boolean;
+  useKajabiCheckout?: boolean;
 };
 
 export type PublicInstructorProfile = PublicInstructorListItem & {

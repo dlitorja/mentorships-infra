@@ -151,6 +151,7 @@ export function InstructorCarousel(): React.JSX.Element | null {
                   })()}
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     {instructor.available !== false &&
+                      instructor.useKajabiCheckout === true &&
                       !instructor.isCompletelySoldOut &&
                       (instructor.oneOnOneInventory ?? 0) > 0 &&
                       KAJABI_ONE_ON_ONE_CHECKOUT_URLS[instructor.slug ?? ""] &&

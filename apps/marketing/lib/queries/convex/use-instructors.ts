@@ -45,6 +45,7 @@ export type PublicInstructor = {
   isCompletelySoldOut?: boolean;
   oneOnOneInventory?: number;
   groupInventory?: number;
+  useKajabiCheckout?: boolean;
 };
 
 export type PublicTestimonial = {
@@ -303,7 +304,10 @@ export function normalizeInstructorList(rows: InstructorWithStats[] | undefined)
  * Active public products for the landing/listing cards so price comes from
  * the same Convex products table as the profile page.
  */
-export function usePublicActiveProducts() {
+export function usePublicActiveProducts(): {
+  data: PublicProduct[];
+  isLoading: boolean;
+} {
   const query = useQuery({
     ...convexQuery(api.products.getPublicActiveProducts, {}),
   });

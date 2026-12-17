@@ -38,7 +38,7 @@ export function selectPublicOneOnOneProduct(
   products: PublicProduct[] | undefined,
   instructorId?: string
 ): PublicProduct | undefined {
-  const isTestPack = (title: string) => {
+  const isTestPack = (title: string): boolean => {
     const n = (title ?? "").trim().toLowerCase();
     return (/\btest\b/.test(n) && /\bpack\b/.test(n)) || /\bsmoke\s+pack\b/.test(n);
   };
