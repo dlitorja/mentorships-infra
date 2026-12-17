@@ -201,7 +201,8 @@ const instructorData: InstructorSeedData[] = [
       },
     ],
     studentResults: [],
-    pricing: { oneOnOne: 600, group: 250 },
+    // Group mentorship retired 2026-12-17: no live Kajabi group offer.
+    pricing: { oneOnOne: 600 },
   },
   {
     name: "Amanda Kiefer",

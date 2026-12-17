@@ -55,8 +55,6 @@ export interface Instructor {
   }[];
 }
 
-const KAJABI_PLACEHOLDER = "https://huckleberryart.kajabi.com/offers/REPLACE_ME";
-
 const TEST_INSTRUCTOR_SLUG = process.env.NEXT_PUBLIC_TEST_INSTRUCTOR_WAITLIST_SLUG || "test-instructor-waitlist";
 
 const testInstructors: Instructor[] = [
@@ -284,18 +282,12 @@ background: ["Gaming", "Indie"],
       "/instructors/rakasa/mentee-before-after/mentee-success-1.jpg",
       "/instructors/rakasa/mentee-before-after/mentee-success-2.jpg",
     ],
-    pricing: { oneOnOne: 600, group: 250 },
+    pricing: { oneOnOne: 600 },
     offers: [
       {
         kind: "oneOnOne",
         label: "Buy 1-on-1 mentorship",
         url: "https://home.huckleberry.art/offers/GgkFAbpC/checkout",
-      },
-      {
-        kind: "group",
-        label: "Buy group mentorship",
-        url: `${KAJABI_PLACEHOLDER}?instructor=rakasa&type=group`,
-        active: false, // Placeholder URL - hide until real URL is available
       },
     ],
     testimonials: [

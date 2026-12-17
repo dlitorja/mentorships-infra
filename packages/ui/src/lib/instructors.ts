@@ -183,7 +183,6 @@ export const mockInstructors: Instructor[] = [
     ],
     pricing: {
       oneOnOne: 600,
-      group: 250,
     },
     socialLinks: {
       instagram: "https://www.instagram.com/rakasa_art",
