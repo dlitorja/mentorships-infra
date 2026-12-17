@@ -2,6 +2,7 @@ import { logger, schedules } from "@trigger.dev/sdk";
 import {
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -125,6 +126,23 @@ async function headObject(
     const status = (error as { $metadata?: { httpStatusCode?: number } })
       .$metadata?.httpStatusCode;
     if (status === 404) return { exists: false };
+    // Backblaze B2's S3 endpoint returns 403 (with no XML body, so the
+    // SDK surfaces it as UnknownError) for HEAD on a missing key even
+    // when the key has listFiles. Confirm absence with a narrow list
+    // before treating the 403 as "not backed up yet"; a 403 on an
+    // object that does exist is still a real error.
+    if (status === 403) {
+      try {
+        const listed = await client.send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 })
+        );
+        if (!(listed.Contents ?? []).some((object) => object.Key === key)) {
+          return { exists: false };
+        }
+      } catch {
+        // Fall through and surface the original HEAD error.
+      }
+    }
     throw error;
   }
 }
@@ -155,32 +173,121 @@ async function readLatestManifest(
   }
 }
 
-async function sendAlert(subject: string, html: string): Promise<void> {
+/**
+ * Retryable task attempts should not each email a failure alert. Only the
+ * final attempt is terminal for the run; a successful retry should produce
+ * no failure email at all.
+ */
+export function shouldSendFailureAlert(
+  attemptNumber: number,
+  maxAttempts: number | undefined
+): boolean {
+  return attemptNumber >= (maxAttempts ?? 1);
+}
+
+async function sendAlert(
+  subject: string,
+  html: string,
+  idempotencyKey?: string
+): Promise<boolean> {
   const to =
     process.env.CONVEX_STORAGE_BACKUP_ALERT_EMAIL?.trim() ||
     process.env.CONVEX_BACKUP_ALERT_EMAIL?.trim();
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  if (!to || !apiKey) return;
+  if (!to || !apiKey) return false;
 
   try {
     const resend = new Resend(apiKey);
-    const result = await resend.emails.send({
-      from: resolveFrom("transactional") || "noreply@mentorships.example.com",
-      to,
-      subject,
-      headers: { "X-Email-Kind": "transactional" },
-      html,
-    });
+    const result = await resend.emails.send(
+      {
+        from: resolveFrom("transactional") || "noreply@mentorships.example.com",
+        to,
+        subject,
+        headers: { "X-Email-Kind": "transactional" },
+        html,
+      },
+      idempotencyKey ? { idempotencyKey } : undefined
+    );
     if (result.error) {
       logger.error("Convex Storage alert email was rejected", {
         error: result.error.message ?? String(result.error),
       });
+      return false;
     }
+    return true;
   } catch (error) {
     logger.error("Convex Storage alert email failed", {
       error: error instanceof Error ? error.message : String(error),
     });
+    return false;
   }
+}
+
+export interface FailureAlertContext {
+  isFinalAttempt: boolean;
+  sendDetailed: (input: {
+    deployment: string;
+    failedBlobs: ReadonlyArray<{ storageId: string; error: string }>;
+    runId: string;
+  }) => Promise<boolean>;
+  sendGeneric: (input: {
+    message: string;
+    runId: string;
+  }) => Promise<boolean>;
+}
+
+/**
+ * Task-level failure alert state machine. Retry attempts are silent except
+ * the final attempt; within the final attempt the detailed blob-failure
+ * email and the generic outer-catch email share one idempotency key and at
+ * most one successful send is made.
+ */
+export function createFailureAlertContext(args: {
+  runId: string;
+  attemptNumber: number;
+  maxAttempts: number | undefined;
+}): FailureAlertContext {
+  const isFinalAttempt = shouldSendFailureAlert(
+    args.attemptNumber,
+    args.maxAttempts
+  );
+  const failureAlertKey = `convex-storage-backup-failure-${args.runId}`;
+  let failureAlertSent = false;
+
+  const sendOnce = async (subject: string, html: string): Promise<boolean> => {
+    if (!isFinalAttempt || failureAlertSent) return false;
+    failureAlertSent = await sendAlert(subject, html, failureAlertKey);
+    return failureAlertSent;
+  };
+
+  return {
+    isFinalAttempt,
+    sendDetailed: ({ deployment, failedBlobs, runId }) =>
+      sendOnce(
+        "Convex Storage backup completed with failures",
+        `<h2>${failedBlobs.length} blob(s) failed</h2>
+         <p>Deployment: <code>${deployment}</code></p>
+         <p>${failedBlobs
+           .slice(0, 20)
+           .map(
+             (failure) =>
+               `<code>${failure.storageId}</code>: ${failure.error.replace(
+                 /[<>&]/g,
+                 ""
+               )}`
+           )
+           .join("<br/>")}</p>
+         <p>Run: <code>${runId}</code></p>`
+      ),
+    sendGeneric: ({ message, runId }) =>
+      sendOnce(
+        "Convex Storage backup FAILED",
+        `<h2>Convex Storage backup failed</h2>
+         <p>Run: <code>${runId}</code></p>
+         <p>${message.replace(/[<>&]/g, "")}</p>
+         <p>Previous B2 copies are unchanged.</p>`
+      ),
+  };
 }
 
 function usageHtml(
@@ -217,6 +324,14 @@ export const convexStorageBackup = schedules.task({
   run: async (payload, { ctx }) => {
     const scheduledAt = new Date(payload.timestamp).toISOString();
     logger.info("Starting Convex Storage → B2 sync", { scheduledAt });
+
+    // One logical failure notification per run: detailed inner alert for
+    // blob failures, generic outer handler only if no alert was sent yet.
+    const failureAlerts = createFailureAlertContext({
+      runId: ctx.run.id,
+      attemptNumber: ctx.attempt.number,
+      maxAttempts: ctx.run.maxAttempts,
+    });
 
     let workDir: string | undefined;
     try {
@@ -348,22 +463,11 @@ export const convexStorageBackup = schedules.task({
       });
 
       if (failedBlobs.length > 0) {
-        await sendAlert(
-          "Convex Storage backup completed with failures",
-          `<h2>${failedBlobs.length} blob(s) failed</h2>
-           <p>Deployment: <code>${deployment}</code></p>
-           <p>${failedBlobs
-             .slice(0, 20)
-             .map(
-               (failure) =>
-                 `<code>${failure.storageId}</code>: ${failure.error.replace(
-                   /[<>&]/g,
-                   ""
-                 )}`
-             )
-             .join("<br/>")}</p>
-           <p>Run: <code>${ctx.run.id}</code></p>`
-        );
+        await failureAlerts.sendDetailed({
+          deployment,
+          failedBlobs,
+          runId: ctx.run.id,
+        });
         throw new Error(
           `${failedBlobs.length} Convex Storage blob(s) failed; manifest written to ${keys.jsonKey}`
         );
@@ -385,13 +489,10 @@ export const convexStorageBackup = schedules.task({
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error("Convex Storage backup failed", { error: message });
-      await sendAlert(
-        "Convex Storage backup FAILED",
-        `<h2>Convex Storage backup failed</h2>
-         <p>Run: <code>${ctx.run.id}</code></p>
-         <p>${message.replace(/[<>&]/g, "")}</p>
-         <p>Previous B2 copies are unchanged.</p>`
-      );
+      await failureAlerts.sendGeneric({
+        message,
+        runId: ctx.run.id,
+      });
       throw error;
     } finally {
       if (workDir) {
