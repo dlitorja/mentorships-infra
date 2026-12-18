@@ -2296,6 +2296,55 @@ ssh supabase.sh agents
 Reference: https://supabase.sh
 <!-- SUPABASE SSH DOCS END -->
 
+<!-- FIRECRAWL LOCAL START -->
+# Firecrawl Local (default free research lane)
+
+Use Firecrawl Local for ad-hoc public-web research and page capture. The Rust
+binary is installed outside the repo at `/home/sprite/.cargo/bin/firecrawl-local`
+(`v0.1.1` on current Sprites; not a repo dependency, so forks from older
+checkpoints may need the coordinator to copy it in first).
+
+Keyless search uses Firecrawl Cloud's search index without an API key
+(rate-limited — keep queries minimal):
+
+```bash
+env -u FIRECRAWL_API_KEY /home/sprite/.cargo/bin/firecrawl-local search "Firecrawl Local keyless search changelog"
+```
+
+Local-only scrape fetches and renders on this machine. `FIRECRAWL_CLOUD=off`
+disables cloud fallback; no API key is needed or injected:
+
+```bash
+env -u FIRECRAWL_API_KEY FIRECRAWL_CLOUD=off \
+  /home/sprite/.cargo/bin/firecrawl-local scrape https://example.com --markdown
+```
+
+Omit `--markdown` for the Firecrawl-shaped JSON envelope and verify the source:
+
+```bash
+env -u FIRECRAWL_API_KEY FIRECRAWL_CLOUD=off \
+  /home/sprite/.cargo/bin/firecrawl-local scrape https://example.com \
+  | jq '{success, source: .data.source, status: .data.metadata.statusCode}'
+# expected: {"success": true, "source": "local", "status": 200}
+```
+
+The same binary also supports local `crawl` and `map`. Keyless search reports
+`source: "firecrawl-cloud"` because there is no local search index; local
+scrape/crawl/map with `FIRECRAWL_CLOUD=off` must report `data.source: "local"`.
+
+Caveats:
+
+- Never inject, configure, or commit a Firecrawl cloud API key for this lane.
+  Never print keys, tokens, or auth headers.
+- Do not use cloud fallback as evidence for a local scrape; keep
+  `FIRECRAWL_CLOUD=off` set for local-only work.
+- Keyless search is rate-limited and goes to Firecrawl Cloud by design. If it
+  is rate-limited, stop and retry later rather than adding a key.
+- Bot-protected or JavaScript-heavy pages may need the local browser; use
+  `--browser` options or `--public-only` for untrusted URLs. Cloud fallback
+  requires explicit operator approval and the relevant Cloud setup.
+<!-- FIRECRAWL LOCAL END -->
+
 <!-- convex-ai-start -->
 
 This project uses [Convex](https://convex.dev) as its backend.
