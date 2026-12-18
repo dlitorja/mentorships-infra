@@ -1,0 +1,1012 @@
+import { describe, expect, it } from "vitest";
+import {
+  auditPurchaseEmails,
+  buildPublicCheckoutReadPlan,
+  parsePublicCheckoutAvailabilityResponse,
+  resolveStoredLimits,
+  runWebhookInventoryShadow,
+  type PublicCheckoutAvailabilitySnapshot,
+  type ShadowTargetState,
+  type WebhookInventoryShadowResult,
+  type WebhookShadowEventOutcome,
+  type WebhookShadowInput,
+} from "./kajabiWebhookInventoryShadow";
+import { resolveOfferMappings, targetKey } from "./kajabiInventoryShadow";
+import fixtureJson from "./fixtures/kajabiWebhookInventoryShadow.fixture.json";
+
+const fixture = fixtureJson as unknown as WebhookShadowInput;
+
+function targetFor(
+  result: WebhookInventoryShadowResult,
+  slug: string,
+  type: "one-on-one" | "group" = "one-on-one",
+): ShadowTargetState {
+  const target = result.ledger.targets.find(
+    (row) => row.instructorSlug === slug && row.mentorshipType === type,
+  );
+  if (!target) throw new Error(`Missing target ${slug}/${type}`);
+  return target;
+}
+
+function outcomeFor(
+  result: WebhookInventoryShadowResult,
+  eventId: string,
+  occurrence = 0,
+): WebhookShadowEventOutcome {
+  const matches = result.ledger.outcomes.filter((o) => o.eventId === eventId);
+  const outcome = matches[occurrence];
+  if (!outcome) throw new Error(`Missing outcome ${eventId}#${occurrence}`);
+  return outcome;
+}
+
+function makeInput(overrides: Partial<WebhookShadowInput>): WebhookShadowInput {
+  const slug = "instructor-a";
+  const token = "tokenAAA";
+  return {
+    instructors: [
+      {
+        slug,
+        storedLimit: 2,
+        platformSpots: 2,
+        platformVisible: true,
+        publicOfferLinks: [
+          {
+            mentorshipType: "one-on-one",
+            url: `https://home.huckleberry.art/offers/${token}/checkout`,
+            billingModel: "one_time",
+          },
+        ],
+      },
+    ],
+    crosswalks: [
+      {
+        kajabiOfferId: "9000000901",
+        publicOfferToken: token,
+        instructorSlug: slug,
+        mentorshipType: "one-on-one",
+        billingModel: "one_time",
+        verification: "synthetic_fixture",
+      },
+    ],
+    mappings: [],
+    storedLimits: [
+      {
+        instructorSlug: slug,
+        mentorshipType: "one-on-one",
+        storedLimit: 2,
+        source: "fixture_synthetic",
+        effectiveAt: "2026-12-10T00:00:00Z",
+        canonicalOfferId: "9000000901",
+      },
+    ],
+    events: [],
+    ...overrides,
+  };
+}
+
+describe("webhook-led 15-instructor shadow fixture", () => {
+  const result = runWebhookInventoryShadow(fixture);
+
+  it("is fixture-only, dry-run and alert-only with zero writes or live sends", () => {
+    expect(result.fixtureOnly).toBe(true);
+    expect(result.dryRun).toBe(true);
+    expect(result.safety).toEqual({
+      platformWrites: 0,
+      kajabiWrites: 0,
+      liveNotifications: 0,
+      networkCalls: 0,
+      dryRunOnly: true,
+    });
+    expect(result.ledger.outcomes).toHaveLength(33);
+    expect(
+      result.ledger.outcomes.every(
+        (o) =>
+          o.dryRun === true &&
+          o.wrotePlatform === false &&
+          o.wroteKajabi === false,
+      ),
+    ).toBe(true);
+    expect(result.alertLog.mode).toBe("dry_run_shadow_only");
+    expect(result.alertLog.delivered).toBe(false);
+    expect(result.alertLog.liveSends).toBe(0);
+    expect(result.alertLog.entries).toHaveLength(result.alerts.length);
+    expect(alertsHaveNoLiveSend(result)).toBe(true);
+  });
+
+  it("covers all 15 public instructors, canonical mapping and stored limits", () => {
+    expect(result.ledger.targets).toHaveLength(15);
+    expect(result.mappingCoverage).toEqual({
+      targets: 15,
+      canonicalNumericResolved: 15,
+      highConfidence: 15,
+      mediumConfidence: 0,
+      lowConfidence: 0,
+      missingOrConflict: 0,
+    });
+    expect(result.storedLimitCoverage).toMatchObject({
+      resolved: 15,
+      missing: 0,
+    });
+    expect(result.storedLimitCoverage.flags).toEqual([
+      expect.objectContaining({
+        target: "amanda-kiefer|one-on-one",
+        flag: "stored_limit_superseded_snapshot",
+      }),
+    ]);
+    const neil = targetFor(result, "neil-gray");
+    expect(neil.canonicalOfferId).toBe("2149759054");
+    expect(neil.publicOfferToken).toBe("ADNkiMXF");
+    expect(neil.storedLimit).toBe(3);
+    expect(neil.sold).toBe(2);
+    expect(neil.remaining).toBe(1);
+  });
+
+  it("matches expected ledger counts for normal, duplicate, refund, cancel, subscription and manual rows", () => {
+    const expected: Array<[string, number, number, number | null]> = [
+      ["amanda-kiefer", 1, 2, 2], // [slug, sold, remaining, platformSpots]
+      ["andrea-sipl", 1, 1, 1],
+      ["ash-kirk", 1, 7, 7],
+      ["cameron-nissen", 0, 4, 4],
+      ["cedarcia", 1, 0, 0],
+      ["daniel-new", 1, 0, 0],
+      ["jeszika-le-vye", 2, -1, 0],
+      ["jordan-jardine", 0, 2, 2],
+      ["keven-mallqui", 1, 2, 2],
+      ["kimea-zizzari", 2, 0, 0],
+      ["neil-gray", 2, 1, 1],
+      ["nino-vecia", 1, 2, 3],
+      ["oliver-titley", 1, 3, 3],
+      ["rakasa", 1, 1, 1],
+      ["sawyer-lee", 1, 0, 0],
+    ];
+    for (const [slug, sold, remaining, platformSpots] of expected) {
+      const target = targetFor(result, slug);
+      expect(target.sold).toBe(sold);
+      expect(target.remaining).toBe(remaining);
+      expect(target.platformSpots).toBe(platformSpots);
+      expect(target.drift).toBe(
+        platformSpots !== null && remaining !== null
+          ? platformSpots - remaining
+          : null,
+      );
+    }
+    expect(targetFor(result, "jeszika-le-vye").flags).toEqual(
+      expect.arrayContaining(["negative_remaining", "oversold_beyond_limit"]),
+    );
+    expect(targetFor(result, "oliver-titley").storedLimit).toBe(4);
+  });
+
+  it("collapses duplicate events and purchase identities with explicit idempotency outcomes", () => {
+    const first = outcomeFor(result, "fx-amanda-e1", 0);
+    expect(first).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_decrement",
+      soldBefore: 0,
+      soldAfter: 1,
+      remainingAfter: 2,
+    });
+    const replay = outcomeFor(result, "fx-amanda-e1", 1);
+    expect(replay.status).toBe("duplicate_ignored");
+    expect(replay.flags).toContain("duplicate_event_delivery");
+    const duplicateType = outcomeFor(result, "fx-amanda-e2");
+    expect(duplicateType.status).toBe("duplicate_ignored");
+    expect(duplicateType.simulatedPlatformAction).toBe("would_skip_duplicate");
+    expect(duplicateType.flags).toContain("duplicate_purchase_event_collapsed");
+  });
+
+  it("handles subscription renewals, full refunds, cancellations, partial refunds and orphans", () => {
+    expect(outcomeFor(result, "fx-ash-e2")).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_renewal",
+    });
+    expect(outcomeFor(result, "fx-ash-e2").flags).toContain(
+      "subscription_renewal_collapsed",
+    );
+    expect(outcomeFor(result, "fx-ash-orphan-refund")).toMatchObject({
+      status: "orphan_flagged",
+      simulatedPlatformAction: "would_skip_flagged",
+    });
+    expect(outcomeFor(result, "fx-ash-orphan-refund").flags).toContain(
+      "orphan_refund",
+    );
+
+    const refund = outcomeFor(result, "fx-cameron-refund");
+    expect(refund).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_increment",
+      soldBefore: 1,
+      soldAfter: 0,
+      remainingAfter: 4,
+    });
+    expect(refund.flags).toEqual(
+      expect.arrayContaining([
+        "refund_matched_to_purchase",
+        "refund_released_seat",
+      ]),
+    );
+    expect(outcomeFor(result, "fx-cameron-refund-dup").flags).toContain(
+      "duplicate_refund_id_ignored",
+    );
+    expect(outcomeFor(result, "fx-cameron-refund-dup").status).toBe(
+      "duplicate_ignored",
+    );
+
+    expect(outcomeFor(result, "fx-jordan-cancel")).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_increment",
+      soldBefore: 1,
+      soldAfter: 0,
+      remainingAfter: 2,
+    });
+    expect(outcomeFor(result, "fx-jordan-cancel").flags).toContain(
+      "cancel_released_seat",
+    );
+    expect(outcomeFor(result, "fx-jordan-cancel-dup").flags).toContain(
+      "duplicate_cancel_id_ignored",
+    );
+
+    const partial = outcomeFor(result, "fx-rakasa-partial-refund");
+    expect(partial.status).toBe("flagged_no_change");
+    expect(partial.soldAfter).toBe(1);
+    expect(partial.flags).toEqual(
+      expect.arrayContaining([
+        "partial_refund_requires_manual_review",
+        "partial_refund_no_inventory_change",
+      ]),
+    );
+  });
+
+  it("handles manual limit/correction idempotency and oversold simulation", () => {
+    const limit = outcomeFor(result, "fx-oliver-limit1");
+    expect(limit).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_update_limit_state",
+      remainingAfter: 3,
+    });
+    expect(limit.flags).toContain("manual_limit_changed");
+    expect(outcomeFor(result, "fx-oliver-limit-dup").flags).toContain(
+      "duplicate_limit_adjustment_id_ignored",
+    );
+
+    const correction = outcomeFor(result, "fx-kimea-corr1");
+    expect(correction).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_update_sold_state",
+      soldBefore: 1,
+      soldAfter: 2,
+      remainingAfter: 0,
+    });
+    expect(correction.flags).toContain("manual_sold_correction");
+    expect(outcomeFor(result, "fx-kimea-corr-dup").flags).toContain(
+      "duplicate_correction_id_ignored",
+    );
+
+    const oversold = outcomeFor(result, "fx-jeszika-e1");
+    expect(oversold).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_reject_insufficient",
+      soldBefore: 0,
+      soldAfter: 2,
+      remainingAfter: -1,
+    });
+    expect(oversold.flags).toEqual(
+      expect.arrayContaining([
+        "order_created_treated_as_paid_assumption",
+        "oversold_beyond_limit",
+        "webhook_would_reject_insufficient_inventory",
+      ]),
+    );
+    expect(outcomeFor(result, "fx-unmapped-1").status).toBe("unmapped_offer");
+    expect(outcomeFor(result, "fx-unmapped-1").flags).toContain(
+      "unmapped_offer_mapping",
+    );
+  });
+
+  it("audits public checkout availability without network calls", () => {
+    expect(result.publicAvailability.coverage).toEqual({
+      expectedTargets: 15,
+      matched: 14,
+      drift: 3,
+      statusMismatch: 2,
+      missing: 1,
+      unmatched: 1,
+    });
+    expect(result.publicAvailability.unmatched).toEqual([
+      expect.objectContaining({
+        instructorSlug: "amanda-kiefer",
+        offerToken: "unknownPublicToken",
+      }),
+    ]);
+    expect(result.publicAvailability.missing).toEqual([
+      expect.objectContaining({
+        instructorSlug: "rakasa",
+        flags: ["public_checkout_missing"],
+      }),
+    ]);
+    const nino = result.publicAvailability.rows.find(
+      (row) => row.instructorSlug === "nino-vecia",
+    );
+    expect(nino).toMatchObject({
+      publicStatus: "sold_out",
+      publicRemaining: 3,
+      expectedRemaining: 2,
+      remainingDelta: 1,
+      flags: expect.arrayContaining([
+        "public_checkout_remaining_drift",
+        "public_checkout_status_mismatch",
+      ]),
+    });
+  });
+
+  it("audits purchase-email evidence and explicitly preserves field gaps", () => {
+    expect(result.emailAudit).toMatchObject({
+      totalEmails: 10,
+      parsedEmails: 9,
+      skippedEmails: 1,
+      matchedEmails: 7,
+      unmatchedEmails: 2,
+      duplicatePurchaseIds: 1,
+      conflictEmails: 2,
+    });
+    expect(result.emailAudit.fieldCoverage).toMatchObject({
+      subject: 10,
+      offerTitle: 9,
+      kajabiPurchaseId: 8,
+      kajabiContactId: 9,
+      offerNumericId: 0,
+      transactionId: 0,
+      refundOrCancelStatus: 0,
+      subscriptionId: 0,
+    });
+    expect(result.emailAudit.notAvailableFromEmail).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("numeric Kajabi offer ID"),
+        expect.stringContaining("refund, partial refund, cancellation"),
+        expect.stringContaining("subscription id"),
+      ]),
+    );
+    const kevenEmails = result.emailAudit.rows.filter((row) =>
+      row.resendEmailId.startsWith("fx-email-keven-"),
+    );
+    expect(kevenEmails.every((row) => row.matchStatus === "matched")).toBe(
+      true,
+    );
+    expect(
+      kevenEmails.every((row) =>
+        row.flags.includes("email_conflict_duplicate_purchase_id"),
+      ),
+    ).toBe(true);
+  });
+
+  it("builds alert-only dry-run payloads and log entries with no live delivery", () => {
+    expect(result.alerts).toHaveLength(14);
+    const types = result.alerts.reduce<Record<string, number>>((acc, alert) => {
+      acc[alert.alertType] = (acc[alert.alertType] ?? 0) + 1;
+      return acc;
+    }, {});
+    expect(types).toEqual({
+      kajabi_inventory_drift: 2,
+      kajabi_public_checkout_drift: 3,
+      kajabi_ledger_event_anomaly: 4,
+      kajabi_email_audit_exception: 5,
+    });
+    expect(
+      result.alerts.find(
+        (a) =>
+          a.alertType === "kajabi_inventory_drift" &&
+          a.instructorSlug === "jeszika-le-vye",
+      ),
+    ).toMatchObject({
+      severity: "critical",
+      dryRun: true,
+      deliveryMode: "dry_run",
+      liveSend: false,
+      recommendedAction: "review_only_no_write",
+      expectedRemaining: -1,
+      platformSpots: 0,
+      driftAmount: 1,
+    });
+    expect(
+      result.alerts.find(
+        (a) =>
+          a.alertType === "kajabi_inventory_drift" &&
+          a.instructorSlug === "nino-vecia",
+      )?.severity,
+    ).toBe("warning");
+    expect(new Set(result.alerts.map((a) => a.dedupeKey)).size).toBe(
+      result.alerts.length,
+    );
+    // PII-minimized output: fixture input hashes are not copied into results.
+    expect(JSON.stringify(result)).not.toContain("hash_student_");
+    expect(JSON.stringify(result)).not.toContain("buyer@");
+  });
+});
+
+function alertsHaveNoLiveSend(result: WebhookInventoryShadowResult): boolean {
+  return result.alerts.every(
+    (alert) =>
+      alert.dryRun === true &&
+      alert.deliveryMode === "dry_run" &&
+      alert.liveSend === false &&
+      alert.recommendedAction === "review_only_no_write",
+  );
+}
+
+describe("stored limit resolution", () => {
+  it("selects latest effective snapshot and flags superseded/conflicting/invalid rows", () => {
+    const base = makeInput({});
+    const resolution = resolveOfferMappings(base);
+    const resolved = resolveStoredLimits(base.instructors, [
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        storedLimit: 5,
+        source: "manual_config_snapshot",
+        effectiveAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        storedLimit: 3,
+        source: "manual_config_snapshot",
+        effectiveAt: "2026-12-10T00:00:00Z",
+        canonicalOfferId: "9000000901",
+      },
+      {
+        instructorSlug: "other",
+        mentorshipType: "one-on-one",
+        storedLimit: -1,
+        source: "fixture_synthetic",
+        effectiveAt: "2026-12-10T00:00:00Z",
+      },
+    ], resolution);
+    expect(
+      resolved.byTarget.get(targetKey("instructor-a", "one-on-one")),
+    ).toMatchObject({
+      storedLimit: 3,
+      source: "manual_config_snapshot",
+      confidence: "high",
+    });
+    expect(resolved.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: "instructor-a|one-on-one",
+          flag: "stored_limit_superseded_snapshot",
+        }),
+        expect.objectContaining({
+          flag: "stored_limit_negative_or_non_integer",
+        }),
+      ]),
+    );
+  });
+
+  it("marks conflicting same-timestamp snapshots unusable and rejects canonical mismatch", () => {
+    const base = makeInput({});
+    const resolution = resolveOfferMappings(base);
+    const conflicting = resolveStoredLimits(base.instructors, [
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        storedLimit: 2,
+        source: "manual_config_snapshot",
+        effectiveAt: "2026-12-10T00:00:00Z",
+      },
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        storedLimit: 4,
+        source: "manual_config_snapshot",
+        effectiveAt: "2026-12-10T00:00:00Z",
+      },
+    ], resolution);
+    expect(
+      conflicting.byTarget.get(targetKey("instructor-a", "one-on-one"))
+        ?.storedLimit,
+    ).toBeNull();
+    expect(conflicting.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "stored_limit_conflicting_snapshots" }),
+      ]),
+    );
+
+    const mismatch = resolveStoredLimits(base.instructors, [
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        storedLimit: 2,
+        source: "manual_config_snapshot",
+        effectiveAt: "2026-12-10T00:00:00Z",
+        canonicalOfferId: "wrong-id",
+      },
+    ], resolution);
+    expect(mismatch.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "stored_limit_offer_mismatch" }),
+      ]),
+    );
+  });
+});
+
+describe("purchase identity and manual edge cases", () => {
+  it("dedupes transaction/payment aliases across event types and links aliases", () => {
+    const input = makeInput({
+      events: [
+        {
+          kind: "purchase",
+          eventId: "e1",
+          offerRef: "tokenAAA",
+          transactionId: "tx-1",
+          paymentTransactionId: "pay-1",
+          rawEventType: "purchase.created",
+        },
+        {
+          kind: "purchase",
+          eventId: "e2",
+          offerRef: "tokenAAA",
+          paymentTransactionId: "pay-1",
+          rawEventType: "payment.succeeded",
+        },
+      ],
+    });
+    const result = runWebhookInventoryShadow(input);
+    expect(targetFor(result, "instructor-a").sold).toBe(1);
+    expect(outcomeFor(result, "e1").status).toBe("applied");
+    expect(outcomeFor(result, "e2")).toMatchObject({
+      status: "duplicate_ignored",
+      simulatedPlatformAction: "would_skip_duplicate",
+    });
+    expect(outcomeFor(result, "e2").flags).toContain(
+      "duplicate_purchase_event_collapsed",
+    );
+  });
+
+  it("flags conflicting target/quantity and exact event-id payload conflicts", () => {
+    const input = makeInput({
+      instructors: [
+        {
+          slug: "instructor-a",
+          storedLimit: 2,
+          platformSpots: 2,
+          platformVisible: true,
+        },
+        {
+          slug: "instructor-b",
+          storedLimit: 2,
+          platformSpots: 2,
+          platformVisible: true,
+        },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000901",
+          publicOfferToken: "tokenAAA",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "9000000902",
+          publicOfferToken: "tokenBBB",
+          instructorSlug: "instructor-b",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+      events: [
+        {
+          kind: "purchase",
+          eventId: "e1",
+          offerRef: "tokenAAA",
+          transactionId: "tx-1",
+          quantity: 1,
+        },
+        {
+          kind: "purchase",
+          eventId: "e2",
+          offerRef: "tokenBBB",
+          transactionId: "tx-1",
+          quantity: 1,
+        },
+        {
+          kind: "purchase",
+          eventId: "e3",
+          offerRef: "tokenAAA",
+          transactionId: "tx-1",
+          quantity: 2,
+        },
+        {
+          kind: "purchase",
+          eventId: "e1",
+          offerRef: "tokenAAA",
+          transactionId: "tx-1",
+          quantity: 2,
+        },
+      ],
+    });
+    const result = runWebhookInventoryShadow(input);
+    expect(outcomeFor(result, "e1", 0).status).toBe("applied");
+    expect(outcomeFor(result, "e2").flags).toContain(
+      "duplicate_purchase_target_mismatch",
+    );
+    expect(outcomeFor(result, "e3").flags).toContain(
+      "duplicate_purchase_quantity_mismatch",
+    );
+    expect(outcomeFor(result, "e1", 1).status).toBe("conflict_ignored");
+    expect(outcomeFor(result, "e1", 1).flags).toContain(
+      "event_id_payload_conflict",
+    );
+    expect(targetFor(result, "instructor-a").sold).toBe(1);
+    expect(targetFor(result, "instructor-b").sold).toBe(0);
+  });
+
+  it("handles subscription cancel-by-subscription-id and renewal after cancel", () => {
+    const subscriptionInput = makeInput({
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000903",
+          publicOfferToken: "tokenAAA",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "subscription",
+          verification: "synthetic_fixture",
+        },
+      ],
+      storedLimits: [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          storedLimit: 2,
+          source: "fixture_synthetic",
+          effectiveAt: "2026-12-10T00:00:00Z",
+          canonicalOfferId: "9000000903",
+        },
+      ],
+      events: [
+        {
+          kind: "purchase",
+          eventId: "s1",
+          offerRef: "tokenAAA",
+          transactionId: "tx-sub-1",
+          subscriptionId: "sub-1",
+          rawEventType: "purchase.created",
+        },
+        {
+          kind: "purchase",
+          eventId: "s2",
+          offerRef: "tokenAAA",
+          transactionId: "tx-sub-2",
+          subscriptionId: "sub-1",
+          isRenewal: true,
+          rawEventType: "payment.succeeded",
+        },
+        {
+          kind: "cancel",
+          eventId: "s3",
+          cancelId: "cancel-sub-1",
+          subscriptionId: "sub-1",
+          source: "manual_admin",
+        },
+        {
+          kind: "purchase",
+          eventId: "s4",
+          offerRef: "tokenAAA",
+          transactionId: "tx-sub-3",
+          subscriptionId: "sub-1",
+          rawEventType: "payment.succeeded",
+        },
+      ],
+    });
+    const result = runWebhookInventoryShadow(subscriptionInput);
+    expect(outcomeFor(result, "s1").status).toBe("applied");
+    expect(outcomeFor(result, "s2")).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_renewal",
+    });
+    expect(outcomeFor(result, "s3").status).toBe("applied");
+    expect(outcomeFor(result, "s3").flags).toContain("cancel_released_seat");
+    expect(outcomeFor(result, "s4")).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+    });
+    expect(outcomeFor(result, "s4").flags).toContain(
+      "subscription_after_cancel_requires_review",
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(0);
+    expect(target.activeSubscriptionIds).toEqual([]);
+  });
+
+  it("rejects invalid manual limit/correction values and flags limit below sold", () => {
+    const input = makeInput({
+      events: [
+        {
+          kind: "purchase",
+          eventId: "e1",
+          offerRef: "tokenAAA",
+          transactionId: "tx-1",
+          quantity: 1,
+        },
+        {
+          kind: "limit_set",
+          eventId: "l1",
+          adjustmentId: "adj-1",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          newLimit: -1,
+        },
+        {
+          kind: "limit_set",
+          eventId: "l2",
+          adjustmentId: "adj-2",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          newLimit: 0,
+        },
+        {
+          kind: "sold_correction",
+          eventId: "c1",
+          correctionId: "corr-1",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          soldDelta: -5,
+        },
+        {
+          kind: "sold_correction",
+          eventId: "c2",
+          correctionId: "corr-2",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          soldDelta: 0,
+        },
+      ],
+    });
+    const result = runWebhookInventoryShadow(input);
+    expect(outcomeFor(result, "l1").status).toBe("rejected_invalid");
+    expect(outcomeFor(result, "l1").flags).toContain("invalid_limit_value");
+    expect(outcomeFor(result, "l2").flags).toContain("limit_below_sold_units");
+    expect(outcomeFor(result, "l2").flags).toContain("oversold_beyond_limit");
+    expect(outcomeFor(result, "l2").simulatedPlatformAction).toBe(
+      "would_update_limit_state",
+    );
+    expect(outcomeFor(result, "c1").status).toBe("rejected_invalid");
+    expect(outcomeFor(result, "c1").flags).toContain(
+      "correction_would_make_sold_negative",
+    );
+    expect(outcomeFor(result, "c2").status).toBe("rejected_invalid");
+    expect(outcomeFor(result, "c2").flags).toContain(
+      "invalid_sold_correction_delta",
+    );
+    expect(targetFor(result, "instructor-a").remaining).toBe(-1);
+  });
+
+  it("returns ambiguous_offer_mapping when a shared alias conflicts", () => {
+    const input = makeInput({
+      instructors: [
+        {
+          slug: "instructor-a",
+          storedLimit: 1,
+          platformSpots: 1,
+          platformVisible: true,
+        },
+        {
+          slug: "instructor-b",
+          storedLimit: 1,
+          platformSpots: 1,
+          platformVisible: true,
+        },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "111111",
+          publicOfferToken: "tokenAAA",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "222222",
+          publicOfferToken: "tokenAAA",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+      storedLimits: [],
+      events: [
+        {
+          kind: "purchase",
+          eventId: "e1",
+          offerRef: "tokenAAA",
+          transactionId: "tx-1",
+          quantity: 1,
+        },
+      ],
+    });
+    const result = runWebhookInventoryShadow(input);
+    const outcome = outcomeFor(result, "e1");
+    expect(outcome.status).toBe("unmapped_offer");
+    expect(outcome.flags).toContain("ambiguous_offer_mapping");
+    expect(outcome.simulatedPlatformAction).toBe("would_reject_unmapped");
+  });
+});
+
+describe("public checkout and email audit helpers", () => {
+  it("parses public checkout JSON and builds credential-free read-only GET plan", () => {
+    const snapshot = parsePublicCheckoutAvailabilityResponse({
+      instructorSlug: "instructor-a",
+      mentorshipType: "one-on-one",
+      offerToken: "tokenAAA",
+      checkedAt: "2026-12-18T12:00:00Z",
+      payload: {
+        offer: { status: "available", quantity_remaining: 2 },
+        price: { type: "subscription", amount: 600 },
+      },
+    });
+    expect(snapshot).toEqual({
+      instructorSlug: "instructor-a",
+      mentorshipType: "one-on-one",
+      offerToken: "tokenAAA",
+      checkedAt: "2026-12-18T12:00:00Z",
+      status: "available",
+      quantityRemaining: 2,
+      priceType: "subscription",
+      source: "public_checkout_api",
+    });
+    const soldOut = parsePublicCheckoutAvailabilityResponse({
+      instructorSlug: "instructor-a",
+      mentorshipType: "one-on-one",
+      offerToken: "tokenAAA",
+      checkedAt: "2026-12-18T12:00:00Z",
+      payload: {
+        offer: { status: "sold_out", quantity_remaining: 0 },
+        price_type: "one_time",
+      },
+    });
+    expect(soldOut).toMatchObject({
+      status: "sold_out",
+      quantityRemaining: 0,
+      priceType: "one_time",
+    });
+
+    const plan = buildPublicCheckoutReadPlan([
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        offerToken: "tokenAAA",
+      },
+      {
+        instructorSlug: "instructor-b",
+        mentorshipType: "group",
+        offerToken: "REPLACE_ME",
+      },
+    ]);
+    expect(plan.requests).toEqual([
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        offerToken: "tokenAAA",
+        method: "GET",
+        url: "https://home.huckleberry.art/api/offers/tokenAAA/checkout?source=embedded",
+        credentialRequired: false,
+        write: false,
+      },
+    ]);
+    expect(plan.skipped).toEqual([
+      {
+        instructorSlug: "instructor-b",
+        mentorshipType: "group",
+        offerToken: "REPLACE_ME",
+        reason: "non_public_or_placeholder_offer_token",
+      },
+    ]);
+  });
+
+  it("emits public availability drift, mismatch, missing and unmatched flags", () => {
+    const snapshots: PublicCheckoutAvailabilitySnapshot[] = [
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        offerToken: "tokenAAA",
+        checkedAt: "2026-12-18T12:00:00Z",
+        status: "sold_out",
+        quantityRemaining: 1,
+        priceType: "one_time",
+        source: "fixture_synthetic",
+      },
+      {
+        instructorSlug: "instructor-a",
+        mentorshipType: "one-on-one",
+        offerToken: "unknownTokenX",
+        checkedAt: "2026-12-18T12:00:00Z",
+        status: "available",
+        quantityRemaining: 1,
+        source: "fixture_synthetic",
+      },
+    ];
+    const result = runWebhookInventoryShadow(
+      makeInput({ publicAvailability: snapshots }),
+    );
+    const row = result.publicAvailability.rows[0];
+    expect(row.flags).toEqual(
+      expect.arrayContaining([
+        "public_checkout_remaining_drift",
+        "public_checkout_status_mismatch",
+      ]),
+    );
+    expect(result.publicAvailability.unmatched[0].flags).toContain(
+      "public_checkout_unmatched_offer",
+    );
+  });
+
+  it("keeps email audit output PII-minimized and flags conflicts/unparsed/skipped rows", () => {
+    const report = auditPurchaseEmails({
+      emails: [
+        {
+          resendEmailId: "email-1",
+          receivedAt: "2026-12-18T12:00:00Z",
+          subject: "New purchase for 'Instructor A - 1-on-1'",
+          parseOutcome: "parsed",
+          offerTitle: "Instructor A - 1-on-1",
+          purchaseType: "one-on-one",
+          instructorName: "Instructor A",
+          studentEmailHash: "hash_secret_student",
+          kajabiPurchaseId: "PUR-1",
+          kajabiContactId: "C-1",
+        },
+        {
+          resendEmailId: "email-2",
+          receivedAt: "2026-12-18T12:00:01Z",
+          subject: "New purchase for 'Instructor A - 1-on-1'",
+          parseOutcome: "parsed",
+          offerTitle: "Instructor A - 1-on-1",
+          purchaseType: "one-on-one",
+          instructorName: "Instructor A",
+          kajabiPurchaseId: "PUR-1",
+          conflictWithEmailId: "email-1",
+        },
+        {
+          resendEmailId: "email-3",
+          receivedAt: "2026-12-18T12:00:02Z",
+          subject: "Odd confirmation",
+          parseOutcome: "skipped_no_match",
+        },
+      ],
+      purchaseRecords: [
+        {
+          identityKey: "txn:tx-1",
+          aliases: ["txn:tx-1"],
+          target: "instructor-a|one-on-one",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          transactionId: "tx-1",
+          kajabiPurchaseId: "PUR-1",
+          quantity: 1,
+          soldUnits: 1,
+          status: "active",
+          appliedEventIds: ["e1"],
+          rawEventTypes: ["purchase.created"],
+        },
+      ],
+    });
+    expect(report.rows.map((row) => row.resendEmailId)).toEqual([
+      "email-1",
+      "email-2",
+      "email-3",
+    ]);
+    expect(report.rows[0].matchStatus).toBe("matched");
+    expect(report.rows[0].flags).toEqual(
+      expect.arrayContaining([
+        "duplicate_email_purchase_id",
+        "email_conflict_duplicate_purchase_id",
+      ]),
+    );
+    expect(report.rows[1].flags).toContain("email_conflict_marker_present");
+    expect(report.rows[2].matchStatus).toBe("skipped");
+    expect(report.rows[2].flags).toContain("email_unparseable_or_skipped");
+    expect(JSON.stringify(report)).not.toContain("hash_secret_student");
+  });
+});

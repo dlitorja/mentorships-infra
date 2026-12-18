@@ -3,6 +3,7 @@
 **Date:** 2026-12-18
 **Lane/session:** `ses_work_kajabi_inventory_sync_20261218` on `opencode-test-kajabi-inventory-sync`
 **Status:** IN PROGRESS — shadow design/prototype only. **Not DONE.** No writes to platform or Kajabi.
+**Update 2026-12-18 (~23:30Z):** Dee decided **no Kajabi plan upgrade and no Public API add-on** (API reconciliation remains ideal planning context, but is excluded for now). The webhook-led shadow/alert-only design/prototype is in the companion document `docs/plans/2026-12-18-kajabi-webhook-led-inventory-shadow.md` and `packages/db/src/lib/kajabiWebhookInventoryShadow.ts`; this comparator is preserved and its prior review findings were fixed.
 **Scope authority:** Dispatch prompt only. `/tmp/opencode/lane-tracking-latest.md` has no detailed Tech Queue #59 entry or linked criteria; no authoritative #59 acceptance criteria were found beyond the prompt.
 
 ## Guardrails and live-data blocker
@@ -77,7 +78,7 @@ Files (staging branch `feat/kajabi-inventory-sync-shadow`, base `origin/staging`
 
 - `packages/db/src/lib/kajabiInventoryShadow.ts` — pure read-only resolver/ledger/comparator; no network/database/write APIs.
 - `packages/db/src/lib/fixtures/kajabiInventoryShadow.fixture.json` — clearly labelled synthetic fixture for the 15-row HUC-46 cohort with real mapping/token shapes and documented crosswalk.
-- `packages/db/src/lib/kajabiInventoryShadow.test.ts` — 16 unit tests covering fixture flow plus canonicalization conflicts, ambiguity refusal, negative expected spots, duplicate quantity conflicts, partial refund, cancellation, and subscription renewal without ID.
+- `packages/db/src/lib/kajabiInventoryShadow.test.ts` — 20 unit tests covering fixture flow plus canonicalization conflicts, alias preservation, conflict-row handling, subscription refund edge cases, ambiguity refusal, negative expected spots, duplicate quantity conflicts, partial refund, cancellation, and subscription renewal without ID.
 
 Fixture summary (synthetic data; **not live**):
 
@@ -91,9 +92,11 @@ Fixture summary (synthetic data; **not live**):
   - `nino-vecia`: expected 1 vs platform 2 (+1) with duplicate transaction row — consistent with a missed/not-applied decrement or fixture drift.
 - Edge/global flags: placeholder mappings ignored (`jordan-1on1`, `rakasa-group`, `REPLACE_ME` group URL); `oliver-titley` multiple active offers; unmatched purchase `unknown-ash-offer`; `neil-gray` documented numeric ID `2149759054` resolves while token aliases/legacy `NTLKLf3F` are flagged; `rakasa` group has placeholder/no real mapping; `malina-dowling` orphan refund; `keven-mallqui` subscription renewals collapsed; `kim-myatt` refund matched.
 
-Run: `pnpm test:unit --run packages/db/src/lib/kajabiInventoryShadow.test.ts` (16/16 pass locally).
+Run: `pnpm test:unit --run packages/db/src/lib/kajabiInventoryShadow.test.ts` (20/20 pass locally).
 
-## Decision memo: API reconciliation vs webhook-only
+## Decision memo: API reconciliation vs webhook-only (planning context; superseded by Dee's no-add-on decision)
+
+> **Update 2026-12-18:** Dee declined the Kajabi plan upgrade and Public API add-on. The recommendation below is retained as planning context only; the implemented no-add-on path is webhook-led shadow/alert-only in `docs/plans/2026-12-18-kajabi-webhook-led-inventory-shadow.md`.
 
 | Criterion | Webhook-only | API reconciliation (+ webhook fast path) |
 | --- | --- | --- |

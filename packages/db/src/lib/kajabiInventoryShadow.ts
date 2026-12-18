@@ -644,7 +644,7 @@ export function resolveOfferMappings(
   return { byTarget, byAlias, globalFlags: dedupedGlobal };
 }
 
-function pickResolvedOffer(
+export function pickResolvedOffer(
   byAlias: Map<string, ResolvedOffer[]>,
   offerRef: string,
 ): { kind: "found"; offer: ResolvedOffer } | { kind: "missing" } | { kind: "ambiguous"; count: number } {
@@ -654,7 +654,17 @@ function pickResolvedOffer(
   // Prefer active canonical matches over legacy-only aliases.
   const active = matches.filter((m) => !m.legacyOnly);
   const pool = active.length > 0 ? active : matches;
-  if (pool.length === 1) return { kind: "found", offer: pool[0] };
+  if (pool.length === 1) {
+    if (pool[0].flags.has("mapping_conflict")) {
+      return { kind: "ambiguous", count: 1 };
+    }
+    return { kind: "found", offer: pool[0] };
+  }
+
+  // A conflicting alias is never guessed, even if it points at one target.
+  if (pool.some((m) => m.flags.has("mapping_conflict"))) {
+    return { kind: "ambiguous", count: pool.length };
+  }
 
   // Multiple aliases for the same target are fine (one pool); multiple
   // distinct targets are ambiguous and must not be guessed.
@@ -975,7 +985,7 @@ export function computePurchaseLedger(
   };
 }
 
-function mappingFlagsForTarget(
+export function mappingFlagsForTarget(
   resolution: MappingResolutionSummary,
   slug: string,
   type: MentorshipType,
