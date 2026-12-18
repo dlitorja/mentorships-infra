@@ -41,6 +41,26 @@ vi.mock("@/lib/convex-server-call", () => ({
 
 import { kajabiInboxSync } from "./kajabi-inbox-sync";
 
+type TestStep = {
+  run: (name: string, fn: () => unknown) => unknown;
+};
+
+type KajabiInboxSyncResult = {
+  listed: number;
+  candidates: number;
+  inserted: number;
+  skipped: number;
+};
+
+type KajabiInboxSyncHandler = (args: {
+  event?: { name?: string };
+  step: TestStep;
+}) => Promise<KajabiInboxSyncResult>;
+
+// vi.mock("../client") replaces Inngest's createFunction with the raw handler,
+// so this is callable in tests even though TypeScript sees an InngestFunction.
+const runKajabiInboxSync = kajabiInboxSync as unknown as KajabiInboxSyncHandler;
+
 const SUBJECT =
   "Congratulations! New purchase for 'Neil Gray - (1-on-1) Mentorship '";
 
@@ -48,18 +68,18 @@ const SUBJECT =
  * Inngest memoises `step.run`; running the callback inline is enough to
  * exercise the handler's control flow.
  */
-function inlineStep() {
+function inlineStep(): TestStep {
   return {
-    run: (_name: string, fn: () => unknown) => fn(),
+    run: (_name: string, fn: () => unknown): unknown => fn(),
   };
 }
 
-function recordingStep() {
+function recordingStep(): { names: string[]; step: TestStep } {
   const names: string[] = [];
   return {
     names,
     step: {
-      run: (name: string, fn: () => unknown) => {
+      run: (name: string, fn: () => unknown): unknown => {
         names.push(name);
         return fn();
       },
@@ -127,9 +147,7 @@ describe("kajabiInboxSync", () => {
     ]);
     convexServerCall.mockResolvedValue({ success: true, inserted: true });
 
-    const result = (await (kajabiInboxSync as any)({
-      step: inlineStep(),
-    })) as { candidates: number; inserted: number; skipped: number };
+    const result = await runKajabiInboxSync({ step: inlineStep() });
 
     expect(result.candidates).toBe(2);
     expect(result.inserted).toBe(1);
@@ -157,7 +175,7 @@ describe("kajabiInboxSync", () => {
     );
 
     try {
-      await (kajabiInboxSync as any)({ step: inlineStep() });
+      await runKajabiInboxSync({ step: inlineStep() });
     } finally {
       delete process.env.RESEND_RECEIVING_API_KEY;
     }
@@ -182,7 +200,7 @@ describe("kajabiInboxSync", () => {
     );
 
     await expect(
-      (kajabiInboxSync as any)({ step: inlineStep() })
+      runKajabiInboxSync({ step: inlineStep() })
     ).rejects.toThrow(/401/);
     expect(sendOpsAlert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -203,9 +221,7 @@ describe("kajabiInboxSync", () => {
       )
       .mockResolvedValueOnce({ success: true, inserted: true });
 
-    const result = (await (kajabiInboxSync as any)({
-      step: inlineStep(),
-    })) as { inserted: number; skipped: number };
+    const result = await runKajabiInboxSync({ step: inlineStep() });
 
     // The 400 is a skipped message, not a fatal batch failure.
     expect(result.inserted).toBe(1);
@@ -219,26 +235,27 @@ describe("kajabiInboxSync", () => {
     );
 
     await expect(
-      (kajabiInboxSync as any)({ step: inlineStep() })
+      runKajabiInboxSync({ step: inlineStep() })
     ).rejects.toThrow(/503/);
   });
 
   it("folds candidate processing into one step per page across the whole mailbox", async () => {
-    const page1 = [
-      ...Array.from({ length: 100 }, (_, index) => ({
+    const page1 = Array.from(
+      { length: 100 },
+      (_, index): { id: string; subject: string; from: string } => ({
         id: `p1-${index}`,
         subject: index < 2 ? SUBJECT : "Support inbox message",
         from: "forwarder@example.com",
-      })),
-    ];
-    const page2 = [
+      })
+    );
+    const page2: Array<{ id: string; subject: string; from: string }> = [
       { id: "p2-purchase", subject: SUBJECT, from: "forwarder@example.com" },
       { id: "p2-other", subject: "Support inbox message", from: "forwarder@example.com" },
     ];
     const detailIds: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: string | URL | Request) => {
+      vi.fn(async (input: string | URL | Request): Promise<Response> => {
         const url = String(input);
         const detailMatch = url.match(/\/emails\/receiving\/([^?]+)/);
         if (detailMatch) {
@@ -257,12 +274,7 @@ describe("kajabiInboxSync", () => {
     convexServerCall.mockResolvedValue({ success: true, inserted: true });
     const { step, names } = recordingStep();
 
-    const result = (await (kajabiInboxSync as any)({ step })) as {
-      listed: number;
-      candidates: number;
-      inserted: number;
-      skipped: number;
-    };
+    const result = await runKajabiInboxSync({ step });
 
     expect(result).toEqual({
       listed: 102,
@@ -275,7 +287,9 @@ describe("kajabiInboxSync", () => {
     const upserts = convexServerCall.mock.calls.filter(
       (call) => call[0] === "/kajabi-purchase-inbox/upsert"
     );
-    expect(upserts.map((call) => (call[1] as { resendEmailId: string }).resendEmailId)).toEqual([
+    expect(
+      upserts.map((call): string => (call[1] as { resendEmailId: string }).resendEmailId)
+    ).toEqual([
       "p1-0",
       "p1-1",
       "p2-purchase",
@@ -285,26 +299,26 @@ describe("kajabiInboxSync", () => {
   it("keeps the whole-mailbox scan bounded and reports the page cap", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: string | URL | Request) => {
+      vi.fn(async (input: string | URL | Request): Promise<Response> => {
         const url = String(input);
         const pageMatch = url.match(/[?&]after=page-(\d+)-99/);
         const page = pageMatch ? Number(pageMatch[1]) + 1 : 0;
         return jsonResponse({
-          data: Array.from({ length: 100 }, (_, index) => ({
-            id: `page-${page}-${index}`,
-            subject: "Support inbox message",
-            from: "forwarder@example.com",
-          })),
+          data: Array.from(
+            { length: 100 },
+            (_, index): { id: string; subject: string; from: string } => ({
+              id: `page-${page}-${index}`,
+              subject: "Support inbox message",
+              from: "forwarder@example.com",
+            })
+          ),
         });
       })
     );
     const { reportError } = await import("@/lib/observability");
     const { step, names } = recordingStep();
 
-    const result = (await (kajabiInboxSync as any)({ step })) as {
-      listed: number;
-      candidates: number;
-    };
+    const result = await runKajabiInboxSync({ step });
 
     expect(result).toMatchObject({ listed: 4000, candidates: 0 });
     expect(names).toHaveLength(40);
