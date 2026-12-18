@@ -146,7 +146,7 @@ export type ResolvedOffer = {
   confidence: MappingConfidence;
   aliases: string[];
   mappingSources: MappingSource[];
-  flags: MappingFlag[];
+  flags: Set<MappingFlag>;
   /** Legacy aliases that resolved but are not canonical for new writes. */
   legacyOnly: boolean;
 };
@@ -298,6 +298,7 @@ export function resolveOfferMappings(
   type Candidate = {
     canonicalOfferId: string | null;
     publicOfferToken: string | null;
+    publicOfferTokens: Set<string>;
     instructorSlug: string;
     mentorshipType: MentorshipType;
     billingModel: BillingModel;
@@ -316,8 +317,10 @@ export function resolveOfferMappings(
   for (const row of snapshot.crosswalks) {
     const numeric = row.kajabiOfferId.trim();
     const token = row.publicOfferToken.trim();
-    crosswalkByNumeric.set(numeric, row);
-    crosswalkByToken.set(token, row);
+    // Keep the first value in the lookup maps; duplicate crosswalk identities
+    // are handled explicitly below as conflicts rather than silently overwritten.
+    if (!crosswalkByNumeric.has(numeric)) crosswalkByNumeric.set(numeric, row);
+    if (!crosswalkByToken.has(token)) crosswalkByToken.set(token, row);
   }
 
   const addCandidate = (candidate: Candidate): void => {
@@ -326,9 +329,11 @@ export function resolveOfferMappings(
 
   // 1. Crosswalk rows are the canonical identity spine.
   for (const row of snapshot.crosswalks) {
+    const token = row.publicOfferToken.trim();
     addCandidate({
       canonicalOfferId: row.kajabiOfferId.trim(),
-      publicOfferToken: row.publicOfferToken.trim(),
+      publicOfferToken: token,
+      publicOfferTokens: new Set([token]),
       instructorSlug: row.instructorSlug,
       mentorshipType: row.mentorshipType,
       billingModel: row.billingModel,
@@ -414,9 +419,12 @@ export function resolveOfferMappings(
     if (billingModel === "unknown") flags.add("billing_model_unknown");
     if (status === "legacy") flags.add("legacy_mapping_alias");
 
+    const publicOfferTokens = new Set<string>();
+    if (publicOfferToken) publicOfferTokens.add(publicOfferToken);
     addCandidate({
       canonicalOfferId,
       publicOfferToken,
+      publicOfferTokens,
       instructorSlug: row.instructorSlug,
       mentorshipType: row.mentorshipType,
       billingModel,
@@ -459,6 +467,7 @@ export function resolveOfferMappings(
       addCandidate({
         canonicalOfferId: crosswalk?.kajabiOfferId.trim() ?? null,
         publicOfferToken: token,
+        publicOfferTokens: new Set([token]),
         instructorSlug: instructor.slug,
         mentorshipType: link.mentorshipType,
         billingModel: link.billingModel ?? crosswalk?.billingModel ?? "unknown",
@@ -475,23 +484,37 @@ export function resolveOfferMappings(
     }
   }
 
-  // Merge duplicate candidates that describe the same target + alias so an
-  // identical mapping in multiple sources does not look like multiple offers.
+  // Merge duplicate candidates that describe the same target + compatible
+  // identity so an identical mapping in multiple sources does not look like
+  // multiple offers. Distinct canonical ids are never silently merged, and
+  // every supplied public alias is preserved.
   const merged: Candidate[] = [];
   const findMerge = (c: Candidate): Candidate | undefined =>
-    merged.find(
-      (m) =>
-        m.instructorSlug === c.instructorSlug &&
-        m.mentorshipType === c.mentorshipType &&
-        ((c.canonicalOfferId !== null &&
-          m.canonicalOfferId === c.canonicalOfferId) ||
-          (c.publicOfferToken !== null &&
-            m.publicOfferToken === c.publicOfferToken) ||
-          (c.canonicalOfferId === null &&
-            m.canonicalOfferId === null &&
-            c.publicOfferToken === null &&
-            m.publicOfferToken === null)),
-    );
+    merged.find((m) => {
+      if (
+        m.instructorSlug !== c.instructorSlug ||
+        m.mentorshipType !== c.mentorshipType
+      ) {
+        return false;
+      }
+      const canonCompatible =
+        m.canonicalOfferId === null ||
+        c.canonicalOfferId === null ||
+        m.canonicalOfferId === c.canonicalOfferId;
+      if (!canonCompatible) return false;
+      const canonicalEqualNonNull =
+        m.canonicalOfferId !== null &&
+        m.canonicalOfferId === c.canonicalOfferId;
+      const tokenOverlap = Array.from(c.publicOfferTokens).some((token) =>
+        m.publicOfferTokens.has(token),
+      );
+      const bothEmpty =
+        m.canonicalOfferId === null &&
+        c.canonicalOfferId === null &&
+        m.publicOfferTokens.size === 0 &&
+        c.publicOfferTokens.size === 0;
+      return canonicalEqualNonNull || tokenOverlap || bothEmpty;
+    });
   for (const c of candidates) {
     const hit = findMerge(c);
     if (!hit) {
@@ -500,18 +523,26 @@ export function resolveOfferMappings(
     }
     for (const source of c.sources) hit.sources.add(source);
     for (const flag of c.flags) hit.flags.add(flag);
+    for (const token of c.publicOfferTokens) hit.publicOfferTokens.add(token);
     hit.legacyOnly = hit.legacyOnly && c.legacyOnly;
     if (hit.billingModel === "unknown" && c.billingModel !== "unknown") {
       hit.billingModel = c.billingModel;
       hit.flags.delete("billing_model_unknown");
     }
-    if (
-      (hit.canonicalOfferId === null && c.canonicalOfferId !== null) ||
-      (hit.publicOfferToken === null && c.publicOfferToken !== null)
-    ) {
-      hit.canonicalOfferId = hit.canonicalOfferId ?? c.canonicalOfferId;
-      hit.publicOfferToken = hit.publicOfferToken ?? c.publicOfferToken;
+    if (hit.canonicalOfferId === null && c.canonicalOfferId !== null) {
+      hit.canonicalOfferId = c.canonicalOfferId;
       hit.confidence = c.confidence;
+    }
+    if (hit.publicOfferToken === null && c.publicOfferToken !== null) {
+      hit.publicOfferToken = c.publicOfferToken;
+    }
+    // Prefer a crosswalk token as the display token when one is available.
+    if (
+      c.canonicalOfferId !== null &&
+      c.confidence === "high" &&
+      c.publicOfferToken !== null
+    ) {
+      hit.publicOfferToken = c.publicOfferToken;
     }
   }
 
@@ -521,8 +552,10 @@ export function resolveOfferMappings(
   const toResolved = (c: Candidate): ResolvedOffer => {
     const aliasSet = new Set<string>();
     if (c.canonicalOfferId) aliasSet.add(c.canonicalOfferId);
+    for (const token of c.publicOfferTokens) {
+      if (token.length > 0) aliasSet.add(token);
+    }
     if (c.publicOfferToken) aliasSet.add(c.publicOfferToken);
-    const flags = new Set(c.flags);
     return {
       canonicalOfferId: c.canonicalOfferId,
       publicOfferToken: c.publicOfferToken,
@@ -532,7 +565,7 @@ export function resolveOfferMappings(
       confidence: c.confidence,
       aliases: Array.from(aliasSet).sort(),
       mappingSources: Array.from(c.sources).sort(),
-      flags: flags,
+      flags: c.flags,
       legacyOnly: c.legacyOnly,
     };
   };
@@ -556,11 +589,17 @@ export function resolveOfferMappings(
     const distinctTargets = new Set(
       offers.map((o) => targetKey(o.instructorSlug, o.mentorshipType)),
     );
-    if (distinctTargets.size > 1) {
+    const distinctIdentities = new Set(
+      offers.map(
+        (o) =>
+          `${targetKey(o.instructorSlug, o.mentorshipType)}|${o.canonicalOfferId ?? "null"}`,
+      ),
+    );
+    if (distinctTargets.size > 1 || distinctIdentities.size > 1) {
       globalFlags.push({
         flag: "mapping_conflict",
         reference: alias,
-        detail: `Offer alias ${alias} maps to multiple targets: ${Array.from(distinctTargets).sort().join(", ")}.`,
+        detail: `Offer alias ${alias} maps to multiple identities: ${Array.from(distinctIdentities).sort().join(", ")}.`,
       });
       for (const offer of offers) {
         offer.flags.add("mapping_conflict");
@@ -590,13 +629,6 @@ export function resolveOfferMappings(
           detail: `Mapping conflict for ${key}.`,
         });
       }
-    }
-  }
-
-  // Canonicalize flags into sorted arrays after all mutations.
-  for (const offers of byTarget.values()) {
-    for (const offer of offers) {
-      offer.flags = new Set(flagsToArray(offer.flags));
     }
   }
 
@@ -713,6 +745,18 @@ export function computePurchaseLedger(
     if (units === 0) return;
     consumedByTarget.set(target, (consumedByTarget.get(target) ?? 0) + units);
   };
+
+  // Only transactions that contribute a paid seat are recorded here, so a
+  // refunded/canceled transaction in the same subscription cannot reduce the
+  // consumed total below the still-active seat count.
+  const subscriptionSeats = new Map<
+    string,
+    {
+      target: string;
+      subscriptionId: string;
+      contributingTransactions: Set<string>;
+    }
+  >();
 
   for (const [groupKey, rows] of groups.entries()) {
     const resolvedRows = rows.filter(
@@ -853,93 +897,62 @@ export function computePurchaseLedger(
     stats.eligiblePaidRows += resolvedRows.length;
 
     if (baseOffer.billingModel === "subscription") {
-      const subscriptionGroups = new Map<string, GroupedRow[]>();
-      for (const row of resolvedRows) {
-        const subId = row.event.subscriptionId?.trim();
-        const key = subId && subId.length > 0 ? `sub:${subId}` : `txn:${groupKey}`;
-        const list = subscriptionGroups.get(key) ?? [];
-        list.push(row);
-        subscriptionGroups.set(key, list);
-      }
-      if (resolvedRows.length > 1 && subscriptionGroups.size === 1) {
-        // Multiple rows for the same subscription transaction: count one seat.
-        const first = subscriptionGroups.values().next().value as GroupedRow[];
-        if (first.length > 1 && resolvedRows.some((r) => r.event.isRenewal)) {
-          stats.subscriptionsCollapsed += first.length - 1;
-          addTargetFlag(target, "subscription_renewal_collapsed");
-        }
-      }
-      // Count one seat per subscription id; if no subscription id exists on a
-      // renewal, flag and count as an ungrouped seat.
-      let seats = 0;
-      for (const rowsForSub of subscriptionGroups.values()) {
-        const subIds = new Set(
-          rowsForSub
+      const subIds = Array.from(
+        new Set(
+          resolvedRows
             .map((r) => r.event.subscriptionId?.trim() ?? "")
-            .filter(Boolean),
-        );
-        if (subIds.size === 0 && rowsForSub.some((r) => r.event.isRenewal)) {
+            .filter((id) => id.length > 0),
+        ),
+      );
+      const hasRenewal = resolvedRows.some((r) => r.event.isRenewal === true);
+      if (subIds.length === 0) {
+        if (hasRenewal) {
           addTargetFlag(target, "subscription_renewal_without_subscription_id");
           addTargetFlag(target, "subscription_renewal_collapsed");
-          seats += 1;
-        } else {
-          seats += 1;
+          stats.subscriptionsCollapsed += 1;
+        }
+        // No subscription identity: count this transaction as one seat.
+        addConsumed(target, 1);
+      } else {
+        // If one transaction carries conflicting subscription ids, count each
+        // distinct seat and let the duplicate conflict surface via admin review.
+        if (subIds.length > 1) {
+          addTargetFlag(target, "duplicate_quantity_conflict");
+          globalFlags.push({
+            flag: "ambiguous_purchase_offer",
+            reference: groupKey,
+            detail: `Transaction ${groupKey} carries multiple subscription ids: ${subIds.sort().join(", ")}.`,
+          });
+        }
+        for (const subId of subIds) {
+          const seatKey = `${target}|${subId}`;
+          const existing = subscriptionSeats.get(seatKey) ?? {
+            target,
+            subscriptionId: subId,
+            contributingTransactions: new Set<string>(),
+          };
+          existing.contributingTransactions.add(groupKey);
+          subscriptionSeats.set(seatKey, existing);
         }
       }
-      addConsumed(target, seats);
     } else {
       addConsumed(target, quantity);
     }
   }
 
-  // Subscription renewals may arrive as separate transactions with the same
-  // subscriptionId. Collapse those to one consumed seat as well.
-  const subscriptionTransactions = new Map<
-    string,
-    { target: string; quantity: number; subscriptionId: string }
-  >();
-  for (const [groupKey, rows] of groups.entries()) {
-    const paid = rows.find(
-      (r) => r.event.status === "paid" && r.resolved !== null,
-    );
-    if (!paid || !paid.resolved) continue;
-    if (paid.resolved.billingModel !== "subscription") continue;
-    const subId = paid.event.subscriptionId?.trim();
-    if (!subId) continue;
-    const target = targetKey(
-      paid.resolved.instructorSlug,
-      paid.resolved.mentorshipType,
-    );
-    subscriptionTransactions.set(groupKey, {
-      target,
-      quantity: normalizeQuantity(paid.event.quantity),
-      subscriptionId: subId,
-    });
-  }
-
-  const seatsBySubscription = new Map<string, Set<string>>();
-  for (const [groupKey, info] of subscriptionTransactions.entries()) {
-    const seats = seatsBySubscription.get(info.subscriptionId) ?? new Set<string>();
-    seats.add(groupKey);
-    seatsBySubscription.set(info.subscriptionId, seats);
-  }
-
-  // Adjust: for any subscription with >1 paid transaction, remove duplicate
-  // seats (keep 1) and flag the target.
-  for (const [subId, txns] of seatsBySubscription.entries()) {
-    if (txns.size <= 1) continue;
-    const txnList = Array.from(txns);
-    const firstInfo = subscriptionTransactions.get(txnList[0]);
-    if (!firstInfo) continue;
-    // Each txn was counted as 1 seat above; subtract (txns.size - 1).
-    addConsumed(firstInfo.target, -(txns.size - 1));
-    stats.subscriptionsCollapsed += txns.size - 1;
-    addTargetFlag(firstInfo.target, "subscription_renewal_collapsed");
-    globalFlags.push({
-      flag: "subscription_renewal_collapsed",
-      reference: subId,
-      detail: `Subscription ${subId} has ${txns.size} paid transactions (renewals); collapsed to one seat.`,
-    });
+  for (const entry of subscriptionSeats.values()) {
+    // One active seat per subscription id regardless of renewal count.
+    addConsumed(entry.target, 1);
+    if (entry.contributingTransactions.size > 1) {
+      const collapsed = entry.contributingTransactions.size - 1;
+      stats.subscriptionsCollapsed += collapsed;
+      addTargetFlag(entry.target, "subscription_renewal_collapsed");
+      globalFlags.push({
+        flag: "subscription_renewal_collapsed",
+        reference: entry.subscriptionId,
+        detail: `Subscription ${entry.subscriptionId} has ${entry.contributingTransactions.size} paid transactions (renewals); collapsed to one seat.`,
+      });
+    }
   }
 
   const consumedByInstructor = new Map<string, number>();
@@ -1027,7 +1040,7 @@ export function compareKajabiInventoryShadow(
     }
 
     const hasCanonical = primary !== null && primary.confidence !== "none";
-    const hasConflict = primary?.flags.has("mapping_conflict") ?? false;
+    const hasConflict = mappingFlags.has("mapping_conflict");
     const mappingConfidence: MappingConfidence = !hasCanonical
       ? "none"
       : hasConflict

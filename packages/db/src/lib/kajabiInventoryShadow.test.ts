@@ -5,13 +5,17 @@ import {
   computePurchaseLedger,
   extractPublicOfferToken,
   resolveOfferMappings,
+  type ShadowInstructorRow,
   type ShadowSnapshot,
 } from "./kajabiInventoryShadow";
 import fixtureJson from "./fixtures/kajabiInventoryShadow.fixture.json";
 
 const fixture = fixtureJson as unknown as ShadowSnapshot;
 
-function rowFor(report: ReturnType<typeof compareKajabiInventoryShadow>, slug: string) {
+function rowFor(
+  report: ReturnType<typeof compareKajabiInventoryShadow>,
+  slug: string,
+): ShadowInstructorRow {
   const row = report.rows.find((r) => r.slug === slug);
   if (!row) throw new Error(`Missing row for ${slug}`);
   return row;
@@ -287,6 +291,131 @@ describe("offer id parsing and canonical resolution", () => {
     expect(locked.every((o) => o.confidence === "low")).toBe(true);
   });
 
+  it("preserves all public aliases when merging crosswalk rows for one canonical offer", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "a", storedLimit: 2, platformSpots: 1, platformVisible: true },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "123456",
+          publicOfferToken: "tokenA",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "123456",
+          publicOfferToken: "tokenB",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+      mappings: [],
+      purchases: [
+        { transactionId: "tx1", offerRef: "tokenB", status: "paid", quantity: 1 },
+      ],
+    };
+    const resolution = resolveOfferMappings(snapshot);
+    const aliasB = resolution.byAlias.get("tokenB") ?? [];
+    expect(aliasB).toHaveLength(1);
+    expect(aliasB[0].aliases).toEqual(["123456", "tokenA", "tokenB"]);
+    expect(aliasB[0].flags instanceof Set).toBe(true);
+    const report = compareKajabiInventoryShadow(snapshot);
+    expect(rowFor(report, "a")).toMatchObject({
+      cumulativePurchases: 1,
+      expectedSpots: 1,
+      status: "match",
+    });
+  });
+
+  it("rejects conflicting canonical identities sharing an alias", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "111111",
+          publicOfferToken: "sharedToken",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "222222",
+          publicOfferToken: "sharedToken",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+      mappings: [],
+      purchases: [],
+    };
+    const resolution = resolveOfferMappings(snapshot);
+    expect(resolution.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          flag: "mapping_conflict",
+          reference: "sharedToken",
+        }),
+      ]),
+    );
+    for (const offer of resolution.byAlias.get("sharedToken") ?? []) {
+      expect(offer.flags.has("mapping_conflict")).toBe(true);
+      expect(offer.confidence).toBe("low");
+    }
+    const report = compareKajabiInventoryShadow(snapshot);
+    expect(rowFor(report, "a").status).toBe("unknown");
+  });
+
+  it("marks a row unknown when any offer for the target has a mapping conflict", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+        { slug: "b", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "111111",
+          publicOfferToken: "cleanToken",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "333333",
+          publicOfferToken: "sharedToken",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "333333",
+          publicOfferToken: "sharedToken",
+          instructorSlug: "b",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+      mappings: [],
+      purchases: [],
+    };
+    const report = compareKajabiInventoryShadow(snapshot);
+    const row = rowFor(report, "a");
+    expect(row.flags).toContain("mapping_conflict");
+    expect(row.status).toBe("unknown");
+  });
+
   it("refuses to attribute a purchase when one alias maps to multiple targets", () => {
     const snapshot: ShadowSnapshot = {
       instructors: [
@@ -426,6 +555,75 @@ describe("purchase ledger edge cases", () => {
     expect(Array.from(ledger.flagsByTarget.get("a|one-on-one") ?? [])).toContain(
       "canceled_released",
     );
+  });
+
+  it("does not let refunded subscription transactions reduce active seat count", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "a", storedLimit: 2, platformSpots: 1, platformVisible: true },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000103",
+          publicOfferToken: "tokenSubRefund",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "subscription",
+          verification: "synthetic_fixture",
+        },
+      ],
+      mappings: [],
+      purchases: [
+        {
+          transactionId: "t1",
+          offerRef: "9000000103",
+          status: "paid",
+          quantity: 1,
+          subscriptionId: "sub1",
+        },
+        {
+          transactionId: "t2",
+          offerRef: "9000000103",
+          status: "paid",
+          quantity: 1,
+          subscriptionId: "sub1",
+        },
+        {
+          transactionId: "t2",
+          offerRef: "9000000103",
+          status: "refunded",
+          quantity: 1,
+          subscriptionId: "sub1",
+        },
+      ],
+    };
+    const resolution = resolveOfferMappings(snapshot);
+    const ledger = computePurchaseLedger(
+      snapshot.purchases,
+      resolution,
+      new Set(["a"]),
+    );
+    expect(ledger.consumedByTarget.get("a|one-on-one")).toBe(1);
+
+    const allRefunded: ShadowSnapshot = {
+      ...snapshot,
+      purchases: [
+        ...snapshot.purchases,
+        {
+          transactionId: "t1",
+          offerRef: "9000000103",
+          status: "refunded",
+          quantity: 1,
+          subscriptionId: "sub1",
+        },
+      ],
+    };
+    const ledgerAllRefunded = computePurchaseLedger(
+      allRefunded.purchases,
+      resolveOfferMappings(allRefunded),
+      new Set(["a"]),
+    );
+    expect(ledgerAllRefunded.consumedByTarget.get("a|one-on-one") ?? 0).toBe(0);
   });
 
   it("flags subscription renewals without a subscription id and does not double-count", () => {
