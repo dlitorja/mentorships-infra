@@ -50,7 +50,7 @@ logs and (for checkout/refund) as a Tier 1 `opsAlert`.
    | order by last_seen asc
    ```
    Compare against [`cron-inventory.md`](./cron-inventory.md):
-   `kajabi-inbox-sync` (30m), `onboarding-follow-ups` (hourly :15),
+   `kajabi-inbox-sync` (hourly), `onboarding-follow-ups` (hourly :15),
    `onboarding-questionnaire-reminders` (hourly), `admin-onboarding-stale-digest`
    (daily 09:00).
 

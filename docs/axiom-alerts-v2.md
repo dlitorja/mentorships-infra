@@ -113,7 +113,7 @@ Every scheduled job found in the repo:
 | Job | Schedule |
 |---|---|
 | `admin-onboarding-stale-digest` | `0 9 * * *` |
-| `kajabi-inbox-sync` | `*/30 * * * *` |
+| `kajabi-inbox-sync` | `0 * * * *` |
 | `onboarding-follow-ups` | `15 * * * *` |
 | `onboarding-questionnaire-reminders` | `0 * * * *` |
 

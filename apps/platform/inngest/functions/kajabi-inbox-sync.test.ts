@@ -54,6 +54,19 @@ function inlineStep() {
   };
 }
 
+function recordingStep() {
+  const names: string[] = [];
+  return {
+    names,
+    step: {
+      run: (name: string, fn: () => unknown) => {
+        names.push(name);
+        return fn();
+      },
+    },
+  };
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -208,5 +221,99 @@ describe("kajabiInboxSync", () => {
     await expect(
       (kajabiInboxSync as any)({ step: inlineStep() })
     ).rejects.toThrow(/503/);
+  });
+
+  it("folds candidate processing into one step per page across the whole mailbox", async () => {
+    const page1 = [
+      ...Array.from({ length: 100 }, (_, index) => ({
+        id: `p1-${index}`,
+        subject: index < 2 ? SUBJECT : "Support inbox message",
+        from: "forwarder@example.com",
+      })),
+    ];
+    const page2 = [
+      { id: "p2-purchase", subject: SUBJECT, from: "forwarder@example.com" },
+      { id: "p2-other", subject: "Support inbox message", from: "forwarder@example.com" },
+    ];
+    const detailIds: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        const detailMatch = url.match(/\/emails\/receiving\/([^?]+)/);
+        if (detailMatch) {
+          detailIds.push(detailMatch[1]);
+          return jsonResponse({
+            id: detailMatch[1],
+            subject: SUBJECT,
+            from: "forwarder@example.com",
+            text: REAL_BODY,
+          });
+        }
+        const after = new URL(url).searchParams.get("after");
+        return jsonResponse({ data: after ? page2 : page1 });
+      })
+    );
+    convexServerCall.mockResolvedValue({ success: true, inserted: true });
+    const { step, names } = recordingStep();
+
+    const result = (await (kajabiInboxSync as any)({ step })) as {
+      listed: number;
+      candidates: number;
+      inserted: number;
+      skipped: number;
+    };
+
+    expect(result).toEqual({
+      listed: 102,
+      candidates: 3,
+      inserted: 3,
+      skipped: 0,
+    });
+    expect(names).toEqual(["sync-received-emails-0", "sync-received-emails-1"]);
+    expect(detailIds).toEqual(["p1-0", "p1-1", "p2-purchase"]);
+    const upserts = convexServerCall.mock.calls.filter(
+      (call) => call[0] === "/kajabi-purchase-inbox/upsert"
+    );
+    expect(upserts.map((call) => (call[1] as { resendEmailId: string }).resendEmailId)).toEqual([
+      "p1-0",
+      "p1-1",
+      "p2-purchase",
+    ]);
+  });
+
+  it("keeps the whole-mailbox scan bounded and reports the page cap", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        const pageMatch = url.match(/[?&]after=page-(\d+)-99/);
+        const page = pageMatch ? Number(pageMatch[1]) + 1 : 0;
+        return jsonResponse({
+          data: Array.from({ length: 100 }, (_, index) => ({
+            id: `page-${page}-${index}`,
+            subject: "Support inbox message",
+            from: "forwarder@example.com",
+          })),
+        });
+      })
+    );
+    const { reportError } = await import("@/lib/observability");
+    const { step, names } = recordingStep();
+
+    const result = (await (kajabiInboxSync as any)({ step })) as {
+      listed: number;
+      candidates: number;
+    };
+
+    expect(result).toMatchObject({ listed: 4000, candidates: 0 });
+    expect(names).toHaveLength(40);
+    expect(reportError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "inngest:kajabi-inbox-sync",
+        level: "warn",
+        context: expect.objectContaining({ pages: 40, messages: 4000 }),
+      })
+    );
   });
 });
