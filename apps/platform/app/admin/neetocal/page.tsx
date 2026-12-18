@@ -1,232 +1,139 @@
-"use client";
-
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { toast } from "sonner";
+import { Webhook } from "lucide-react";
+import { requireRole, getConvexAuthToken } from "@/lib/auth-helpers";
 import { api } from "@/convex/_generated/api";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { fetchQuery } from "convex/nextjs";
+import { NeetoCalSyncStatusCard } from "@/components/neetocal/neetocal-sync-status-card";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Loader2, RefreshCw, RotateCcw } from "lucide-react";
+  getNeetoCalTemplateId,
+  hasNeetoCalApiConfig,
+  isNeetoCalEnvEnabled,
+  isNeetoCalSyncEnvEnabled,
+} from "@/lib/neetocal/config";
+import {
+  buildNeetoCalSyncStatusCardModel,
+  type NeetoCalSyncStatusCardModel,
+} from "@/lib/neetocal/status";
+import NeetoCalWebhookLedgerClient from "./webhook-ledger-client";
 
-type StatusFilter = "all" | "received" | "processed" | "quarantined" | "failed";
+export const dynamic = "force-dynamic";
 
-const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
-  { value: "all", label: "All" },
-  { value: "quarantined", label: "Quarantined" },
-  { value: "failed", label: "Failed" },
-  { value: "received", label: "Received" },
-  { value: "processed", label: "Processed" },
-];
+const STATUS_PRIORITY: Record<string, number> = {
+  failed: 0,
+  disconnected: 1,
+  pending: 2,
+  unconfigured: 3,
+  disabled: 4,
+  ready: 5,
+};
 
-function formatTimestamp(ms: number | null): string {
-  if (!ms) return "—";
-  return new Date(ms).toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-function statusVariant(
-  status: string
-): "default" | "secondary" | "destructive" | "outline" {
-  switch (status) {
-    case "processed":
-      return "default";
-    case "quarantined":
-      return "destructive";
-    case "failed":
-      return "destructive";
-    default:
-      return "secondary";
-  }
-}
-
-export default function NeetoCalAdminPage(): React.JSX.Element {
-  const queryClient = useQueryClient();
-  const [status, setStatus] = useState<StatusFilter>("all");
-
-  const eventsQuery = convexQuery(
-    api.neetocal.listWebhookEventsForAdmin,
-    status === "all" ? { limit: 50 } : { status, limit: 50 }
+export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
+  await requireRole("admin");
+  const token = await getConvexAuthToken();
+  const result = await fetchQuery(
+    api.neetocal.listInstructorSyncStatusForAdmin,
+    { limit: 50 },
+    { token: token ?? undefined }
   );
-  const { data, isLoading, error, refetch, isFetching } = useQuery({
-    ...eventsQuery,
-    refetchInterval: 30_000,
-  });
 
-  const requeueMutation = useMutation({
-    mutationFn: useConvexMutation(api.neetocal.requeueWebhookEventForAdmin),
-    onSuccess: () => {
-      toast.success("Event requeued for processing");
-      queryClient.invalidateQueries({ queryKey: eventsQuery.queryKey });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Failed to requeue event");
-    },
-  });
+  const flags = {
+    envEnabled: isNeetoCalEnvEnabled(),
+    syncEnabled: isNeetoCalSyncEnvEnabled(),
+    apiConfigured: hasNeetoCalApiConfig(),
+    templateConfigured: Boolean(getNeetoCalTemplateId()),
+  };
 
-  const events = data ?? [];
+  const entries: Array<{ id: string; model: NeetoCalSyncStatusCardModel }> =
+    result.instructors
+      .map((instructor) => {
+        const subjectLabel =
+          instructor.email ?? instructor.name ?? "Unnamed instructor";
+        const model = buildNeetoCalSyncStatusCardModel({
+          role: "admin",
+          flags,
+          subjectLabel,
+          instructor: {
+            email: instructor.email,
+            timeZone: instructor.timeZone,
+            hasWorkingHours: instructor.hasWorkingHours,
+            blockedDateRangeCount: instructor.blockedDateRangeCount,
+            bufferMinutesBetweenSessions:
+              instructor.bufferMinutesBetweenSessions,
+            minBookingLeadMinutes: instructor.minBookingLeadMinutes,
+            maxBookingAdvanceDays: instructor.maxBookingAdvanceDays,
+            neetoTeamMemberId: instructor.neetoTeamMemberId,
+            neetoMeetingSid: instructor.neetoMeetingSid,
+            neetoCalendarProvider: instructor.neetoCalendarProvider,
+            neetoSyncState: instructor.neetoSyncState,
+            neetoSyncError: instructor.neetoSyncError,
+            neetoSyncedAt: instructor.neetoSyncedAt,
+          },
+        });
+        return { id: instructor.id, model };
+      })
+      .sort((a, b) => {
+        const priority =
+          (STATUS_PRIORITY[a.model.status] ?? 99) -
+          (STATUS_PRIORITY[b.model.status] ?? 99);
+        if (priority !== 0) return priority;
+        return (a.model.subjectLabel ?? "").localeCompare(
+          b.model.subjectLabel ?? ""
+        );
+      });
+
+  const models = entries.map((entry) => entry.model);
+  const counts = models.reduce<Record<string, number>>((acc, model) => {
+    acc[model.status] = (acc[model.status] ?? 0) + 1;
+    return acc;
+  }, {});
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold">NeetoCal webhooks</h1>
-          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            P1 scaffold ledger. Deliveries are verified and recorded only; this
-            page never creates or edits a session. Requeue returns a
-            quarantined/failed delivery to <code>received</code> for the later
-            mapper.
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          onClick={() => void refetch()}
-          disabled={isFetching}
-        >
-          {isFetching ? (
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          ) : (
-            <RefreshCw className="mr-2 h-4 w-4" />
-          )}
-          Refresh
-        </Button>
+    <div className="space-y-8">
+      <div>
+        <h1 className="flex items-center gap-2 text-2xl font-semibold">
+          <Webhook className="h-6 w-6" />
+          NeetoCal
+        </h1>
+        <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+          P1 dry-run status and the webhook delivery ledger. Read-only: no
+          vendor calls, session writes, or provisioning actions are performed
+          here.
+        </p>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Delivery log</CardTitle>
-          <CardDescription>
-            Raw payloads are not shown. They are purged 30 days after receipt;
-            the body hash remains for idempotency.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap gap-2">
-            {STATUS_FILTERS.map((filter) => (
-              <Button
-                key={filter.value}
-                size="sm"
-                variant={status === filter.value ? "default" : "outline"}
-                onClick={() => setStatus(filter.value)}
-              >
-                {filter.label}
-              </Button>
-            ))}
-          </div>
+      <section className="space-y-4">
+        <div>
+          <h2 className="text-lg font-semibold">Provisioning status</h2>
+          <p className="text-sm text-muted-foreground">
+            {models.length} active instructor{models.length === 1 ? "" : "s"}
+            {result.capped ? " (capped at 50)" : ""} · ready{" "}
+            {counts.ready ?? 0} · pending {counts.pending ?? 0} · failed{" "}
+            {counts.failed ?? 0} · disconnected{" "}
+            {counts.disconnected ?? 0}
+          </p>
+        </div>
+        {models.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No active instructors found.
+          </p>
+        ) : (
+          <>
+            <div className="grid gap-4 lg:grid-cols-2">
+              {entries.slice(0, 12).map((entry) => (
+                <NeetoCalSyncStatusCard key={entry.id} model={entry.model} />
+              ))}
+            </div>
+            {entries.length > 12 ? (
+              <p className="text-xs text-muted-foreground">
+                Showing the first 12 instructors by status priority.
+              </p>
+            ) : null}
+          </>
+        )}
+      </section>
 
-          {isLoading ? (
-            <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Loading deliveries…
-            </div>
-          ) : error ? (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm">
-              <p className="font-medium text-destructive">
-                Could not load the delivery log
-              </p>
-              <p className="mt-1 text-xs text-destructive/80">
-                {error instanceof Error ? error.message : "The request failed."}
-              </p>
-              <Button
-                size="sm"
-                variant="outline"
-                className="mt-3"
-                onClick={() => void refetch()}
-              >
-                Retry
-              </Button>
-            </div>
-          ) : events.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              No deliveries in this view. Send a signed test event with the
-              HUC-209 smoke script.
-            </p>
-          ) : (
-            <div className="overflow-x-auto rounded-md border">
-              <table className="w-full text-sm">
-                <thead className="bg-muted/50 text-left">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">Received</th>
-                    <th className="px-3 py-2 font-medium">Type</th>
-                    <th className="px-3 py-2 font-medium">Status</th>
-                    <th className="px-3 py-2 font-medium">Booking SID</th>
-                    <th className="px-3 py-2 font-medium">Detail</th>
-                    <th className="px-3 py-2 text-right font-medium">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {events.map((event) => (
-                    <tr key={event.id} className="border-t align-top">
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        {formatTimestamp(event.receivedAt)}
-                      </td>
-                      <td className="px-3 py-2 font-mono text-xs">
-                        {event.type}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge variant={statusVariant(event.status)}>
-                          {event.status}
-                        </Badge>
-                      </td>
-                      <td className="px-3 py-2 font-mono text-xs">
-                        {event.bookingSid ?? "—"}
-                      </td>
-                      <td className="max-w-md px-3 py-2 text-xs text-muted-foreground">
-                        {event.error ?? "—"}
-                        {event.rawPayloadPurgedAt ? (
-                          <div className="mt-1">
-                            Payload purged{" "}
-                            {formatTimestamp(event.rawPayloadPurgedAt)}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        {event.status === "quarantined" ||
-                        event.status === "failed" ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={requeueMutation.isPending}
-                            onClick={() => {
-                              if (
-                                !window.confirm(
-                                  "Requeue this delivery? It will return to received for the later mapper. No session is created now."
-                                )
-                              ) {
-                                return;
-                              }
-                              requeueMutation.mutate({
-                                id: event.id,
-                                note: "Requeued from admin NeetoCal webhook log",
-                              });
-                            }}
-                          >
-                            <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                            Requeue
-                          </Button>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <section>
+        <NeetoCalWebhookLedgerClient />
+      </section>
     </div>
   );
 }
