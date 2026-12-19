@@ -77,7 +77,7 @@ describe("recording health tooling probe", () => {
     expect(result.ffmpeg.available).toBe(false);
     expect(result.ffmpeg.error).toContain("ENOENT");
     expect(result.ffprobe.available).toBe(false);
-    expect(result.ffprobe.error).toBe("exit code 127");
+    expect(result.ffprobe.error).toBe("exit code 127: not found");
   });
 
   it("marks empty version output as unavailable", async () => {

@@ -30,9 +30,12 @@ async function runCommand(
       stdout?: unknown;
       stderr?: unknown;
     };
+    const stderr =
+      String(maybeError?.stderr ?? "").trim() ||
+      (error instanceof Error ? error.message : String(error));
     return {
       stdout: String(maybeError?.stdout ?? ""),
-      stderr: String(maybeError?.stderr ?? ""),
+      stderr,
       exitCode: typeof maybeError?.code === "number" ? maybeError.code : 1,
     };
   }

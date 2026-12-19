@@ -68,13 +68,16 @@ export async function probeToolingBinary(params: {
   try {
     const result = await params.run(params.path, ["-version"]);
     if (result.exitCode !== 0) {
+      const detail = parseToolingVersionLine(result.stderr);
       return {
         name: params.name,
         path: params.path,
         available: false,
         versionLine: parseToolingVersionLine(result.stdout || result.stderr),
         version: null,
-        error: `exit code ${result.exitCode}`,
+        error: detail
+          ? `exit code ${result.exitCode}: ${detail}`
+          : `exit code ${result.exitCode}`,
       };
     }
     const versionLine = parseToolingVersionLine(result.stdout || result.stderr);
