@@ -1327,6 +1327,65 @@ describe("recording health decode error and blank config hardening", (): void =>
     );
   });
 
+  it("surfaces matched error lines on nonzero-exit scans despite long leading output", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    const flagGuard =
+      'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac\ncase " $* " in *" level+info "*) ;; *) echo "missing level+info" >&2; exit 2;; esac';
+    const longLeading = "metadata-no-error ".repeat(40);
+
+    const audioFail = path.join(dir, "fake-audio-nonzero-long-metadata");
+    await writeFile(
+      audioFail,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        `echo '[info]     title           : ${longLeading}' >&2`,
+        "echo '[aac @ 0x] [error] Input buffer exhausted before END element found' >&2",
+        "exit 183",
+      ].join("\n") + "\n"
+    );
+    await chmod(audioFail, 0o755);
+    await expect(
+      createAudioAnalysisAdapter(audioFail)("damaged.mp4", 600)
+    ).rejects.toThrow(
+      /FFmpeg audio analysis decode error: \[aac @ 0x\] \[error\] Input buffer exhausted before END element found/
+    );
+    try {
+      await createAudioAnalysisAdapter(audioFail)("damaged.mp4", 600);
+      throw new Error("expected audio scan to reject");
+    } catch (error) {
+      expect(error instanceof Error ? error.message : String(error)).not.toContain(
+        "metadata-no-error"
+      );
+    }
+
+    const videoFail = path.join(dir, "fake-video-nonzero-long-metadata");
+    await writeFile(
+      videoFail,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        `echo '[info]     title           : ${longLeading}' >&2`,
+        "echo '[h264 @ 0x] [error] Error while decoding stream #0:0: Invalid data found when processing input' >&2",
+        "exit 183",
+      ].join("\n") + "\n"
+    );
+    await chmod(videoFail, 0o755);
+    await expect(
+      createVideoAnalysisAdapter(videoFail)("damaged.mp4", 600)
+    ).rejects.toThrow(
+      /FFmpeg video analysis decode error: \[h264 @ 0x\] \[error\] Error while decoding stream #0:0: Invalid data found when processing input/
+    );
+    try {
+      await createVideoAnalysisAdapter(videoFail)("damaged.mp4", 600);
+      throw new Error("expected video scan to reject");
+    } catch (error) {
+      expect(error instanceof Error ? error.message : String(error)).not.toContain(
+        "metadata-no-error"
+      );
+    }
+  });
+
   it("passes healthy audio/video scans with keyword-bearing metadata on stderr", async (): Promise<void> => {
     const dir = await makeRealTempDir();
     const flagGuard =
