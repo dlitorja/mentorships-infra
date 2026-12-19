@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import {
+  parseToolingVersion,
+  parseToolingVersionLine,
+  probeToolingBinary,
+  runRecordingHealthToolingProbe,
+} from "../../src/trigger/lib/recording-health-tooling";
+
+const fixedNow = () => new Date("2026-12-19T00:00:00.000Z");
+
+describe("recording health tooling probe", () => {
+  it("parses the first non-empty version line and token", () => {
+    expect(
+      parseToolingVersionLine(
+        "\nffmpeg version 7.1-static https://johnvansickle.com/ffmpeg/\nbuilt with gcc\n"
+      )
+    ).toBe("ffmpeg version 7.1-static https://johnvansickle.com/ffmpeg/");
+    expect(parseToolingVersion("ffprobe version 7.1-static Copyright")).toBe(
+      "7.1-static"
+    );
+    expect(parseToolingVersion("unexpected output")).toBeNull();
+    expect(parseToolingVersion(null)).toBeNull();
+  });
+
+  it("reports both binary versions and configured paths", async () => {
+    const result = await runRecordingHealthToolingProbe({
+      env: {
+        FFMPEG_PATH: "/usr/bin/ffmpeg",
+        FFPROBE_PATH: "/usr/bin/ffprobe",
+        TRIGGER_DEPLOYMENT_VERSION: "20261219.1",
+      },
+      now: fixedNow,
+      run: async (file, args) => {
+        expect(args).toEqual(["-version"]);
+        return {
+          stdout:
+            file === "/usr/bin/ffmpeg"
+              ? "ffmpeg version 7.1-static Copyright\n"
+              : "ffprobe version 7.1-static Copyright\n",
+          stderr: "",
+          exitCode: 0,
+        };
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(result.checkedAt).toBe("2026-12-19T00:00:00.000Z");
+    expect(result.paths).toEqual({
+      ffmpeg: "/usr/bin/ffmpeg",
+      ffprobe: "/usr/bin/ffprobe",
+    });
+    expect(result.ffmpeg).toMatchObject({
+      available: true,
+      version: "7.1-static",
+      error: null,
+    });
+    expect(result.ffprobe).toMatchObject({
+      available: true,
+      version: "7.1-static",
+      error: null,
+    });
+    expect(result.runtime.triggerDeploymentVersion).toBe("20261219.1");
+    expect(result.alertsEnabled).toBe(false);
+  });
+
+  it("fails closed when a binary is missing or exits non-zero", async () => {
+    const result = await runRecordingHealthToolingProbe({
+      env: {},
+      now: fixedNow,
+      run: async (file) => {
+        if (file === "ffprobe") {
+          return { stdout: "", stderr: "not found", exitCode: 127 };
+        }
+        throw new Error("spawn ffmpeg ENOENT");
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.ffmpeg.available).toBe(false);
+    expect(result.ffmpeg.error).toContain("ENOENT");
+    expect(result.ffprobe.available).toBe(false);
+    expect(result.ffprobe.error).toBe("exit code 127");
+  });
+
+  it("marks empty version output as unavailable", async () => {
+    const probe = await probeToolingBinary({
+      name: "ffmpeg",
+      path: "/usr/bin/ffmpeg",
+      run: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+    });
+    expect(probe.available).toBe(false);
+    expect(probe.error).toBe("version output was empty");
+  });
+});
