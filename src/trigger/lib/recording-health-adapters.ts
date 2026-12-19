@@ -131,6 +131,18 @@ function outputString(value: unknown): string {
   return "";
 }
 
+class BinaryRunError extends Error {
+  readonly stderr: string;
+  readonly stdout: string;
+
+  constructor(message: string, stderr: string, stdout: string) {
+    super(message);
+    this.name = "BinaryRunError";
+    this.stderr = stderr;
+    this.stdout = stdout;
+  }
+}
+
 async function runBinary(
   file: string,
   args: string[],
@@ -153,13 +165,21 @@ async function runBinary(
     const stderr = isOutputWithErrorFields(error)
       ? outputString(error.stderr)
       : "";
+    const stdout = isOutputWithErrorFields(error)
+      ? outputString(error.stdout)
+      : "";
     const message = isOutputWithErrorFields(error)
       ? outputString(error.message)
       : error instanceof Error
         ? error.message
         : "";
-    const detail = stderr.trim() || message || "unknown error";
-    throw new Error(`${file} failed: ${detail.slice(0, 500)}`);
+    const errorLine = findFfmpegErrorLine(stderr);
+    const detail = errorLine ?? (stderr.trim() || message || "unknown error");
+    throw new BinaryRunError(
+      `${file} failed: ${detail.slice(0, 500)}`,
+      stderr,
+      stdout
+    );
   }
 }
 
@@ -173,6 +193,17 @@ function findFfmpegErrorLine(stderr: string): string | null {
     if (errorLevelPattern.test(rawLine)) return rawLine.trim();
   }
   return null;
+}
+
+function analysisDecodeError(
+  label: "audio" | "video",
+  stderr: string
+): Error | null {
+  const errorLine = findFfmpegErrorLine(stderr);
+  if (!errorLine) return null;
+  return new Error(
+    `FFmpeg ${label} analysis decode error: ${errorLine.slice(0, 500)}`
+  );
 }
 
 function toFiniteNumber(value: unknown): number | undefined {
@@ -624,32 +655,36 @@ export function createAudioAnalysisAdapter(
     filePath: string,
     durationSeconds: number
   ): Promise<AudioAnalysis> => {
-    const { stdout, stderr } = await runBinary(
-      binary,
-      [
-        "-xerror",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "level+info",
-        "-i",
-        filePath,
-        "-vn",
-        "-af",
-        "silencedetect=noise=-50dB:d=2,volumedetect,astats=metadata=0:reset=0",
-        "-f",
-        "null",
-        "-",
-      ],
-      resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
-    );
-    const errorLine = findFfmpegErrorLine(stderr);
-    if (errorLine) {
-      throw new Error(
-        `FFmpeg audio analysis decode error: ${errorLine.slice(0, 500)}`
+    try {
+      const { stdout, stderr } = await runBinary(
+        binary,
+        [
+          "-xerror",
+          "-hide_banner",
+          "-nostats",
+          "-v",
+          "level+info",
+          "-i",
+          filePath,
+          "-vn",
+          "-af",
+          "silencedetect=noise=-50dB:d=2,volumedetect,astats=metadata=0:reset=0",
+          "-f",
+          "null",
+          "-",
+        ],
+        resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
       );
+      const error = analysisDecodeError("audio", stderr);
+      if (error) throw error;
+      return parseAudioAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
+    } catch (error) {
+      if (error instanceof BinaryRunError) {
+        const decodeError = analysisDecodeError("audio", error.stderr);
+        if (decodeError) throw decodeError;
+      }
+      throw error;
     }
-    return parseAudioAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
   };
 }
 
@@ -664,32 +699,36 @@ export function createVideoAnalysisAdapter(
     filePath: string,
     durationSeconds: number
   ): Promise<VideoAnalysis> => {
-    const { stdout, stderr } = await runBinary(
-      binary,
-      [
-        "-xerror",
-        "-hide_banner",
-        "-nostats",
-        "-v",
-        "level+info",
-        "-i",
-        filePath,
-        "-an",
-        "-vf",
-        "blackdetect=d=2:pix_th=0.10,freezedetect=n=-60dB:d=2",
-        "-f",
-        "null",
-        "-",
-      ],
-      resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
-    );
-    const errorLine = findFfmpegErrorLine(stderr);
-    if (errorLine) {
-      throw new Error(
-        `FFmpeg video analysis decode error: ${errorLine.slice(0, 500)}`
+    try {
+      const { stdout, stderr } = await runBinary(
+        binary,
+        [
+          "-xerror",
+          "-hide_banner",
+          "-nostats",
+          "-v",
+          "level+info",
+          "-i",
+          filePath,
+          "-an",
+          "-vf",
+          "blackdetect=d=2:pix_th=0.10,freezedetect=n=-60dB:d=2",
+          "-f",
+          "null",
+          "-",
+        ],
+        resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
       );
+      const error = analysisDecodeError("video", stderr);
+      if (error) throw error;
+      return parseVideoAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
+    } catch (error) {
+      if (error instanceof BinaryRunError) {
+        const decodeError = analysisDecodeError("video", error.stderr);
+        if (decodeError) throw decodeError;
+      }
+      throw error;
     }
-    return parseVideoAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
   };
 }
 
