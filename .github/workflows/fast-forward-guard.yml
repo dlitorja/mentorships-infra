@@ -146,14 +146,17 @@ jobs:
           set -euo pipefail
           fail_summary() {
             local message="$1"
+            local labels="${SELECTIVE_LABELS:-n/a (not fetched)}"
             {
               echo "<!-- fast-forward-guard-summary -->"
               echo "- decision: fail"
               echo "- headRef: $HEAD_REF"
               echo "- headRepo: $HEAD_REPO"
-              echo "- labels: n/a (not fetched)"
+              echo "- labels: $labels"
               echo "- baseSha: $BASE_SHA"
               echo "- headSha: $HEAD_SHA"
+              if [ -n "${CURRENT_MAIN:-}" ]; then echo "- mainSha: $CURRENT_MAIN"; fi
+              if [ -n "${STAGING_SHA:-}" ]; then echo "- stagingSha: $STAGING_SHA"; fi
               echo "- failure: $message"
             } >> "$GITHUB_STEP_SUMMARY"
           }
@@ -227,7 +230,7 @@ jobs:
                   if state["mergeCommits"] is not None:
                       summary.write(f"- mergeCommits: {state['mergeCommits']}\n")
                   for item in state["matched"]:
-                      summary.write(f"  - commit `{item['commit']}` patch-id `{item['patchId']}` matches staging `{', '.join(item['matchedStaging'])}`\n")
+                      summary.write(f"  - commit `{item['commit']}` patch-id `{item['patchId']}` verbatim-patch-id `{item['verbatimPatchId']}` matches staging `{', '.join(item['matchedStaging'])}`\n")
                   if state["failure"]:
                       summary.write(f"- failure: {state['failure']}\n")
 
@@ -247,14 +250,32 @@ jobs:
           def git(*args):
               return run(["git", *args]).strip()
 
-          def patch_id(parent, commit):
+          patch_cache = {}
+
+          def get_patch_ids(parent, commit):
+              if commit in patch_cache:
+                  return patch_cache[commit]
               diff = run(["git", "diff", "--no-ext-diff", "--no-color", parent, commit])
               if not diff.strip():
+                  patch_cache[commit] = None
                   return None
-              pid_out = run(["git", "patch-id", "--stable"], input_text=diff).strip()
-              if not pid_out:
-                  return None
-              return pid_out.splitlines()[0].split()[0]
+              stable_lines = run(["git", "patch-id", "--stable"], input_text=diff).strip().splitlines()
+              verbatim_lines = run(["git", "patch-id", "--verbatim"], input_text=diff).strip().splitlines()
+              if not stable_lines or not verbatim_lines:
+                  fail(f"empty patch-id for commit {commit}")
+              stable_id = stable_lines[0].split()[0]
+              verbatim_id = verbatim_lines[0].split()[0]
+              pair = (stable_id, verbatim_id)
+              patch_cache[commit] = pair
+              return pair
+
+          def parse_patch_id_lines(text):
+              mapping = {}
+              for line in text.splitlines():
+                  parts = line.split()
+                  if len(parts) >= 2:
+                      mapping[parts[1]] = parts[0]
+              return mapping
 
           try:
               if not re.match(r"^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$", head_ref):
@@ -272,12 +293,15 @@ jobs:
                       state["mergeCommits"] = merge_commits
                       fail(f"merge/root commits are not allowed on selective branches: {commit} has {len(parts) - 1} parent(s)")
               state["mergeCommits"] = 0
-              numstat = git("diff", "--numstat", "--no-renames", base, head)
+              # NUL-delimited numstat avoids Git path quoting; paths are raw filenames.
+              numstat = run(["git", "diff", "--numstat", "--no-renames", "-z", base, head])
               files = []
               changed_lines = 0
               binary_files = []
-              for line in numstat.splitlines():
-                  pieces = line.split("\t", 2)
+              for record in numstat.split("\0"):
+                  if not record:
+                      continue
+                  pieces = record.split("\t", 2)
                   if len(pieces) != 3:
                       fail("unexpected numstat output")
                   added, deleted, path = pieces
@@ -303,7 +327,7 @@ jobs:
                   r"(^|/)\.env(\..*)?$",
                   r"^deploy-prod\.env\.example$",
                   r"(^|/)package\.json$",
-                  r"(^|/)pnpm-lock\.yaml$",
+                  r"(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|bun\.lockb|npm-shrinkwrap\.json)$",
                   r"^pnpm-workspace\.yaml$",
                   r"(^|/)vercel\.json$",
                   r"^convex/schema\.ts$",
@@ -318,23 +342,36 @@ jobs:
                       state["denylist"] = f"fail: {path}"
                       fail(f"denied path changed by selective promotion: {path}")
               state["denylist"] = "pass"
+              # Batch-read staging history once; first-parent diffs of merge commits are
+              # included, and whitespace-exact verbatim patch-id must also match.
+              staging_log = run([
+                  "git", "log", "--diff-merges=first-parent", "--no-ext-diff", "--no-color",
+                  "--format=commit %H", "-p", "origin/staging",
+              ])
+              stable_out = run(["git", "patch-id", "--stable"], input_text=staging_log)
+              verbatim_out = run(["git", "patch-id", "--verbatim"], input_text=staging_log)
+              stable_map = parse_patch_id_lines(stable_out)
+              verbatim_map = parse_patch_id_lines(verbatim_out)
               staging_map = {}
-              for staging_commit in git("rev-list", "origin/staging").splitlines():
-                  parts = git("rev-list", "--parents", "-n", "1", staging_commit).split()
-                  if len(parts) < 2:
-                      continue
-                  pid = patch_id(parts[1], staging_commit)
-                  if pid:
-                      staging_map.setdefault(pid, []).append(staging_commit)
+              for staging_commit, stable_id in stable_map.items():
+                  verbatim_id = verbatim_map.get(staging_commit)
+                  if verbatim_id:
+                      staging_map.setdefault((stable_id, verbatim_id), []).append(staging_commit)
               for commit in commits:
                   parent = git("rev-parse", f"{commit}^1")
-                  pid = patch_id(parent, commit)
-                  if not pid:
+                  ids = get_patch_ids(parent, commit)
+                  if not ids:
                       fail(f"empty patch-id for selective commit {commit}")
-                  matches = sorted(staging_map.get(pid, []))
+                  stable_id, verbatim_id = ids
+                  matches = sorted(staging_map.get(ids, []))
                   if not matches:
-                      fail(f"commit {commit} patch-id {pid} is not equivalent to any commit reachable from origin/staging; conflict-resolution/non-staging change fails closed")
-                  state["matched"].append({"commit": commit, "patchId": pid, "matchedStaging": matches})
+                      fail(f"commit {commit} patch-id {stable_id} verbatim-patch-id {verbatim_id} is not equivalent to any commit reachable from origin/staging; whitespace-exact/conflict/non-staging change fails closed")
+                  state["matched"].append({
+                      "commit": commit,
+                      "patchId": stable_id,
+                      "verbatimPatchId": verbatim_id,
+                      "matchedStaging": matches,
+                  })
               write_summary("selective exception")
               print(f"SELECTIVE EXCEPTION APPROVED (guard) head={head} base={base} staging={staging_sha} files={len(files)} lines={changed_lines}")
           except SystemExit:
