@@ -41,7 +41,11 @@ export const RECORDING_HEALTH_MEDIA_TIMEOUTS = {
   downloadMinBytesPerSecond: 128 * 1024,
   binaryBaseMs: 60_000,
   binaryPerMediaSecondMs: 1_000,
-  maxMs: 30 * 60_000,
+  // Worst-case sequential budget (download + probe + 3 decode samples +
+  // audio + video) is 3 * 15m + 4 * 1m = 49m, inside the task's 60m
+  // maxDuration. This keeps adapter timeouts able to fire before the task
+  // platform timeout so the runner can return normal check results/alerts.
+  maxMs: 15 * 60_000,
 } as const;
 
 export function getDownloadTimeoutMs(expectedSize?: number): number {

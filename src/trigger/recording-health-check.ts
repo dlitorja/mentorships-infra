@@ -39,7 +39,7 @@ export const recordingHealthCheck = task({
     maxTimeoutInMs: 10_000,
     randomize: true,
   },
-  maxDuration: 300,
+  maxDuration: 3600,
   run: async (payload: RecordingHealthPayload): Promise<RecordingHealthResult> => {
     logger.info("Starting recording health check", {
       sessionId: payload.sessionId,

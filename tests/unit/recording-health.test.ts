@@ -1208,6 +1208,10 @@ describe("recording health adapter timeout scaling and return types", (): void =
     expect(getDownloadTimeoutMs(-1)).toBe(
       RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs
     );
+    expect(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs * 3 +
+        RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs * 4
+    ).toBeLessThanOrEqual(60 * 60_000);
   });
 
   it("scales full-file binary timeouts by duration with floor and cap", (): void => {
