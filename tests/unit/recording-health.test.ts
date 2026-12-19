@@ -1286,14 +1286,61 @@ describe("recording health adapter timeout scaling and return types", (): void =
 });
 
 describe("recording health decode error and blank config hardening", (): void => {
-  it("fails audio/video scans on exit-zero stderr decode errors and passes -xerror", async (): Promise<void> => {
+  it("fails audio/video scans on exit-zero error-level stderr", async (): Promise<void> => {
     const dir = await makeRealTempDir();
-    const audioOk = path.join(dir, "fake-audio-xerror-ok");
+    const flagGuard =
+      'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac\ncase " $* " in *" level+info "*) ;; *) echo "missing level+info" >&2; exit 2;; esac';
+
+    const audioErr = path.join(dir, "fake-audio-error-level");
+    await writeFile(
+      audioErr,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[volumedetect @ 0x] max_volume: -3.2 dB'",
+        "echo '[aac @ 0x] [error] recoverable corrupt frame' >&2",
+        "exit 0",
+      ].join("\n") + "\n"
+    );
+    await chmod(audioErr, 0o755);
+    await expect(
+      createAudioAnalysisAdapter(audioErr)("damaged.mp4", 600)
+    ).rejects.toThrow(
+      /FFmpeg audio analysis decode error: \[aac @ 0x\] \[error\] recoverable corrupt frame/
+    );
+
+    const videoErr = path.join(dir, "fake-video-error-level");
+    await writeFile(
+      videoErr,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[blackdetect @ 0x] black_start:0 black_end:1 black_duration:1'",
+        "echo '[h264 @ 0x] [error] recoverable corrupt frame' >&2",
+        "exit 0",
+      ].join("\n") + "\n"
+    );
+    await chmod(videoErr, 0o755);
+    await expect(
+      createVideoAnalysisAdapter(videoErr)("damaged.mp4", 600)
+    ).rejects.toThrow(
+      /FFmpeg video analysis decode error: \[h264 @ 0x\] \[error\] recoverable corrupt frame/
+    );
+  });
+
+  it("passes healthy audio/video scans with keyword-bearing metadata on stderr", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    const flagGuard =
+      'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac\ncase " $* " in *" level+info "*) ;; *) echo "missing level+info" >&2; exit 2;; esac';
+
+    const audioOk = path.join(dir, "fake-audio-healthy-metadata");
     await writeFile(
       audioOk,
       [
         "#!/bin/sh",
-        'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac',
+        flagGuard,
+        "echo '[info]     title           : Error handling workshop'",
+        "echo '[info]     comment         : corrupt failed decode error'",
         "echo '[volumedetect @ 0x] mean_volume: -20 dB'",
         "echo '[volumedetect @ 0x] max_volume: -3 dB'",
         "echo '[Parsed_astats_0 @ 0x] Peak level dB: -3.0'",
@@ -1308,12 +1355,14 @@ describe("recording health decode error and blank config hardening", (): void =>
     );
     expect(audioParsed.maxVolumeDb).toBe(-3);
 
-    const videoOk = path.join(dir, "fake-video-xerror-ok");
+    const videoOk = path.join(dir, "fake-video-healthy-metadata");
     await writeFile(
       videoOk,
       [
         "#!/bin/sh",
-        'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac',
+        flagGuard,
+        "echo '[info]     title           : Error handling workshop'",
+        "echo '[info]     comment         : corrupt failed decode error'",
         "echo '[blackdetect @ 0x] black_start:0 black_end:1 black_duration:1'",
       ].join("\n") + "\n"
     );
@@ -1323,38 +1372,6 @@ describe("recording health decode error and blank config hardening", (): void =>
       600
     );
     expect(videoParsed.blackSeconds).toBe(1);
-
-    const audioErr = path.join(dir, "fake-audio-xerror-exit0-err");
-    await writeFile(
-      audioErr,
-      [
-        "#!/bin/sh",
-        'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac',
-        "echo '[volumedetect @ 0x] max_volume: -3.2 dB'",
-        "echo 'recoverable corrupt frame' >&2",
-        "exit 0",
-      ].join("\n") + "\n"
-    );
-    await chmod(audioErr, 0o755);
-    await expect(
-      createAudioAnalysisAdapter(audioErr)("damaged.mp4", 600)
-    ).rejects.toThrow(/FFmpeg audio analysis decode error: recoverable corrupt frame/);
-
-    const videoErr = path.join(dir, "fake-video-xerror-exit0-err");
-    await writeFile(
-      videoErr,
-      [
-        "#!/bin/sh",
-        'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac',
-        "echo '[blackdetect @ 0x] black_start:0 black_end:1 black_duration:1'",
-        "echo 'recoverable corrupt frame' >&2",
-        "exit 0",
-      ].join("\n") + "\n"
-    );
-    await chmod(videoErr, 0o755);
-    await expect(
-      createVideoAnalysisAdapter(videoErr)("damaged.mp4", 600)
-    ).rejects.toThrow(/FFmpeg video analysis decode error: recoverable corrupt frame/);
   });
 
   it("falls back to default binaries when FFMPEG/FFPROBE paths are blank", (): void => {

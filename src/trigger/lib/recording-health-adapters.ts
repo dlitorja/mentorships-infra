@@ -164,11 +164,13 @@ async function runBinary(
 }
 
 function findFfmpegErrorLine(stderr: string): string | null {
-  const errorPattern =
-    /\b(error|invalid data|corrupt|failed|while decoding|decode error|could not|cannot|unable)\b/i;
+  // Scans run with `-v level+info` so filter/parser output remains available
+  // while error-level lines carry an explicit `[error]`/`[fatal]`/`[panic]`
+  // marker (after any component prefix). Do not match error-like words in
+  // info-level container metadata/titles.
+  const errorLevelPattern = /(?:^|\]\s+)\[(?:error|fatal|panic)\](?:\s|$)/i;
   for (const rawLine of stderr.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.length > 0 && errorPattern.test(line)) return line;
+    if (errorLevelPattern.test(rawLine)) return rawLine.trim();
   }
   return null;
 }
@@ -629,7 +631,7 @@ export function createAudioAnalysisAdapter(
         "-hide_banner",
         "-nostats",
         "-v",
-        "info",
+        "level+info",
         "-i",
         filePath,
         "-vn",
@@ -669,7 +671,7 @@ export function createVideoAnalysisAdapter(
         "-hide_banner",
         "-nostats",
         "-v",
-        "info",
+        "level+info",
         "-i",
         filePath,
         "-an",
