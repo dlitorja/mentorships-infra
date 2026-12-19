@@ -35,7 +35,80 @@ import {
 
 const execFileAsync = promisify(execFile);
 const BINARY_MAX_BUFFER = 10 * 1024 * 1024;
-const BINARY_TIMEOUT_MS = 60_000;
+
+export const RECORDING_HEALTH_MEDIA_TIMEOUTS = {
+  downloadBaseMs: 30_000,
+  downloadMinBytesPerSecond: 128 * 1024,
+  binaryBaseMs: 60_000,
+  binaryPerMediaSecondMs: 1_000,
+  maxMs: 30 * 60_000,
+} as const;
+
+export function getDownloadTimeoutMs(expectedSize?: number): number {
+  const base = RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs;
+  if (
+    expectedSize === undefined ||
+    !Number.isFinite(expectedSize) ||
+    expectedSize <= 0
+  ) {
+    return base;
+  }
+  const scaled = Math.ceil(
+    (expectedSize / RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadMinBytesPerSecond) *
+      1000
+  );
+  return Math.min(
+    RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs,
+    Math.max(base, scaled)
+  );
+}
+
+export function getMediaBinaryTimeoutMs(durationSeconds?: number): number {
+  const base = RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs;
+  if (
+    durationSeconds === undefined ||
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0
+  ) {
+    return base;
+  }
+  const scaled = Math.ceil(
+    durationSeconds * RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryPerMediaSecondMs
+  );
+  return Math.min(
+    RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs,
+    Math.max(base, scaled)
+  );
+}
+
+export type BinaryAdapterOptions = {
+  timeoutMs?: number;
+};
+
+function resolveBinaryTimeoutMs(
+  override: number | undefined,
+  durationSeconds?: number
+): number {
+  return override !== undefined && Number.isFinite(override) && override > 0
+    ? override
+    : getMediaBinaryTimeoutMs(durationSeconds);
+}
+
+function isBinaryTimeoutError(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  if (error.name === "TimeoutError" || error.code === "ETIMEDOUT") return true;
+  return (
+    error.killed === true &&
+    (error.signal === "SIGTERM" || error.signal === "SIGKILL")
+  );
+}
+
+function isFetchTimeoutError(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    (error.name === "TimeoutError" || error.name === "AbortError")
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -56,19 +129,23 @@ function outputString(value: unknown): string {
 
 async function runBinary(
   file: string,
-  args: string[]
+  args: string[],
+  timeoutMs: number
 ): Promise<{ stdout: string; stderr: string }> {
   try {
     const result = await execFileAsync(file, args, {
       encoding: "utf8",
       maxBuffer: BINARY_MAX_BUFFER,
-      timeout: BINARY_TIMEOUT_MS,
+      timeout: timeoutMs,
     });
     return {
       stdout: outputString(result.stdout),
       stderr: outputString(result.stderr),
     };
   } catch (error) {
+    if (isBinaryTimeoutError(error)) {
+      throw new Error(`${file} timed out after ${timeoutMs}ms`);
+    }
     const stderr = isOutputWithErrorFields(error)
       ? outputString(error.stderr)
       : "";
@@ -127,7 +204,7 @@ export function parseFfprobeJson(stdout: string): FfprobeResult {
   const recordStreams = rawStreams.filter(
     (stream): stream is Record<string, unknown> => isRecord(stream)
   );
-  const streams: FfprobeStream[] = recordStreams.map((stream) => ({
+  const streams: FfprobeStream[] = recordStreams.map((stream): FfprobeStream => ({
     type: typeof stream.codec_type === "string" ? stream.codec_type : undefined,
     codec: typeof stream.codec_name === "string" ? stream.codec_name : undefined,
     width: toFiniteNumber(stream.width),
@@ -142,7 +219,7 @@ export function parseFfprobeJson(stdout: string): FfprobeResult {
   let durationSeconds = toFiniteNumber(format.duration);
   if (durationSeconds === undefined) {
     const streamDurations = recordStreams
-      .map((stream) => toFiniteNumber(stream.duration))
+      .map((stream): number | undefined => toFiniteNumber(stream.duration))
       .filter((value): value is number => value !== undefined && value > 0);
     if (streamDurations.length > 0) {
       durationSeconds = Math.max(...streamDurations);
@@ -338,11 +415,18 @@ export async function downloadUrlToTempFile(params: {
   url: string;
   destDir: string;
   expectedSize?: number;
+  timeoutMs?: number;
 }): Promise<{ filePath: string }> {
   const filePath = path.join(params.destDir, "recording.mp4");
+  const timeoutMs =
+    params.timeoutMs !== undefined &&
+    Number.isFinite(params.timeoutMs) &&
+    params.timeoutMs > 0
+      ? params.timeoutMs
+      : getDownloadTimeoutMs(params.expectedSize);
   try {
     const response = await fetch(params.url, {
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       throw new Error(`download failed: HTTP ${response.status}`);
@@ -352,7 +436,7 @@ export async function downloadUrlToTempFile(params: {
       throw new Error("download failed: response body missing");
     }
     const source = Readable.from(
-      (async function* () {
+      (async function* (): AsyncGenerator<Buffer, void, unknown> {
         const reader = body.getReader();
         try {
           while (true) {
@@ -380,24 +464,32 @@ export async function downloadUrlToTempFile(params: {
     }
     return { filePath };
   } catch (error) {
-    await rm(filePath, { force: true }).catch(() => undefined);
+    await rm(filePath, { force: true }).catch((): undefined => undefined);
+    if (isFetchTimeoutError(error)) {
+      throw new Error(`download timed out after ${timeoutMs}ms`);
+    }
     throw error;
   }
 }
 
-export function createFfprobeAdapter(binary: string): (
-  filePath: string
-) => Promise<FfprobeResult> {
-  return async (filePath: string) => {
-    const { stdout } = await runBinary(binary, [
-      "-v",
-      "error",
-      "-print_format",
-      "json",
-      "-show_format",
-      "-show_streams",
-      filePath,
-    ]);
+export function createFfprobeAdapter(
+  binary: string,
+  options: BinaryAdapterOptions = {}
+): (filePath: string) => Promise<FfprobeResult> {
+  return async (filePath: string): Promise<FfprobeResult> => {
+    const { stdout } = await runBinary(
+      binary,
+      [
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        filePath,
+      ],
+      resolveBinaryTimeoutMs(options.timeoutMs)
+    );
     return parseFfprobeJson(stdout);
   };
 }
@@ -449,11 +541,17 @@ export function hasDecodedProgressOutput(stdout: string): boolean {
   return outTime > 0;
 }
 
-export function createDecodeSampleAdapter(binary: string): (
+export function createDecodeSampleAdapter(
+  binary: string,
+  options: BinaryAdapterOptions = {}
+): (
   filePath: string,
   point: DecodeSamplePoint
 ) => Promise<{ ok: boolean; error?: string }> {
-  return async (filePath: string, point: DecodeSamplePoint) => {
+  return async (
+    filePath: string,
+    point: DecodeSamplePoint
+  ): Promise<{ ok: boolean; error?: string }> => {
     try {
       const { stdout, stderr } = await runBinary(binary, [
         "-hide_banner",
@@ -475,7 +573,7 @@ export function createDecodeSampleAdapter(binary: string): (
         "-f",
         "null",
         "-",
-      ]);
+      ], resolveBinaryTimeoutMs(options.timeoutMs, point.durationSeconds));
       const errorOutput = stderr.trim();
       if (errorOutput.length > 0) {
         return {
@@ -499,11 +597,17 @@ export function createDecodeSampleAdapter(binary: string): (
   };
 }
 
-export function createAudioAnalysisAdapter(binary: string): (
+export function createAudioAnalysisAdapter(
+  binary: string,
+  options: BinaryAdapterOptions = {}
+): (
   filePath: string,
   durationSeconds: number
 ) => Promise<AudioAnalysis> {
-  return async (filePath: string, durationSeconds: number) => {
+  return async (
+    filePath: string,
+    durationSeconds: number
+  ): Promise<AudioAnalysis> => {
     const { stdout, stderr } = await runBinary(binary, [
       "-hide_banner",
       "-nostats",
@@ -517,16 +621,22 @@ export function createAudioAnalysisAdapter(binary: string): (
       "-f",
       "null",
       "-",
-    ]);
+    ], resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds));
     return parseAudioAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
   };
 }
 
-export function createVideoAnalysisAdapter(binary: string): (
+export function createVideoAnalysisAdapter(
+  binary: string,
+  options: BinaryAdapterOptions = {}
+): (
   filePath: string,
   durationSeconds: number
 ) => Promise<VideoAnalysis> {
-  return async (filePath: string, durationSeconds: number) => {
+  return async (
+    filePath: string,
+    durationSeconds: number
+  ): Promise<VideoAnalysis> => {
     const { stdout, stderr } = await runBinary(binary, [
       "-hide_banner",
       "-nostats",
@@ -540,7 +650,7 @@ export function createVideoAnalysisAdapter(binary: string): (
       "-f",
       "null",
       "-",
-    ]);
+    ], resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds));
     return parseVideoAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
   };
 }
@@ -554,7 +664,7 @@ export async function fetchB2Range(
     signal: AbortSignal.timeout(15_000),
   });
   const headers: Record<string, string | undefined> = {};
-  response.headers.forEach((value, key) => {
+  response.headers.forEach((value, key): void => {
     headers[key.toLowerCase()] = value;
   });
 
@@ -604,8 +714,10 @@ export function createRecordingHealthRuntimeDeps(options: {
         contentType: metadata.contentType,
       };
     },
-    getSignedPlaybackUrl: (key: string, contentType: string) =>
-      getRecordingStreamUrl(key, contentType, 300),
+    getSignedPlaybackUrl: (
+      key: string,
+      contentType: string
+    ): Promise<string> => getRecordingStreamUrl(key, contentType, 300),
     fetchRange: fetchB2Range,
     createTempDir: options.tempDir ?? createTempDir,
     removeTempDir: options.removeTempDir ?? removeTempDir,
@@ -638,9 +750,12 @@ export function createEnvGatedFailureAlertSender(options: {
 } = {}): (alert: RecordingHealthFailureAlert) => Promise<HealthAlertResult> {
   const env = options.env ?? process.env;
   const fetchImpl: FetchLike =
-    options.fetchImpl ?? ((url, init) => fetch(url, init));
+    options.fetchImpl ??
+    ((url: string, init?: RequestInit): Promise<Response> => fetch(url, init));
   const timeoutMs = options.timeoutMs ?? 10_000;
-  return async (alert: RecordingHealthFailureAlert) => {
+  return async (
+    alert: RecordingHealthFailureAlert
+  ): Promise<HealthAlertResult> => {
     if (env.RECORDING_HEALTH_ALERTS_ENABLED !== "true") return "skipped";
     const apiKey = env.RESEND_API_KEY;
     const from =
