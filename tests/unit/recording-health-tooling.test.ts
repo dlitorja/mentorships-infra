@@ -5,12 +5,13 @@ import {
   parseToolingVersionLine,
   probeToolingBinary,
   runRecordingHealthToolingProbe,
+  type CommandOutput,
 } from "../../src/trigger/lib/recording-health-tooling";
 
-const fixedNow = () => new Date("2026-12-19T00:00:00.000Z");
+const fixedNow = (): Date => new Date("2026-12-19T00:00:00.000Z");
 
-describe("recording health tooling probe", () => {
-  it("parses the first non-empty version line and token", () => {
+describe("recording health tooling probe", (): void => {
+  it("parses the first non-empty version line and token", (): void => {
     expect(
       parseToolingVersionLine(
         "\nffmpeg version 7.1-static https://johnvansickle.com/ffmpeg/\nbuilt with gcc\n"
@@ -23,7 +24,7 @@ describe("recording health tooling probe", () => {
     expect(parseToolingVersion(null)).toBeNull();
   });
 
-  it("reports both binary versions and configured paths", async () => {
+  it("reports both binary versions and configured paths", async (): Promise<void> => {
     const result = await runRecordingHealthToolingProbe({
       env: {
         FFMPEG_PATH: "/usr/bin/ffmpeg",
@@ -31,7 +32,10 @@ describe("recording health tooling probe", () => {
         TRIGGER_DEPLOYMENT_VERSION: "20261219.1",
       },
       now: fixedNow,
-      run: async (file, args) => {
+      run: async (
+        file: string,
+        args: string[]
+      ): Promise<CommandOutput> => {
         expect(args).toEqual(["-version"]);
         return {
           stdout:
@@ -63,11 +67,11 @@ describe("recording health tooling probe", () => {
     expect(result.alertsEnabled).toBe(false);
   });
 
-  it("fails closed when a binary is missing or exits non-zero", async () => {
+  it("fails closed when a binary is missing or exits non-zero", async (): Promise<void> => {
     const result = await runRecordingHealthToolingProbe({
       env: {},
       now: fixedNow,
-      run: async (file) => {
+      run: async (file: string): Promise<CommandOutput> => {
         if (file === "ffprobe") {
           return { stdout: "", stderr: "not found", exitCode: 127 };
         }
@@ -81,17 +85,21 @@ describe("recording health tooling probe", () => {
     expect(result.ffprobe.error).toBe("exit code 127: not found");
   });
 
-  it("marks empty version output as unavailable", async () => {
+  it("marks empty version output as unavailable", async (): Promise<void> => {
     const probe = await probeToolingBinary({
       name: "ffmpeg",
       path: "/usr/bin/ffmpeg",
-      run: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+      run: async (): Promise<CommandOutput> => ({
+        stdout: "",
+        stderr: "",
+        exitCode: 0,
+      }),
     });
     expect(probe.available).toBe(false);
     expect(probe.error).toBe("version output was empty");
   });
 
-  it("surfaces spawn errors through the real command runner", async () => {
+  it("surfaces spawn errors through the real command runner", async (): Promise<void> => {
     const missingPath = "/nonexistent/recording-health-tooling-probe-ffmpeg";
     const probe = await probeToolingBinary({
       name: "ffmpeg",

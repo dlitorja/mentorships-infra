@@ -5,13 +5,13 @@ import {
   recordingHealthFfmpegExtensions,
 } from "../../src/recording-health-ffmpeg-config";
 
-describe("recording-health FFmpeg build extension gate", () => {
-  it("is off by default for production-safe deploys", () => {
+describe("recording-health FFmpeg build extension gate", (): void => {
+  it("is off by default for production-safe deploys", (): void => {
     expect(isRecordingHealthFfmpegExtensionEnabled({})).toBe(false);
     expect(recordingHealthFfmpegExtensions({})).toEqual([]);
   });
 
-  it("only enables for the explicit staging-only value", () => {
+  it("only enables for the explicit staging-only value", (): void => {
     for (const value of ["", "true", "1", "staging", "prod", "STAGING-ONLY"]) {
       expect(
         isRecordingHealthFfmpegExtensionEnabled({
@@ -21,7 +21,7 @@ describe("recording-health FFmpeg build extension gate", () => {
     }
   });
 
-  it("returns the static FFmpeg 7 build extension when explicitly staged", () => {
+  it("returns the static FFmpeg 7 build extension when explicitly staged", (): void => {
     const extensions = recordingHealthFfmpegExtensions({
       [RECORDING_HEALTH_FFMPEG_EXTENSION_ENV]: " staging-only ",
     });

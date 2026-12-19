@@ -104,8 +104,8 @@ export type RecordingHealthToolingProbeResult = {
 export function parseToolingVersionLine(output: string): string | null {
   const line = output
     .split(/\r?\n/)
-    .map((value) => value.trim())
-    .find((value) => value.length > 0);
+    .map((value): string => value.trim())
+    .find((value): boolean => value.length > 0);
   return line ?? null;
 }
 
@@ -169,7 +169,9 @@ export async function runRecordingHealthToolingProbe(params: {
 }): Promise<RecordingHealthToolingProbeResult> {
   const ffmpegPath = params.env.FFMPEG_PATH?.trim() || "ffmpeg";
   const ffprobePath = params.env.FFPROBE_PATH?.trim() || "ffprobe";
-  const checkedAt = (params.now ?? (() => new Date()))().toISOString();
+  const checkedAt = (
+    params.now ?? ((): Date => new Date())
+  )().toISOString();
   const ffmpeg = await probeToolingBinary({
     name: "ffmpeg",
     path: ffmpegPath,
