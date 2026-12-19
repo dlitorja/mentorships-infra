@@ -16,13 +16,16 @@ import {
   runRecordingHealthCheck,
   shouldSendHealthAlert,
   type AudioAnalysis,
+  type B2HeadResult,
   type DecodeSamplePoint,
   type HealthAlertResult,
   type HealthCheckResult,
   type RecordingHealthDeps,
   type RecordingHealthFailureAlert,
   type RecordingHealthMetadata,
+  type RangeProbeResult,
   type RecordingHealthResult,
+  type FfprobeResult,
   type VideoAnalysis,
 } from "../../src/trigger/lib/recording-health";
 import {
@@ -41,6 +44,7 @@ import {
   parseVideoAnalysisOutput,
   RECORDING_HEALTH_MEDIA_TIMEOUTS,
   removeTempDir,
+  resolveRecordingHealthBinaryPaths,
 } from "../../src/trigger/lib/recording-health-adapters";
 import {
   CORRUPT_PROBES,
@@ -93,15 +97,15 @@ function makeDeps(overrides: Partial<RecordingHealthDeps> = {}): TestDepsBundle 
     downloadCalls: [],
   };
   const deps: RecordingHealthDeps = {
-    getObjectHead: vi.fn(async () => ({
+    getObjectHead: vi.fn(async (): Promise<B2HeadResult> => ({
       exists: true,
       size: 12_000_000,
       contentType: "video/mp4",
     })),
     getSignedPlaybackUrl: vi.fn(
-      async () => "https://signed.example/recordings/synthetic/rec.mp4"
+      async (): Promise<string> => "https://signed.example/recordings/synthetic/rec.mp4"
     ),
-    fetchRange: vi.fn(async () => ({
+    fetchRange: vi.fn(async (): Promise<RangeProbeResult> => ({
       status: 206,
       headers: {
         "content-range": "bytes 0-1023/12000000",
@@ -109,24 +113,24 @@ function makeDeps(overrides: Partial<RecordingHealthDeps> = {}): TestDepsBundle 
       },
       bytesRead: 1024,
     })),
-    createTempDir: vi.fn(async () => "/tmp/recording-health-fake"),
-    removeTempDir: vi.fn(async (dir: string) => {
+    createTempDir: vi.fn(async (): Promise<string> => "/tmp/recording-health-fake"),
+    removeTempDir: vi.fn(async (dir: string): Promise<void> => {
       calls.removeDirs.push(dir);
     }),
-    downloadToTempFile: vi.fn(async (params) => {
+    downloadToTempFile: vi.fn(async (params): Promise<{ filePath: string }> => {
       calls.downloadCalls.push(params);
       return { filePath: `${params.destDir}/recording.mp4` };
     }),
-    probe: vi.fn(async (filePath: string) => {
+    probe: vi.fn(async (filePath: string): Promise<FfprobeResult> => {
       calls.probePaths.push(filePath);
       return HEALTHY_PROBE;
     }),
-    decodeSample: vi.fn(async (_filePath: string, point: DecodeSamplePoint) => {
+    decodeSample: vi.fn(async (_filePath: string, point: DecodeSamplePoint): Promise<{ ok: boolean }> => {
       calls.decodePoints.push(point);
       return { ok: true };
     }),
-    analyzeAudio: vi.fn(async () => HEALTHY_AUDIO),
-    analyzeVideo: vi.fn(async () => HEALTHY_VIDEO),
+    analyzeAudio: vi.fn(async (): Promise<AudioAnalysis> => HEALTHY_AUDIO),
+    analyzeVideo: vi.fn(async (): Promise<VideoAnalysis> => HEALTHY_VIDEO),
     sendFailureAlert: vi.fn(
       async (alert: RecordingHealthFailureAlert): Promise<HealthAlertResult> => {
         calls.alerts.push(alert);
@@ -139,19 +143,19 @@ function makeDeps(overrides: Partial<RecordingHealthDeps> = {}): TestDepsBundle 
 }
 
 function check(result: RecordingHealthResult, id: string): HealthCheckResult {
-  const found = result.checks.find((item) => item.id === id);
+  const found = result.checks.find((item): boolean => item.id === id);
   if (!found) throw new Error(`missing check ${id}`);
   return found;
 }
 
-describe("metadata checks", () => {
-  it("passes a clean ready recording with no alert", async () => {
+describe("metadata checks", (): void => {
+  it("passes a clean ready recording with no alert", async (): Promise<void> => {
     const { deps, calls } = makeDeps();
     const result = await runRecordingHealthCheck(syntheticMetadata(), deps);
     expect(result.status).toBe("pass");
     expect(result.failures).toEqual([]);
     expect(result.warnings).toEqual([]);
-    expect(result.checks.map((item) => item.id)).toEqual(
+    expect(result.checks.map((item): string => item.id)).toEqual(
       expect.arrayContaining([
         "recording_key",
         "retention_expiry",
@@ -183,7 +187,7 @@ describe("metadata checks", () => {
     });
   });
 
-  it("fails non-ready transfer and missing or non-recording keys", async () => {
+  it("fails non-ready transfer and missing or non-recording keys", async (): Promise<void> => {
     const { deps } = makeDeps();
     const notReady = await runRecordingHealthCheck(
       syntheticMetadata({ recordingTransferStatus: "uploading" }),
@@ -207,7 +211,7 @@ describe("metadata checks", () => {
     expect(calls2.removeDirs).toEqual([]);
   });
 
-  it("warns within the 24h retention grace and fails once overdue", async () => {
+  it("warns within the 24h retention grace and fails once overdue", async (): Promise<void> => {
     const withinGrace = await runRecordingHealthCheck(
       syntheticMetadata({ recordingExpiresAt: HEALTH_NOW - 60 * 60 * 1000 }),
       makeDeps().deps
@@ -227,7 +231,7 @@ describe("metadata checks", () => {
     expect(check(overdue, "retention_expiry").outcome).toBe("fail");
   });
 
-  it("checks Daily cleanup status consistency", async () => {
+  it("checks Daily cleanup status consistency", async (): Promise<void> => {
     const done = await runRecordingHealthCheck(syntheticMetadata(), makeDeps().deps);
     expect(check(done, "daily_cleanup_status").outcome).toBe("pass");
 
@@ -267,11 +271,11 @@ describe("metadata checks", () => {
   });
 });
 
-describe("B2 object and playback range checks", () => {
-  it("fails missing, empty, and wrong-content-type objects with clear reasons", async () => {
+describe("B2 object and playback range checks", (): void => {
+  it("fails missing, empty, and wrong-content-type objects with clear reasons", async (): Promise<void> => {
     const missing = await runRecordingHealthCheck(
       syntheticMetadata(),
-      makeDeps({ getObjectHead: vi.fn(async () => null) }).deps
+      makeDeps({ getObjectHead: vi.fn(async (): Promise<B2HeadResult | null> => null) }).deps
     );
     expect(missing.status).toBe("fail");
     expect(check(missing, "b2_object_exists").outcome).toBe("fail");
@@ -281,7 +285,7 @@ describe("B2 object and playback range checks", () => {
     const empty = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        getObjectHead: vi.fn(async () => ({
+        getObjectHead: vi.fn(async (): Promise<B2HeadResult> => ({
           exists: true,
           size: 0,
           contentType: "video/mp4",
@@ -293,7 +297,7 @@ describe("B2 object and playback range checks", () => {
     const wrongType = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        getObjectHead: vi.fn(async () => ({
+        getObjectHead: vi.fn(async (): Promise<B2HeadResult> => ({
           exists: true,
           size: 100,
           contentType: "application/octet-stream",
@@ -308,7 +312,7 @@ describe("B2 object and playback range checks", () => {
     const webm = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        getObjectHead: vi.fn(async () => ({
+        getObjectHead: vi.fn(async (): Promise<B2HeadResult> => ({
           exists: true,
           size: 12_000_000,
           contentType: "video/webm",
@@ -320,9 +324,9 @@ describe("B2 object and playback range checks", () => {
     expect(webm.alert.status).toBe("not_needed");
   });
 
-  it("fails B2 HEAD errors without throwing", async () => {
+  it("fails B2 HEAD errors without throwing", async (): Promise<void> => {
     const { deps } = makeDeps({
-      getObjectHead: vi.fn(async () => {
+      getObjectHead: vi.fn(async (): Promise<never> => {
         throw new Error("credentials missing");
       }),
     });
@@ -333,11 +337,11 @@ describe("B2 object and playback range checks", () => {
     );
   });
 
-  it("verifies signed URL issuance and HTTP Range behavior", async () => {
+  it("verifies signed URL issuance and HTTP Range behavior", async (): Promise<void> => {
     const badUrl = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        getSignedPlaybackUrl: vi.fn(async () => "http://insecure.example/x"),
+        getSignedPlaybackUrl: vi.fn(async (): Promise<string> => "http://insecure.example/x"),
       }).deps
     );
     expect(check(badUrl, "playback_signed_url").outcome).toBe("fail");
@@ -346,7 +350,7 @@ describe("B2 object and playback range checks", () => {
     const signedThrows = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        getSignedPlaybackUrl: vi.fn(async () => {
+        getSignedPlaybackUrl: vi.fn(async (): Promise<never> => {
           throw new Error("signing denied");
         }),
       }).deps
@@ -358,7 +362,7 @@ describe("B2 object and playback range checks", () => {
     const range200 = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        fetchRange: vi.fn(async () => ({
+        fetchRange: vi.fn(async (): Promise<RangeProbeResult> => ({
           status: 200,
           headers: { "content-type": "video/mp4" },
           bytesRead: 12000000,
@@ -373,7 +377,7 @@ describe("B2 object and playback range checks", () => {
     const badHeaders = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        fetchRange: vi.fn(async () => ({
+        fetchRange: vi.fn(async (): Promise<RangeProbeResult> => ({
           status: 206,
           headers: {
             "content-range": "bytes 0-1023/999",
@@ -391,8 +395,8 @@ describe("B2 object and playback range checks", () => {
   });
 });
 
-describe("FFprobe, streams, duration and decode samples", () => {
-  it("uses the proposed max(5s, 5%) duration tolerance and fails beyond it", async () => {
+describe("FFprobe, streams, duration and decode samples", (): void => {
+  it("uses the proposed max(5s, 5%) duration tolerance and fails beyond it", async (): Promise<void> => {
     expect(DURATION_TOLERANCE).toEqual({ minSeconds: 5, ratio: 0.05 });
     expect(getDurationToleranceSeconds(40)).toBe(5);
     expect(getDurationToleranceSeconds(600)).toBe(30);
@@ -400,7 +404,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     const passLong = await runRecordingHealthCheck(
       syntheticMetadata({ recordingDurationSeconds: 600 }),
       makeDeps({
-        probe: vi.fn(async () => ({ ...HEALTHY_PROBE, durationSeconds: 629 })),
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({ ...HEALTHY_PROBE, durationSeconds: 629 })),
       }).deps
     );
     expect(check(passLong, "duration_consistency").outcome).toBe("pass");
@@ -408,7 +412,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     const failLong = await runRecordingHealthCheck(
       syntheticMetadata({ recordingDurationSeconds: 600 }),
       makeDeps({
-        probe: vi.fn(async () => ({ ...HEALTHY_PROBE, durationSeconds: 631 })),
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({ ...HEALTHY_PROBE, durationSeconds: 631 })),
       }).deps
     );
     expect(failLong.status).toBe("fail");
@@ -417,7 +421,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     const failShort = await runRecordingHealthCheck(
       syntheticMetadata({ recordingDurationSeconds: 40 }),
       makeDeps({
-        probe: vi.fn(async () => ({ ...HEALTHY_PROBE, durationSeconds: 46 })),
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({ ...HEALTHY_PROBE, durationSeconds: 46 })),
       }).deps
     );
     expect(check(failShort, "duration_consistency").outcome).toBe("fail");
@@ -432,9 +436,9 @@ describe("FFprobe, streams, duration and decode samples", () => {
 
   it.each(CORRUPT_PROBES)(
     "fails corrupt probe fixture $label with a clear container reason",
-    async ({ probe, expectedFailure }) => {
+    async ({ probe, expectedFailure }): Promise<void> => {
       const { deps, calls } = makeDeps({
-        probe: vi.fn(async () => probe),
+        probe: vi.fn(async (): Promise<FfprobeResult> => probe),
       });
       const result = await runRecordingHealthCheck(syntheticMetadata(), deps);
       expect(result.status).toBe("fail");
@@ -446,9 +450,9 @@ describe("FFprobe, streams, duration and decode samples", () => {
     }
   );
 
-  it("fails FFprobe errors and still cleans up the temp copy", async () => {
+  it("fails FFprobe errors and still cleans up the temp copy", async (): Promise<void> => {
     const { deps, calls } = makeDeps({
-      probe: vi.fn(async () => {
+      probe: vi.fn(async (): Promise<never> => {
         throw new Error("moov atom not found");
       }),
     });
@@ -462,11 +466,11 @@ describe("FFprobe, streams, duration and decode samples", () => {
     expect(calls.alerts).toHaveLength(1);
   });
 
-  it("validates video and audio stream metadata, allowing audio-only recordings", async () => {
+  it("validates video and audio stream metadata, allowing audio-only recordings", async (): Promise<void> => {
     const badVideo = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        probe: vi.fn(async () => ({
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({
           ...HEALTHY_PROBE,
           streams: [
             { type: "video", codec: "h264", width: 0, height: 720, frameRate: 30 },
@@ -480,7 +484,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     const badAudio = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        probe: vi.fn(async () => ({
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({
           ...HEALTHY_PROBE,
           streams: [
             HEALTHY_PROBE.streams[0],
@@ -494,7 +498,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     const audioOnly = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        probe: vi.fn(async () => ({
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({
           ...HEALTHY_PROBE,
           streams: [HEALTHY_PROBE.streams[1]],
         })),
@@ -509,7 +513,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     const noAudio = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        probe: vi.fn(async () => ({
+        probe: vi.fn(async (): Promise<FfprobeResult> => ({
           ...HEALTHY_PROBE,
           streams: [HEALTHY_PROBE.streams[0]],
         })),
@@ -520,7 +524,7 @@ describe("FFprobe, streams, duration and decode samples", () => {
     expect(check(noAudio, "audio_silence").outcome).toBe("fail");
   });
 
-  it("plans beginning/middle/end decode samples and handles short clips", () => {
+  it("plans beginning/middle/end decode samples and handles short clips", (): void => {
     expect(planDecodeSamplePoints(0)).toEqual([]);
     expect(planDecodeSamplePoints(-5)).toEqual([]);
     expect(planDecodeSamplePoints(Number.NaN)).toEqual([]);
@@ -530,7 +534,11 @@ describe("FFprobe, streams, duration and decode samples", () => {
     expect(planDecodeSamplePoints(2)).toEqual([
       { label: "full", startSeconds: 0, durationSeconds: 2 },
     ]);
-    expect(planDecodeSamplePoints(3).map((p) => p.label)).toEqual([
+    expect(
+      planDecodeSamplePoints(3).map(
+        (p): "full" | "start" | "middle" | "end" => p.label
+      )
+    ).toEqual([
       "start",
       "middle",
       "end",
@@ -547,10 +555,10 @@ describe("FFprobe, streams, duration and decode samples", () => {
     ]);
   });
 
-  it("fails when any decode sample fails and reports the sample window", async () => {
+  it("fails when any decode sample fails and reports the sample window", async (): Promise<void> => {
     const decodedPoints: DecodeSamplePoint[] = [];
     const { deps, calls } = makeDeps({
-      decodeSample: vi.fn(async (_path: string, point: DecodeSamplePoint) => {
+      decodeSample: vi.fn(async (_path: string, point: DecodeSamplePoint): Promise<{ ok: boolean; error?: string }> => {
         decodedPoints.push(point);
         return {
           ok: point.label !== "middle",
@@ -563,7 +571,9 @@ describe("FFprobe, streams, duration and decode samples", () => {
     expect(check(result, "decode_samples").outcome).toBe("fail");
     expect(check(result, "decode_samples").reason).toContain("middle@299s");
     expect(check(result, "decode_samples").reason).toContain("corrupt packet");
-    expect(decodedPoints.map((p) => p.label)).toEqual([
+    expect(
+      decodedPoints.map((p): "full" | "start" | "middle" | "end" => p.label)
+    ).toEqual([
       "start",
       "middle",
       "end",
@@ -571,11 +581,11 @@ describe("FFprobe, streams, duration and decode samples", () => {
     expect(calls.removeDirs).toHaveLength(1);
   });
 
-  it("handles a 1-second clip with a single full-clip decode sample", async () => {
+  it("handles a 1-second clip with a single full-clip decode sample", async (): Promise<void> => {
     const { deps, calls } = makeDeps({
-      probe: vi.fn(async () => ({ ...HEALTHY_PROBE, durationSeconds: 1 })),
-      analyzeAudio: vi.fn(async () => ({ ...HEALTHY_AUDIO, durationSeconds: 1 })),
-      analyzeVideo: vi.fn(async () => ({ ...HEALTHY_VIDEO, durationSeconds: 1 })),
+      probe: vi.fn(async (): Promise<FfprobeResult> => ({ ...HEALTHY_PROBE, durationSeconds: 1 })),
+      analyzeAudio: vi.fn(async (): Promise<AudioAnalysis> => ({ ...HEALTHY_AUDIO, durationSeconds: 1 })),
+      analyzeVideo: vi.fn(async (): Promise<VideoAnalysis> => ({ ...HEALTHY_VIDEO, durationSeconds: 1 })),
     });
     const result = await runRecordingHealthCheck(
       syntheticMetadata({ recordingDurationSeconds: 1 }),
@@ -588,8 +598,8 @@ describe("FFprobe, streams, duration and decode samples", () => {
   });
 });
 
-describe("audio silence/clipping and video black/frozen checks", () => {
-  it("evaluates audio silence with pass/warn/fail reasons", () => {
+describe("audio silence/clipping and video black/frozen checks", (): void => {
+  it("evaluates audio silence with pass/warn/fail reasons", (): void => {
     expect(evaluateAudioSilence(HEALTHY_AUDIO, 600).outcome).toBe("pass");
     const fail = evaluateAudioSilence(
       { ...HEALTHY_AUDIO, maxVolumeDb: -61 },
@@ -613,7 +623,7 @@ describe("audio silence/clipping and video black/frozen checks", () => {
     );
   });
 
-  it("evaluates audio clipping with pass/warn/fail reasons", () => {
+  it("evaluates audio clipping with pass/warn/fail reasons", (): void => {
     expect(evaluateAudioClipping(HEALTHY_AUDIO).outcome).toBe("pass");
     expect(
       evaluateAudioClipping({
@@ -632,7 +642,7 @@ describe("audio silence/clipping and video black/frozen checks", () => {
     ).toBe("fail");
   });
 
-  it("treats valid camera-off black video and screen-share static video as warnings only", async () => {
+  it("treats valid camera-off black video and screen-share static video as warnings only", async (): Promise<void> => {
     const cameraOff: VideoAnalysis = {
       durationSeconds: 600,
       blackSeconds: 600,
@@ -656,7 +666,7 @@ describe("audio silence/clipping and video black/frozen checks", () => {
     const result = await runRecordingHealthCheck(
       syntheticMetadata(),
       makeDeps({
-        analyzeVideo: vi.fn(async () => screenShare),
+        analyzeVideo: vi.fn(async (): Promise<VideoAnalysis> => screenShare),
       }).deps
     );
     expect(result.status).toBe("warn");
@@ -664,12 +674,12 @@ describe("audio silence/clipping and video black/frozen checks", () => {
     expect(result.alert.status).toBe("not_needed");
   });
 
-  it("fails noisy audio/video analysis errors and alerts once", async () => {
+  it("fails noisy audio/video analysis errors and alerts once", async (): Promise<void> => {
     const { deps, calls } = makeDeps({
-      analyzeAudio: vi.fn(async () => {
+      analyzeAudio: vi.fn(async (): Promise<never> => {
         throw new Error("audio decode failed");
       }),
-      analyzeVideo: vi.fn(async () => {
+      analyzeVideo: vi.fn(async (): Promise<never> => {
         throw new Error("video decode failed");
       }),
     });
@@ -684,16 +694,16 @@ describe("audio silence/clipping and video black/frozen checks", () => {
   });
 });
 
-describe("temporary copy cleanup and failure-only alerting", () => {
-  it("deletes the temporary copy on download failure and alerts on failure", async () => {
+describe("temporary copy cleanup and failure-only alerting", (): void => {
+  it("deletes the temporary copy on download failure and alerts on failure", async (): Promise<void> => {
     const dir = await makeRealTempDir();
     const { deps, calls } = makeDeps({
-      createTempDir: vi.fn(async () => dir),
-      removeTempDir: vi.fn(async (d: string) => {
+      createTempDir: vi.fn(async (): Promise<string> => dir),
+      removeTempDir: vi.fn(async (d: string): Promise<void> => {
         calls.removeDirs.push(d);
         await removeTempDir(d);
       }),
-      downloadToTempFile: vi.fn(async ({ destDir }: { destDir: string }) => {
+      downloadToTempFile: vi.fn(async ({ destDir }: { destDir: string }): Promise<never> => {
         await writeFile(path.join(destDir, "partial.mp4"), "partial");
         throw new Error("download interrupted");
       }),
@@ -710,12 +720,12 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     expect(calls.alerts).toHaveLength(1);
   });
 
-  it("deletes the temporary copy after successful and error paths (real fs)", async () => {
+  it("deletes the temporary copy after successful and error paths (real fs)", async (): Promise<void> => {
     const dir = await makeRealTempDir();
     const { deps } = makeDeps({
-      createTempDir: vi.fn(async () => dir),
+      createTempDir: vi.fn(async (): Promise<string> => dir),
       removeTempDir,
-      downloadToTempFile: vi.fn(async ({ destDir }: { destDir: string }) => {
+      downloadToTempFile: vi.fn(async ({ destDir }: { destDir: string }): Promise<{ filePath: string }> => {
         const filePath = path.join(destDir, "recording.mp4");
         await writeFile(filePath, "synthetic-media");
         return { filePath };
@@ -729,14 +739,14 @@ describe("temporary copy cleanup and failure-only alerting", () => {
 
     const dir2 = await makeRealTempDir();
     const { deps: deps2 } = makeDeps({
-      createTempDir: vi.fn(async () => dir2),
+      createTempDir: vi.fn(async (): Promise<string> => dir2),
       removeTempDir,
-      downloadToTempFile: vi.fn(async ({ destDir }: { destDir: string }) => {
+      downloadToTempFile: vi.fn(async ({ destDir }: { destDir: string }): Promise<{ filePath: string }> => {
         const filePath = path.join(destDir, "recording.mp4");
         await writeFile(filePath, "synthetic-media");
         return { filePath };
       }),
-      probe: vi.fn(async () => {
+      probe: vi.fn(async (): Promise<never> => {
         throw new Error("probe failed");
       }),
     });
@@ -745,9 +755,9 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     expect(existsSync(dir2)).toBe(false);
   });
 
-  it("reports cleanup failures as a failed check and includes it in the failure alert", async () => {
+  it("reports cleanup failures as a failed check and includes it in the failure alert", async (): Promise<void> => {
     const { deps, calls } = makeDeps({
-      removeTempDir: vi.fn(async () => {
+      removeTempDir: vi.fn(async (): Promise<never> => {
         throw new Error("directory busy");
       }),
     });
@@ -757,16 +767,16 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     expect(check(result, "temp_cleanup").reason).toContain("directory busy");
     expect(calls.alerts).toHaveLength(1);
     expect(
-      calls.alerts[0].failedChecks.some((c) => c.id === "temp_cleanup")
+      calls.alerts[0].failedChecks.some((c): boolean => c.id === "temp_cleanup")
     ).toBe(true);
   });
 
-  it("sends exactly one failure-only alert and never alerts on pass/warn", async () => {
+  it("sends exactly one failure-only alert and never alerts on pass/warn", async (): Promise<void> => {
     const pass = await runRecordingHealthCheck(syntheticMetadata(), makeDeps().deps);
     expect(shouldSendHealthAlert(pass)).toBe(false);
 
     const { deps: warnDeps, calls: warnCalls } = makeDeps({
-      analyzeVideo: vi.fn(async () => ({
+      analyzeVideo: vi.fn(async (): Promise<VideoAnalysis> => ({
         durationSeconds: 600,
         blackSeconds: 600,
         freezeSeconds: 0,
@@ -778,7 +788,7 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     expect(warnCalls.alerts).toEqual([]);
 
     const { deps, calls } = makeDeps({
-      fetchRange: vi.fn(async () => {
+      fetchRange: vi.fn(async (): Promise<never> => {
         throw new Error("range timeout");
       }),
     });
@@ -789,7 +799,7 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     const alert = calls.alerts[0];
     expect(alert.sessionId).toBe("synthetic-session-health-001");
     expect(alert.failedChecks.length).toBe(fail.failures.length);
-    expect(alert.failedChecks.every((item) => item.outcome === "fail")).toBe(
+    expect(alert.failedChecks.every((item): boolean => item.outcome === "fail")).toBe(
       true
     );
     expect(alert.warningCount).toBe(fail.warnings.length);
@@ -801,9 +811,9 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     expect(fail.alert).toEqual({ attempted: true, status: "sent" });
   });
 
-  it("records alert-sender errors without masking the failed health result", async () => {
+  it("records alert-sender errors without masking the failed health result", async (): Promise<void> => {
     const { deps } = makeDeps({
-      sendFailureAlert: vi.fn(async () => {
+      sendFailureAlert: vi.fn(async (): Promise<never> => {
         throw new Error("email down");
       }),
     });
@@ -819,8 +829,8 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     });
   });
 
-  it("keeps the env-gated alert sender disabled by default", async () => {
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+  it("keeps the env-gated alert sender disabled by default", async (): Promise<void> => {
+    const fetchMock = vi.fn(async (): Promise<Response> => new Response("{}", { status: 200 }));
     const sender = createEnvGatedFailureAlertSender({
       env: {},
       fetchImpl: fetchMock,
@@ -835,7 +845,7 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("returns sent/failed promptly with an abort signal and handles timeout", async () => {
+  it("returns sent/failed promptly with an abort signal and handles timeout", async (): Promise<void> => {
     const alert: RecordingHealthFailureAlert = {
       sessionId: "synthetic-session-health-001",
       failedChecks: [
@@ -876,7 +886,7 @@ describe("temporary copy cleanup and failure-only alerting", () => {
 
     const stalledFetch = vi.fn(
       (_url: string, init?: RequestInit): Promise<Response> =>
-        new Promise<Response>((_resolve, reject) => {
+        new Promise<Response>((_resolve, reject): void => {
           const signal = init?.signal;
           if (!signal) {
             reject(new Error("missing abort signal"));
@@ -886,7 +896,7 @@ describe("temporary copy cleanup and failure-only alerting", () => {
             reject(new Error("aborted"));
             return;
           }
-          signal.addEventListener("abort", () => reject(new Error("aborted")), {
+          signal.addEventListener("abort", (): void => reject(new Error("aborted")), {
             once: true,
           });
         })
@@ -903,8 +913,8 @@ describe("temporary copy cleanup and failure-only alerting", () => {
   });
 });
 
-describe("adapter parsers and synthetic local fixture execution", () => {
-  it("parses valid and corrupt FFprobe JSON fixtures", () => {
+describe("adapter parsers and synthetic local fixture execution", (): void => {
+  it("parses valid and corrupt FFprobe JSON fixtures", (): void => {
     const valid = parseFfprobeJson(
       JSON.stringify({
         format: {
@@ -941,13 +951,13 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     );
     expect(fallbackDuration.durationSeconds).toBe(12.5);
 
-    expect(() => parseFfprobeJson("not-json")).toThrow(/invalid JSON/);
-    expect(() => parseFfprobeJson("")).toThrow(/invalid JSON/);
-    expect(() => parseFfprobeJson("null")).toThrow(/non-object/);
-    expect(() => parseFfprobeJson('{"format":')).toThrow(/invalid JSON/);
+    expect((): FfprobeResult => parseFfprobeJson("not-json")).toThrow(/invalid JSON/);
+    expect((): FfprobeResult => parseFfprobeJson("")).toThrow(/invalid JSON/);
+    expect((): FfprobeResult => parseFfprobeJson("null")).toThrow(/non-object/);
+    expect((): FfprobeResult => parseFfprobeJson('{"format":')).toThrow(/invalid JSON/);
   });
 
-  it("validates malformed probe nested shapes without assertions", () => {
+  it("validates malformed probe nested shapes without assertions", (): void => {
     const nullStreams = parseFfprobeJson(
       JSON.stringify({
         format: { format_name: "mp4", duration: "5" },
@@ -1016,7 +1026,7 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     expect(nonObjectStreams.streams).toEqual([]);
   });
 
-  it("parses frame rates safely", () => {
+  it("parses frame rates safely", (): void => {
     expect(parseFrameRate("30/1")).toBe(30);
     expect(parseFrameRate("30000/1001")).toBeCloseTo(29.97003, 4);
     expect(parseFrameRate("0/0")).toBeUndefined();
@@ -1026,7 +1036,7 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     expect(parseFrameRate(-1)).toBeUndefined();
   });
 
-  it("parses ffmpeg audio analysis output including trailing silence and clipping", () => {
+  it("parses ffmpeg audio analysis output including trailing silence and clipping", (): void => {
     const parsed = parseAudioAnalysisOutput(
       [
         "[silencedetect @ 0x] silence_start: 10",
@@ -1059,7 +1069,7 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     expect(clipped.silenceSeconds).toBe(0);
   });
 
-  it("parses ffmpeg video analysis output including separate/trailing freeze events", () => {
+  it("parses ffmpeg video analysis output including separate/trailing freeze events", (): void => {
     const parsed = parseVideoAnalysisOutput(
       [
         "[blackdetect @ 0x] black_start:0 black_end:5 black_duration:5",
@@ -1075,7 +1085,7 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     expect(parsed.durationSeconds).toBe(30);
   });
 
-  it("executes real adapter spawning with synthetic/corrupt fake binaries", async () => {
+  it("executes real adapter spawning with synthetic/corrupt fake binaries", async (): Promise<void> => {
     const dir = await makeRealTempDir();
     const goodProbe = path.join(dir, "fake-ffprobe");
     await writeFile(
@@ -1158,12 +1168,12 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     expect(zeroOutput.error).toContain("no decoded output");
   });
 
-  it("downloads a temporary copy with mocked fetch and enforces expected size", async () => {
+  it("downloads a temporary copy with mocked fetch and enforces expected size", async (): Promise<void> => {
     const dir = await createTempDir();
     tempDirs.push(dir);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response("fake-mp4-bytes", { status: 200 }))
+      vi.fn(async (): Promise<Response> => new Response("fake-mp4-bytes", { status: 200 }))
     );
     const { filePath } = await downloadUrlToTempFile({
       url: "https://signed.example/fake",
@@ -1182,7 +1192,7 @@ describe("adapter parsers and synthetic local fixture execution", () => {
 
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response("missing", { status: 404 }))
+      vi.fn(async (): Promise<Response> => new Response("missing", { status: 404 }))
     );
     await expect(
       downloadUrlToTempFile({
@@ -1271,5 +1281,113 @@ describe("recording health adapter timeout scaling and return types", (): void =
         timeoutMs: 25,
       })
     ).rejects.toThrow(/download timed out after 25ms/);
+  });
+});
+
+describe("recording health decode error and blank config hardening", (): void => {
+  it("fails audio/video scans on exit-zero error-level stderr", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    const flagGuard =
+      'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac\ncase " $* " in *" level+info "*) ;; *) echo "missing level+info" >&2; exit 2;; esac';
+
+    const audioErr = path.join(dir, "fake-audio-error-level");
+    await writeFile(
+      audioErr,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[volumedetect @ 0x] max_volume: -3.2 dB'",
+        "echo '[aac @ 0x] [error] recoverable corrupt frame' >&2",
+        "exit 0",
+      ].join("\n") + "\n"
+    );
+    await chmod(audioErr, 0o755);
+    await expect(
+      createAudioAnalysisAdapter(audioErr)("damaged.mp4", 600)
+    ).rejects.toThrow(
+      /FFmpeg audio analysis decode error: \[aac @ 0x\] \[error\] recoverable corrupt frame/
+    );
+
+    const videoErr = path.join(dir, "fake-video-error-level");
+    await writeFile(
+      videoErr,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[blackdetect @ 0x] black_start:0 black_end:1 black_duration:1'",
+        "echo '[h264 @ 0x] [error] recoverable corrupt frame' >&2",
+        "exit 0",
+      ].join("\n") + "\n"
+    );
+    await chmod(videoErr, 0o755);
+    await expect(
+      createVideoAnalysisAdapter(videoErr)("damaged.mp4", 600)
+    ).rejects.toThrow(
+      /FFmpeg video analysis decode error: \[h264 @ 0x\] \[error\] recoverable corrupt frame/
+    );
+  });
+
+  it("passes healthy audio/video scans with keyword-bearing metadata on stderr", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    const flagGuard =
+      'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac\ncase " $* " in *" level+info "*) ;; *) echo "missing level+info" >&2; exit 2;; esac';
+
+    const audioOk = path.join(dir, "fake-audio-healthy-metadata");
+    await writeFile(
+      audioOk,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[info]     title           : Error handling workshop'",
+        "echo '[info]     comment         : corrupt failed decode error'",
+        "echo '[volumedetect @ 0x] mean_volume: -20 dB'",
+        "echo '[volumedetect @ 0x] max_volume: -3 dB'",
+        "echo '[Parsed_astats_0 @ 0x] Peak level dB: -3.0'",
+        "echo '[Parsed_astats_0 @ 0x] Peak count: 0'",
+        "echo '[Parsed_astats_0 @ 0x] Number of samples: 1000'",
+      ].join("\n") + "\n"
+    );
+    await chmod(audioOk, 0o755);
+    const audioParsed = await createAudioAnalysisAdapter(audioOk)(
+      "ok.mp4",
+      600
+    );
+    expect(audioParsed.maxVolumeDb).toBe(-3);
+
+    const videoOk = path.join(dir, "fake-video-healthy-metadata");
+    await writeFile(
+      videoOk,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[info]     title           : Error handling workshop'",
+        "echo '[info]     comment         : corrupt failed decode error'",
+        "echo '[blackdetect @ 0x] black_start:0 black_end:1 black_duration:1'",
+      ].join("\n") + "\n"
+    );
+    await chmod(videoOk, 0o755);
+    const videoParsed = await createVideoAnalysisAdapter(videoOk)(
+      "ok.mp4",
+      600
+    );
+    expect(videoParsed.blackSeconds).toBe(1);
+  });
+
+  it("falls back to default binaries when FFMPEG/FFPROBE paths are blank", (): void => {
+    expect(
+      resolveRecordingHealthBinaryPaths(
+        {},
+        { FFPROBE_PATH: "   ", FFMPEG_PATH: "\t\n" }
+      )
+    ).toEqual({ ffprobePath: "ffprobe", ffmpegPath: "ffmpeg" });
+    expect(
+      resolveRecordingHealthBinaryPaths(
+        { ffprobePath: "   ", ffmpegPath: " /opt/bin/ffmpeg " },
+        { FFPROBE_PATH: "/usr/bin/ffprobe", FFMPEG_PATH: "/usr/bin/ffmpeg" }
+      )
+    ).toEqual({
+      ffprobePath: "/usr/bin/ffprobe",
+      ffmpegPath: "/opt/bin/ffmpeg",
+    });
   });
 });
