@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  createToolingCommandRunner,
   parseToolingVersion,
   parseToolingVersionLine,
   probeToolingBinary,
@@ -88,5 +89,17 @@ describe("recording health tooling probe", () => {
     });
     expect(probe.available).toBe(false);
     expect(probe.error).toBe("version output was empty");
+  });
+
+  it("surfaces spawn errors through the real command runner", async () => {
+    const missingPath = "/nonexistent/recording-health-tooling-probe-ffmpeg";
+    const probe = await probeToolingBinary({
+      name: "ffmpeg",
+      path: missingPath,
+      run: createToolingCommandRunner({ timeoutMs: 5_000 }),
+    });
+    expect(probe.available).toBe(false);
+    expect(probe.error).toContain("ENOENT");
+    expect(probe.path).toBe(missingPath);
   });
 });

@@ -1,3 +1,4 @@
+import type { BuildExtension } from "@trigger.dev/build";
 import { ffmpeg } from "@trigger.dev/build/extensions/core";
 
 /**
@@ -25,7 +26,7 @@ export function isRecordingHealthFfmpegExtensionEnabled(
 
 export function recordingHealthFfmpegExtensions(
   env: Record<string, string | undefined>
-) {
+): BuildExtension[] {
   if (!isRecordingHealthFfmpegExtensionEnabled(env)) return [];
   return [
     ffmpeg({ version: RECORDING_HEALTH_FFMPEG_EXTENSION_VERSION }),

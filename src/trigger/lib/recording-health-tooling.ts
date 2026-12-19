@@ -6,6 +6,63 @@
  * the Trigger deployment are executable, along with their exact version lines.
  */
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_TOOLING_TIMEOUT_MS = 15_000;
+const DEFAULT_TOOLING_MAX_BUFFER = 1024 * 1024;
+const MAX_ERROR_DETAIL_LENGTH = 500;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function outputString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Buffer.isBuffer(value)) return value.toString("utf8");
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("utf8");
+  return "";
+}
+
+export function createToolingCommandRunner(options: {
+  timeoutMs?: number;
+  maxBuffer?: number;
+} = {}): ToolingCommandRunner {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TOOLING_TIMEOUT_MS;
+  const maxBuffer = options.maxBuffer ?? DEFAULT_TOOLING_MAX_BUFFER;
+  return async (file: string, args: string[]): Promise<CommandOutput> => {
+    try {
+      const result = await execFileAsync(file, args, {
+        encoding: "utf8",
+        maxBuffer,
+        timeout: timeoutMs,
+      });
+      return {
+        stdout: outputString(result.stdout),
+        stderr: outputString(result.stderr),
+        exitCode: 0,
+      };
+    } catch (error) {
+      const details = isRecord(error) ? error : null;
+      const stderr = details ? outputString(details.stderr).trim() : "";
+      const message =
+        error instanceof Error
+          ? error.message
+          : typeof error === "string"
+            ? error
+            : "";
+      const detail = stderr || message || "unknown command error";
+      return {
+        stdout: details ? outputString(details.stdout) : "",
+        stderr: detail.slice(0, MAX_ERROR_DETAIL_LENGTH),
+        exitCode:
+          details && typeof details.code === "number" ? details.code : 1,
+      };
+    }
+  };
+}
+
 export type CommandOutput = {
   stdout: string;
   stderr: string;
