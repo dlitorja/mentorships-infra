@@ -26,15 +26,20 @@ import {
   type VideoAnalysis,
 } from "../../src/trigger/lib/recording-health";
 import {
+  createAudioAnalysisAdapter,
   createDecodeSampleAdapter,
   createEnvGatedFailureAlertSender,
   createFfprobeAdapter,
   createTempDir,
+  createVideoAnalysisAdapter,
   downloadUrlToTempFile,
+  getDownloadTimeoutMs,
+  getMediaBinaryTimeoutMs,
   parseAudioAnalysisOutput,
   parseFfprobeJson,
   parseFrameRate,
   parseVideoAnalysisOutput,
+  RECORDING_HEALTH_MEDIA_TIMEOUTS,
   removeTempDir,
 } from "../../src/trigger/lib/recording-health-adapters";
 import {
@@ -48,7 +53,7 @@ import {
 
 const tempDirs: string[] = [];
 
-afterEach(async () => {
+afterEach(async (): Promise<void> => {
   vi.unstubAllGlobals();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -1185,5 +1190,86 @@ describe("adapter parsers and synthetic local fixture execution", () => {
         destDir: dir,
       })
     ).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+describe("recording health adapter timeout scaling and return types", (): void => {
+  it("scales download timeouts by expected size with floor and cap", (): void => {
+    expect(getDownloadTimeoutMs()).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs
+    );
+    expect(getDownloadTimeoutMs(14)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs
+    );
+    expect(getDownloadTimeoutMs(64 * 1024 * 1024)).toBe(512_000);
+    expect(getDownloadTimeoutMs(2 * 1024 * 1024 * 1024)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs
+    );
+    expect(getDownloadTimeoutMs(-1)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs
+    );
+    expect(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs * 3 +
+        RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs * 4
+    ).toBeLessThanOrEqual(60 * 60_000);
+  });
+
+  it("scales full-file binary timeouts by duration with floor and cap", (): void => {
+    expect(getMediaBinaryTimeoutMs()).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs
+    );
+    expect(getMediaBinaryTimeoutMs(1)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs
+    );
+    expect(getMediaBinaryTimeoutMs(300)).toBe(300_000);
+    expect(getMediaBinaryTimeoutMs(600)).toBe(600_000);
+    expect(getMediaBinaryTimeoutMs(10 * 60 * 60)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs
+    );
+    expect(getMediaBinaryTimeoutMs(-1)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs
+    );
+  });
+
+  it("reports binary timeouts distinctly from damaged media and honors overrides", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    const slow = path.join(dir, "slow-ffmpeg");
+    await writeFile(slow, "#!/bin/sh\nexec sleep 0.3\n");
+    await chmod(slow, 0o755);
+    await expect(
+      createFfprobeAdapter(slow, { timeoutMs: 20 })("synthetic.mp4")
+    ).rejects.toThrow(/timed out after 20ms/);
+    await expect(
+      createAudioAnalysisAdapter(slow, { timeoutMs: 20 })(
+        "synthetic.mp4",
+        600
+      )
+    ).rejects.toThrow(/timed out after 20ms/);
+    await expect(
+      createVideoAnalysisAdapter(slow, { timeoutMs: 20 })(
+        "synthetic.mp4",
+        600
+      )
+    ).rejects.toThrow(/timed out after 20ms/);
+  });
+
+  it("reports download timeouts distinctly from HTTP and size errors", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (): Promise<Response> => {
+        const error = new Error("aborted");
+        error.name = "TimeoutError";
+        throw error;
+      })
+    );
+    await expect(
+      downloadUrlToTempFile({
+        url: "https://signed.example/slow",
+        destDir: dir,
+        expectedSize: 14,
+        timeoutMs: 25,
+      })
+    ).rejects.toThrow(/download timed out after 25ms/);
   });
 });
