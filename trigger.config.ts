@@ -79,11 +79,12 @@ export default defineConfig({
       // Convex client uses. Bump together with `convex` in
       // package.json (see scripts/check-convex-version.mjs).
       additionalPackages({ packages: ["convex@1.51.2"] }),
-      // Staging-only recording-health verification: installs static FFmpeg 7
-      // and sets FFMPEG_PATH/FFPROBE_PATH in the deployment image. Off by
-      // default so a production deploy from this config is unchanged; the
-      // staging verification deploy explicitly sets
-      // RECORDING_HEALTH_FFMPEG_EXTENSION=staging-only.
+      // Recording-health FFmpeg extension: installs static FFmpeg 7 and sets
+      // FFMPEG_PATH/FFPROBE_PATH in the deployment image. Off by default so a
+      // deploy without an exact gate value is unchanged. Explicit deploy-time
+      // values: RECORDING_HEALTH_FFMPEG_EXTENSION=staging-only for staging
+      // verification, or =prod-recording-health for a separately approved
+      // production deploy (exact raw match; no trimming/normalization).
       ...recordingHealthFfmpegExtensions(process.env),
       // PR #4b-fix: sync the env vars the workspace-export task
       // reads. Without these, `process.env.NEXT_PUBLIC_CONVEX_URL`,
