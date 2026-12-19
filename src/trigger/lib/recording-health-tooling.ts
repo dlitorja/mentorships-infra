@@ -7,6 +7,8 @@
  */
 
 import { execFile } from "node:child_process";
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -76,6 +78,7 @@ export type ToolingCommandRunner = (
 
 export type ToolingBinaryProbe = {
   name: "ffmpeg" | "ffprobe";
+  configuredPath: string;
   path: string;
   available: boolean;
   versionLine: string | null;
@@ -101,6 +104,31 @@ export type RecordingHealthToolingProbeResult = {
   alertsEnabled: boolean;
 };
 
+function isExecutableFile(candidate: string): boolean {
+  try {
+    accessSync(candidate, fsConstants.X_OK);
+    return statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveExecutablePath(
+  file: string,
+  env: Record<string, string | undefined>
+): string | null {
+  if (file.includes("/")) {
+    return isExecutableFile(file) ? path.resolve(file) : null;
+  }
+  const pathValue = env.PATH?.trim() ?? "";
+  for (const directory of pathValue.split(path.delimiter)) {
+    if (!directory) continue;
+    const candidate = path.join(directory, file);
+    if (isExecutableFile(candidate)) return path.resolve(candidate);
+  }
+  return null;
+}
+
 export function parseToolingVersionLine(output: string): string | null {
   const line = output
     .split(/\r?\n/)
@@ -120,14 +148,17 @@ export function parseToolingVersion(
 export async function probeToolingBinary(params: {
   name: "ffmpeg" | "ffprobe";
   path: string;
+  configuredPath?: string;
   run: ToolingCommandRunner;
 }): Promise<ToolingBinaryProbe> {
+  const configuredPath = params.configuredPath ?? params.path;
   try {
     const result = await params.run(params.path, ["-version"]);
     if (result.exitCode !== 0) {
       const detail = parseToolingVersionLine(result.stderr);
       return {
         name: params.name,
+        configuredPath,
         path: params.path,
         available: false,
         versionLine: parseToolingVersionLine(result.stdout || result.stderr),
@@ -141,6 +172,7 @@ export async function probeToolingBinary(params: {
     const version = parseToolingVersion(versionLine);
     return {
       name: params.name,
+      configuredPath,
       path: params.path,
       available: versionLine !== null,
       versionLine,
@@ -150,6 +182,7 @@ export async function probeToolingBinary(params: {
   } catch (error) {
     return {
       name: params.name,
+      configuredPath,
       path: params.path,
       available: false,
       versionLine: null,
@@ -167,18 +200,26 @@ export async function runRecordingHealthToolingProbe(params: {
   run: ToolingCommandRunner;
   now?: () => Date;
 }): Promise<RecordingHealthToolingProbeResult> {
-  const ffmpegPath = params.env.FFMPEG_PATH?.trim() || "ffmpeg";
-  const ffprobePath = params.env.FFPROBE_PATH?.trim() || "ffprobe";
+  const configuredFfmpegPath = params.env.FFMPEG_PATH?.trim() || "ffmpeg";
+  const configuredFfprobePath = params.env.FFPROBE_PATH?.trim() || "ffprobe";
+  const ffmpegPath =
+    resolveExecutablePath(configuredFfmpegPath, params.env) ??
+    configuredFfmpegPath;
+  const ffprobePath =
+    resolveExecutablePath(configuredFfprobePath, params.env) ??
+    configuredFfprobePath;
   const checkedAt = (
     params.now ?? ((): Date => new Date())
   )().toISOString();
   const ffmpeg = await probeToolingBinary({
     name: "ffmpeg",
+    configuredPath: configuredFfmpegPath,
     path: ffmpegPath,
     run: params.run,
   });
   const ffprobe = await probeToolingBinary({
     name: "ffprobe",
+    configuredPath: configuredFfprobePath,
     path: ffprobePath,
     run: params.run,
   });

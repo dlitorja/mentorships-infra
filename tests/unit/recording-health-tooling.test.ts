@@ -1,9 +1,11 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   createToolingCommandRunner,
   parseToolingVersion,
   parseToolingVersionLine,
   probeToolingBinary,
+  resolveExecutablePath,
   runRecordingHealthToolingProbe,
   type CommandOutput,
 } from "../../src/trigger/lib/recording-health-tooling";
@@ -24,11 +26,29 @@ describe("recording health tooling probe", (): void => {
     expect(parseToolingVersion(null)).toBeNull();
   });
 
+  it("resolves executable paths from PATH or absolute paths", (): void => {
+    const nodeDirectory = path.dirname(process.execPath);
+    const nodeName = path.basename(process.execPath);
+    expect(
+      resolveExecutablePath(nodeName, { PATH: nodeDirectory })
+    ).toBe(process.execPath);
+    expect(resolveExecutablePath(process.execPath, {})).toBe(
+      process.execPath
+    );
+    expect(
+      resolveExecutablePath("/nonexistent/recording-health-ffmpeg", {})
+    ).toBeNull();
+    expect(resolveExecutablePath("missing-binary", { PATH: nodeDirectory })).toBeNull();
+  });
+
   it("reports both binary versions and configured paths", async (): Promise<void> => {
+    const nodeDirectory = path.dirname(process.execPath);
+    const nodeName = path.basename(process.execPath);
     const result = await runRecordingHealthToolingProbe({
       env: {
-        FFMPEG_PATH: "/usr/bin/ffmpeg",
-        FFPROBE_PATH: "/usr/bin/ffprobe",
+        PATH: nodeDirectory,
+        FFMPEG_PATH: nodeName,
+        FFPROBE_PATH: nodeName,
         TRIGGER_DEPLOYMENT_VERSION: "20261219.1",
       },
       now: fixedNow,
@@ -37,11 +57,10 @@ describe("recording health tooling probe", (): void => {
         args: string[]
       ): Promise<CommandOutput> => {
         expect(args).toEqual(["-version"]);
+        expect(file).toBe(process.execPath);
         return {
           stdout:
-            file === "/usr/bin/ffmpeg"
-              ? "ffmpeg version 7.1-static Copyright\n"
-              : "ffprobe version 7.1-static Copyright\n",
+            "ffmpeg version 7.1-static Copyright\n",
           stderr: "",
           exitCode: 0,
         };
@@ -50,15 +69,19 @@ describe("recording health tooling probe", (): void => {
     expect(result.ok).toBe(true);
     expect(result.checkedAt).toBe("2026-12-19T00:00:00.000Z");
     expect(result.paths).toEqual({
-      ffmpeg: "/usr/bin/ffmpeg",
-      ffprobe: "/usr/bin/ffprobe",
+      ffmpeg: process.execPath,
+      ffprobe: process.execPath,
     });
     expect(result.ffmpeg).toMatchObject({
+      configuredPath: nodeName,
+      path: process.execPath,
       available: true,
       version: "7.1-static",
       error: null,
     });
     expect(result.ffprobe).toMatchObject({
+      configuredPath: nodeName,
+      path: process.execPath,
       available: true,
       version: "7.1-static",
       error: null,
@@ -69,7 +92,7 @@ describe("recording health tooling probe", (): void => {
 
   it("fails closed when a binary is missing or exits non-zero", async (): Promise<void> => {
     const result = await runRecordingHealthToolingProbe({
-      env: {},
+      env: { PATH: "" },
       now: fixedNow,
       run: async (file: string): Promise<CommandOutput> => {
         if (file === "ffprobe") {
@@ -88,7 +111,7 @@ describe("recording health tooling probe", (): void => {
   it("marks empty version output as unavailable", async (): Promise<void> => {
     const probe = await probeToolingBinary({
       name: "ffmpeg",
-      path: "/usr/bin/ffmpeg",
+      path: process.execPath,
       run: async (): Promise<CommandOutput> => ({
         stdout: "",
         stderr: "",
