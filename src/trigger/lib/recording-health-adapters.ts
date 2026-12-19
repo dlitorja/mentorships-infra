@@ -37,6 +37,23 @@ const execFileAsync = promisify(execFile);
 const BINARY_MAX_BUFFER = 10 * 1024 * 1024;
 const BINARY_TIMEOUT_MS = 60_000;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOutputWithErrorFields(
+  value: unknown
+): value is { message?: unknown; stdout?: unknown; stderr?: unknown } {
+  return typeof value === "object" && value !== null;
+}
+
+function outputString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Buffer.isBuffer(value)) return value.toString("utf8");
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("utf8");
+  return "";
+}
+
 async function runBinary(
   file: string,
   args: string[]
@@ -48,22 +65,19 @@ async function runBinary(
       timeout: BINARY_TIMEOUT_MS,
     });
     return {
-      stdout: typeof result.stdout === "string" ? result.stdout : String(result.stdout),
-      stderr: typeof result.stderr === "string" ? result.stderr : String(result.stderr),
+      stdout: outputString(result.stdout),
+      stderr: outputString(result.stderr),
     };
   } catch (error) {
-    const err = error as {
-      message?: string;
-      stdout?: string | Buffer;
-      stderr?: string | Buffer;
-    };
-    const stderr =
-      typeof err.stderr === "string"
-        ? err.stderr
-        : err.stderr
-          ? String(err.stderr)
-          : "";
-    const detail = stderr.trim() || err.message || "unknown error";
+    const stderr = isOutputWithErrorFields(error)
+      ? outputString(error.stderr)
+      : "";
+    const message = isOutputWithErrorFields(error)
+      ? outputString(error.message)
+      : error instanceof Error
+        ? error.message
+        : "";
+    const detail = stderr.trim() || message || "unknown error";
     throw new Error(`${file} failed: ${detail.slice(0, 500)}`);
   }
 }
@@ -100,21 +114,20 @@ export function parseFfprobeJson(stdout: string): FfprobeResult {
   } catch {
     throw new Error("FFprobe returned invalid JSON");
   }
-  if (!raw || typeof raw !== "object") {
+  if (!isRecord(raw)) {
     throw new Error("FFprobe returned a non-object payload");
   }
-  const payload = raw as {
-    format?: Record<string, unknown>;
-    streams?: Array<Record<string, unknown>>;
-  };
-  const format = payload.format ?? {};
+  const format = isRecord(raw.format) ? raw.format : {};
   const formatName =
     typeof format.format_name === "string" && format.format_name.trim() !== ""
       ? format.format_name
       : undefined;
 
-  const rawStreams = Array.isArray(payload.streams) ? payload.streams : [];
-  const streams: FfprobeStream[] = rawStreams.map((stream) => ({
+  const rawStreams = Array.isArray(raw.streams) ? raw.streams : [];
+  const recordStreams = rawStreams.filter(
+    (stream): stream is Record<string, unknown> => isRecord(stream)
+  );
+  const streams: FfprobeStream[] = recordStreams.map((stream) => ({
     type: typeof stream.codec_type === "string" ? stream.codec_type : undefined,
     codec: typeof stream.codec_name === "string" ? stream.codec_name : undefined,
     width: toFiniteNumber(stream.width),
@@ -128,7 +141,7 @@ export function parseFfprobeJson(stdout: string): FfprobeResult {
 
   let durationSeconds = toFiniteNumber(format.duration);
   if (durationSeconds === undefined) {
-    const streamDurations = rawStreams
+    const streamDurations = recordStreams
       .map((stream) => toFiniteNumber(stream.duration))
       .filter((value): value is number => value !== undefined && value > 0);
     if (streamDurations.length > 0) {
@@ -389,17 +402,66 @@ export function createFfprobeAdapter(binary: string): (
   };
 }
 
+function parseProgressNumber(stdout: string, key: string): number | null {
+  let found: number | null = null;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith(`${key}=`)) continue;
+    const rawValue = line.slice(key.length + 1).trim();
+    if (rawValue === "" || rawValue === "N/A") continue;
+    const value = Number(rawValue);
+    if (Number.isFinite(value)) found = value;
+  }
+  return found;
+}
+
+function parseProgressTimeToMicroseconds(stdout: string): number | null {
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("out_time=")) continue;
+    const rawValue = line.slice("out_time=".length).trim();
+    const match = rawValue.match(/^(-?)(\d+):(\d+):(\d+(?:\.\d+)?)$/);
+    if (!match) continue;
+    const sign = match[1] === "-" ? -1 : 1;
+    const hours = Number(match[2]);
+    const minutes = Number(match[3]);
+    const seconds = Number(match[4]);
+    if (!Number.isFinite(hours) || !Number.isFinite(minutes) || !Number.isFinite(seconds)) {
+      continue;
+    }
+    return sign * (hours * 3600 + minutes * 60 + seconds) * 1_000_000;
+  }
+  return null;
+}
+
+/**
+ * FFmpeg `-progress pipe:1` reports decoded output progress on stdout. Require
+ * a positive timestamp, frame, or packet count so an exit-0 run with no
+ * decoded frames/audio for the requested window cannot pass.
+ */
+export function hasDecodedProgressOutput(stdout: string): boolean {
+  const outTimeUs = parseProgressNumber(stdout, "out_time_us") ?? 0;
+  const outTimeMs = parseProgressNumber(stdout, "out_time_ms") ?? 0;
+  const frame = parseProgressNumber(stdout, "frame") ?? 0;
+  const packet = parseProgressNumber(stdout, "packet") ?? 0;
+  if (outTimeUs > 0 || outTimeMs > 0 || frame > 0 || packet > 0) return true;
+  const outTime = parseProgressTimeToMicroseconds(stdout) ?? 0;
+  return outTime > 0;
+}
+
 export function createDecodeSampleAdapter(binary: string): (
   filePath: string,
   point: DecodeSamplePoint
 ) => Promise<{ ok: boolean; error?: string }> {
   return async (filePath: string, point: DecodeSamplePoint) => {
     try {
-      await runBinary(binary, [
+      const { stdout, stderr } = await runBinary(binary, [
         "-hide_banner",
         "-nostats",
         "-v",
         "error",
+        "-progress",
+        "pipe:1",
         "-ss",
         String(point.startSeconds),
         "-i",
@@ -414,6 +476,19 @@ export function createDecodeSampleAdapter(binary: string): (
         "null",
         "-",
       ]);
+      const errorOutput = stderr.trim();
+      if (errorOutput.length > 0) {
+        return {
+          ok: false,
+          error: `FFmpeg decode error: ${errorOutput.slice(0, 500)}`,
+        };
+      }
+      if (!hasDecodedProgressOutput(stdout)) {
+        return {
+          ok: false,
+          error: `FFmpeg produced no decoded output for ${point.label} window`,
+        };
+      }
       return { ok: true };
     } catch (error) {
       return {
@@ -551,12 +626,20 @@ export function createRecordingHealthRuntimeDeps(options: {
  * `RECORDING_HEALTH_ALERT_EMAIL=<recipient>`. This PR does not add a schedule
  * or enable it in any environment.
  */
+export type FetchLike = (
+  url: string,
+  init?: RequestInit
+) => Promise<Response>;
+
 export function createEnvGatedFailureAlertSender(options: {
   env?: NodeJS.ProcessEnv;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: FetchLike;
+  timeoutMs?: number;
 } = {}): (alert: RecordingHealthFailureAlert) => Promise<HealthAlertResult> {
   const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl: FetchLike =
+    options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const timeoutMs = options.timeoutMs ?? 10_000;
   return async (alert: RecordingHealthFailureAlert) => {
     if (env.RECORDING_HEALTH_ALERTS_ENABLED !== "true") return "skipped";
     const apiKey = env.RESEND_API_KEY;
@@ -568,6 +651,7 @@ export function createEnvGatedFailureAlertSender(options: {
     try {
       const response = await fetchImpl("https://api.resend.com/emails", {
         method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",

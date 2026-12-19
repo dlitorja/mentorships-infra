@@ -81,7 +81,9 @@ details), and sender errors are recorded without hiding the failed result.
   `os.tmpdir()/recording-health-*` with expected-size verification and partial
   file cleanup on failure; temp dir removal via `rm(..., {recursive:true,force:true})`.
 - FFprobe JSON parser/adapter (`ffprobe -v error -print_format json -show_format -show_streams`).
-- Decode sample adapter (`ffmpeg -ss <start> -i <file> -t <dur> -f null -`).
+- Decode sample adapter (`ffmpeg -progress pipe:1 -ss <start> -i <file> -t <dur> -f null -`);
+  non-empty stderr decode errors are fatal and stdout progress must show
+  positive out_time/frame/packet decoded output, even when exit code is 0.
 - Audio analysis adapter (`silencedetect=noise=-50dB:d=2,volumedetect,astats`)
   with parser for silence duration, max/mean dB, peak count/sample count.
 - Video analysis adapter (`blackdetect=d=2:pix_th=0.10,freezedetect=n=-60dB:d=2`)
@@ -89,7 +91,9 @@ details), and sender errors are recorded without hiding the failed result.
 - Failure-only email sender `createEnvGatedFailureAlertSender`: returns
   `"skipped"` unless `RECORDING_HEALTH_ALERTS_ENABLED=true` AND
   `RECORDING_HEALTH_ALERT_EMAIL` + Resend sender/key are set. No env values
-  added/synced; default disabled.
+  added/synced; default disabled. Enabled sends use `AbortSignal.timeout(10_000)`
+  (configurable for tests) so a stalled Resend call returns `"failed"` promptly
+  and preserves the health report.
 
 ### Manual Trigger task — `src/trigger/recording-health-check.ts`
 
@@ -107,14 +111,17 @@ Run locally on fork:
 pnpm exec vitest --config vitest.config.mjs run tests/unit/recording-health.test.ts
 ```
 
-- **32 tests passed** covering all checks, pass/warn/fail reasons, short clips,
-  corrupt/missing/empty B2 objects, range failure modes, corrupt FFprobe
-  fixtures, audio silence/clipping thresholds, camera-off/screen-share warnings
-  (never failures), cleanup success/failure/partial download, real-fs temp dir
-  cleanup, failure-only alerts (pass/warn no alert; fail exactly one alert;
-  cleanup failure included; sender failure doesn't hide health failure), env-gated
-  alert default-disabled, parser fixtures, and fake executable FFprobe/FFmpeg
-  adapters (no real ffmpeg needed).
+- **34 tests passed** covering all checks, pass/warn/fail reasons, short clips,
+  corrupt/missing/empty B2 objects, range failure modes, corrupt/malformed
+  FFprobe fixtures (including nested shape guards such as `streams:[null]`),
+  audio silence/clipping thresholds, camera-off/screen-share warnings (never
+  failures), cleanup success/failure/partial download, real-fs temp dir cleanup,
+  failure-only alerts (pass/warn no alert; fail exactly one alert; cleanup
+  failure included; sender failure doesn't hide health failure; alert fetch abort
+  timeout returns `failed` promptly), env-gated alert default-disabled, parser
+  fixtures, and fake executable FFprobe/FFmpeg adapters (no real ffmpeg needed).
+  Decode samples now treat FFmpeg error output and empty/zero-progress output
+  (even with exit 0) as failures.
 - Synthetic/corrupt fixtures live in
   `tests/unit/fixtures/recording-health-fixtures.ts` and inline fake binaries/
   files created under OS temp dir and removed by tests. No real user recordings

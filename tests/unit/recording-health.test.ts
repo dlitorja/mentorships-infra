@@ -17,6 +17,8 @@ import {
   shouldSendHealthAlert,
   type AudioAnalysis,
   type DecodeSamplePoint,
+  type HealthAlertResult,
+  type HealthCheckResult,
   type RecordingHealthDeps,
   type RecordingHealthFailureAlert,
   type RecordingHealthMetadata,
@@ -60,17 +62,30 @@ async function makeRealTempDir(): Promise<string> {
   return dir;
 }
 
-function makeDeps(overrides: Partial<RecordingHealthDeps> = {}) {
-  const calls = {
-    removeDirs: [] as string[],
-    alerts: [] as RecordingHealthFailureAlert[],
-    decodePoints: [] as DecodeSamplePoint[],
-    probePaths: [] as string[],
-    downloadCalls: [] as Array<{
-      destDir: string;
-      expectedSize?: number;
-      url: string;
-    }>,
+type TestDepsCalls = {
+  removeDirs: string[];
+  alerts: RecordingHealthFailureAlert[];
+  decodePoints: DecodeSamplePoint[];
+  probePaths: string[];
+  downloadCalls: Array<{
+    destDir: string;
+    expectedSize?: number;
+    url: string;
+  }>;
+};
+
+type TestDepsBundle = {
+  deps: RecordingHealthDeps;
+  calls: TestDepsCalls;
+};
+
+function makeDeps(overrides: Partial<RecordingHealthDeps> = {}): TestDepsBundle {
+  const calls: TestDepsCalls = {
+    removeDirs: [],
+    alerts: [],
+    decodePoints: [],
+    probePaths: [],
+    downloadCalls: [],
   };
   const deps: RecordingHealthDeps = {
     getObjectHead: vi.fn(async () => ({
@@ -107,16 +122,18 @@ function makeDeps(overrides: Partial<RecordingHealthDeps> = {}) {
     }),
     analyzeAudio: vi.fn(async () => HEALTHY_AUDIO),
     analyzeVideo: vi.fn(async () => HEALTHY_VIDEO),
-    sendFailureAlert: vi.fn(async (alert: RecordingHealthFailureAlert) => {
-      calls.alerts.push(alert);
-      return "sent" as const;
-    }),
+    sendFailureAlert: vi.fn(
+      async (alert: RecordingHealthFailureAlert): Promise<HealthAlertResult> => {
+        calls.alerts.push(alert);
+        return "sent";
+      }
+    ),
     ...overrides,
   };
   return { deps, calls };
 }
 
-function check(result: RecordingHealthResult, id: string) {
+function check(result: RecordingHealthResult, id: string): HealthCheckResult {
   const found = result.checks.find((item) => item.id === id);
   if (!found) throw new Error(`missing check ${id}`);
   return found;
@@ -798,10 +815,10 @@ describe("temporary copy cleanup and failure-only alerting", () => {
   });
 
   it("keeps the env-gated alert sender disabled by default", async () => {
-    const fetchMock = vi.fn();
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
     const sender = createEnvGatedFailureAlertSender({
-      env: {} as NodeJS.ProcessEnv,
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      env: {},
+      fetchImpl: fetchMock,
     });
     const result = await sender({
       sessionId: "synthetic-session-health-001",
@@ -811,6 +828,73 @@ describe("temporary copy cleanup and failure-only alerting", () => {
     });
     expect(result).toBe("skipped");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns sent/failed promptly with an abort signal and handles timeout", async () => {
+    const alert: RecordingHealthFailureAlert = {
+      sessionId: "synthetic-session-health-001",
+      failedChecks: [
+        { id: "playback_range", outcome: "fail", reason: "range failed" },
+      ],
+      warningCount: 1,
+      checkedAt: HEALTH_NOW,
+    };
+    const enabledEnv = {
+      RECORDING_HEALTH_ALERTS_ENABLED: "true",
+      RECORDING_HEALTH_ALERT_EMAIL: "ops@example.test",
+      EMAIL_FROM: "from@example.test",
+      RESEND_API_KEY: "unit-test-only-placeholder",
+    };
+
+    const successFetch = vi.fn(
+      async (_url: string, init?: RequestInit): Promise<Response> => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        expect(init?.method).toBe("POST");
+        return new Response("{}", { status: 200 });
+      }
+    );
+    const okSender = createEnvGatedFailureAlertSender({
+      env: enabledEnv,
+      fetchImpl: successFetch,
+    });
+    await expect(okSender(alert)).resolves.toBe("sent");
+    expect(successFetch).toHaveBeenCalledTimes(1);
+
+    const failingFetch = vi.fn(
+      async (): Promise<Response> => new Response("nope", { status: 503 })
+    );
+    const failSender = createEnvGatedFailureAlertSender({
+      env: enabledEnv,
+      fetchImpl: failingFetch,
+    });
+    await expect(failSender(alert)).resolves.toBe("failed");
+
+    const stalledFetch = vi.fn(
+      (_url: string, init?: RequestInit): Promise<Response> =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (!signal) {
+            reject(new Error("missing abort signal"));
+            return;
+          }
+          if (signal.aborted) {
+            reject(new Error("aborted"));
+            return;
+          }
+          signal.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          });
+        })
+    );
+    const timeoutSender = createEnvGatedFailureAlertSender({
+      env: enabledEnv,
+      fetchImpl: stalledFetch,
+      timeoutMs: 25,
+    });
+    const startedAt = Date.now();
+    await expect(timeoutSender(alert)).resolves.toBe("failed");
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(stalledFetch).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -856,6 +940,75 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     expect(() => parseFfprobeJson("")).toThrow(/invalid JSON/);
     expect(() => parseFfprobeJson("null")).toThrow(/non-object/);
     expect(() => parseFfprobeJson('{"format":')).toThrow(/invalid JSON/);
+  });
+
+  it("validates malformed probe nested shapes without assertions", () => {
+    const nullStreams = parseFfprobeJson(
+      JSON.stringify({
+        format: { format_name: "mp4", duration: "5" },
+        streams: [null],
+      })
+    );
+    expect(nullStreams.streams).toEqual([]);
+    expect(nullStreams.formatName).toBe("mp4");
+
+    const mixedStreams = parseFfprobeJson(
+      JSON.stringify({
+        format: { format_name: "mp4", duration: "5" },
+        streams: [
+          null,
+          "bad",
+          {
+            codec_type: "audio",
+            codec_name: "aac",
+            channels: 2,
+            sample_rate: "48000",
+          },
+        ],
+      })
+    );
+    expect(mixedStreams.streams).toHaveLength(1);
+    expect(mixedStreams.streams[0]).toMatchObject({
+      type: "audio",
+      codec: "aac",
+      channels: 2,
+      sampleRate: 48000,
+    });
+
+    const malformedFields = parseFfprobeJson(
+      JSON.stringify({
+        format: null,
+        streams: [
+          {
+            codec_type: null,
+            codec_name: 123,
+            width: "abc",
+            height: {},
+            avg_frame_rate: "0/0",
+            r_frame_rate: "bad",
+            channels: [],
+            sample_rate: null,
+          },
+        ],
+      })
+    );
+    expect(malformedFields.formatName).toBeUndefined();
+    expect(malformedFields.streams).toEqual([
+      {
+        type: undefined,
+        codec: undefined,
+        width: undefined,
+        height: undefined,
+        frameRate: undefined,
+        channels: undefined,
+        sampleRate: undefined,
+      },
+    ]);
+
+    const nonObjectStreams = parseFfprobeJson(
+      JSON.stringify({ format: {}, streams: "not-an-array" })
+    );
+    expect(nonObjectStreams.streams).toEqual([]);
   });
 
   it("parses frame rates safely", () => {
@@ -937,7 +1090,10 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     );
 
     const goodDecode = path.join(dir, "fake-ffmpeg-ok");
-    await writeFile(goodDecode, "#!/bin/sh\nexit 0\n");
+    await writeFile(
+      goodDecode,
+      '#!/bin/sh\necho "out_time_us=2000000"\necho "frame=60"\necho "progress=end"\n'
+    );
     await chmod(goodDecode, 0o755);
     await expect(
       createDecodeSampleAdapter(goodDecode)("synthetic.mp4", {
@@ -957,6 +1113,44 @@ describe("adapter parsers and synthetic local fixture execution", () => {
     });
     expect(bad.ok).toBe(false);
     expect(bad.error).toContain("decode error");
+
+    const errorButExitZero = path.join(dir, "fake-ffmpeg-error-exit0");
+    await writeFile(
+      errorButExitZero,
+      '#!/bin/sh\necho "out_time_us=2000000"\necho "recoverable corrupt frame" >&2\nexit 0\n'
+    );
+    await chmod(errorButExitZero, 0o755);
+    const errorOutput = await createDecodeSampleAdapter(errorButExitZero)(
+      "damaged.mp4",
+      { label: "middle", startSeconds: 4, durationSeconds: 2 }
+    );
+    expect(errorOutput.ok).toBe(false);
+    expect(errorOutput.error).toContain("FFmpeg decode error");
+    expect(errorOutput.error).toContain("recoverable corrupt frame");
+
+    const emptyExitZero = path.join(dir, "fake-ffmpeg-empty-exit0");
+    await writeFile(emptyExitZero, "#!/bin/sh\nexit 0\n");
+    await chmod(emptyExitZero, 0o755);
+    const emptyOutput = await createDecodeSampleAdapter(emptyExitZero)(
+      "empty-window.mp4",
+      { label: "end", startSeconds: 8, durationSeconds: 2 }
+    );
+    expect(emptyOutput.ok).toBe(false);
+    expect(emptyOutput.error).toContain("no decoded output");
+    expect(emptyOutput.error).toContain("end window");
+
+    const zeroProgress = path.join(dir, "fake-ffmpeg-zero-progress");
+    await writeFile(
+      zeroProgress,
+      '#!/bin/sh\necho "frame=0"\necho "out_time_us=0"\necho "progress=end"\n'
+    );
+    await chmod(zeroProgress, 0o755);
+    const zeroOutput = await createDecodeSampleAdapter(zeroProgress)(
+      "zero-window.mp4",
+      { label: "start", startSeconds: 0, durationSeconds: 2 }
+    );
+    expect(zeroOutput.ok).toBe(false);
+    expect(zeroOutput.error).toContain("no decoded output");
   });
 
   it("downloads a temporary copy with mocked fetch and enforces expected size", async () => {
