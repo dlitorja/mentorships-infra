@@ -163,6 +163,18 @@ async function runBinary(
   }
 }
 
+function findFfmpegErrorLine(stderr: string): string | null {
+  // Scans run with `-v level+info` so filter/parser output remains available
+  // while error-level lines carry an explicit `[error]`/`[fatal]`/`[panic]`
+  // marker (after any component prefix). Do not match error-like words in
+  // info-level container metadata/titles.
+  const errorLevelPattern = /(?:^|\]\s+)\[(?:error|fatal|panic)\](?:\s|$)/i;
+  for (const rawLine of stderr.split(/\r?\n/)) {
+    if (errorLevelPattern.test(rawLine)) return rawLine.trim();
+  }
+  return null;
+}
+
 function toFiniteNumber(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string" && value.trim() !== "") {
@@ -612,20 +624,31 @@ export function createAudioAnalysisAdapter(
     filePath: string,
     durationSeconds: number
   ): Promise<AudioAnalysis> => {
-    const { stdout, stderr } = await runBinary(binary, [
-      "-hide_banner",
-      "-nostats",
-      "-v",
-      "info",
-      "-i",
-      filePath,
-      "-vn",
-      "-af",
-      "silencedetect=noise=-50dB:d=2,volumedetect,astats=metadata=0:reset=0",
-      "-f",
-      "null",
-      "-",
-    ], resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds));
+    const { stdout, stderr } = await runBinary(
+      binary,
+      [
+        "-xerror",
+        "-hide_banner",
+        "-nostats",
+        "-v",
+        "level+info",
+        "-i",
+        filePath,
+        "-vn",
+        "-af",
+        "silencedetect=noise=-50dB:d=2,volumedetect,astats=metadata=0:reset=0",
+        "-f",
+        "null",
+        "-",
+      ],
+      resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
+    );
+    const errorLine = findFfmpegErrorLine(stderr);
+    if (errorLine) {
+      throw new Error(
+        `FFmpeg audio analysis decode error: ${errorLine.slice(0, 500)}`
+      );
+    }
     return parseAudioAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
   };
 }
@@ -641,20 +664,31 @@ export function createVideoAnalysisAdapter(
     filePath: string,
     durationSeconds: number
   ): Promise<VideoAnalysis> => {
-    const { stdout, stderr } = await runBinary(binary, [
-      "-hide_banner",
-      "-nostats",
-      "-v",
-      "info",
-      "-i",
-      filePath,
-      "-an",
-      "-vf",
-      "blackdetect=d=2:pix_th=0.10,freezedetect=n=-60dB:d=2",
-      "-f",
-      "null",
-      "-",
-    ], resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds));
+    const { stdout, stderr } = await runBinary(
+      binary,
+      [
+        "-xerror",
+        "-hide_banner",
+        "-nostats",
+        "-v",
+        "level+info",
+        "-i",
+        filePath,
+        "-an",
+        "-vf",
+        "blackdetect=d=2:pix_th=0.10,freezedetect=n=-60dB:d=2",
+        "-f",
+        "null",
+        "-",
+      ],
+      resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
+    );
+    const errorLine = findFfmpegErrorLine(stderr);
+    if (errorLine) {
+      throw new Error(
+        `FFmpeg video analysis decode error: ${errorLine.slice(0, 500)}`
+      );
+    }
     return parseVideoAnalysisOutput(`${stdout}\n${stderr}`, durationSeconds);
   };
 }
@@ -694,6 +728,18 @@ export async function fetchB2Range(
   return { status: response.status, headers, bytesRead };
 }
 
+export function resolveRecordingHealthBinaryPaths(
+  options: { ffprobePath?: string; ffmpegPath?: string },
+  env: Record<string, string | undefined>
+): { ffprobePath: string; ffmpegPath: string } {
+  return {
+    ffprobePath:
+      options.ffprobePath?.trim() || env.FFPROBE_PATH?.trim() || "ffprobe",
+    ffmpegPath:
+      options.ffmpegPath?.trim() || env.FFMPEG_PATH?.trim() || "ffmpeg",
+  };
+}
+
 export function createRecordingHealthRuntimeDeps(options: {
   ffprobePath?: string;
   ffmpegPath?: string;
@@ -704,10 +750,10 @@ export function createRecordingHealthRuntimeDeps(options: {
   ) => Promise<HealthAlertResult>;
   log?: HealthLogger;
 } = {}): RecordingHealthDeps {
-  const ffprobePath =
-    options.ffprobePath ?? process.env.FFPROBE_PATH?.trim() ?? "ffprobe";
-  const ffmpegPath =
-    options.ffmpegPath ?? process.env.FFMPEG_PATH?.trim() ?? "ffmpeg";
+  const { ffprobePath, ffmpegPath } = resolveRecordingHealthBinaryPaths(
+    options,
+    process.env
+  );
   return {
     getObjectHead: async (key: string): Promise<B2HeadResult | null> => {
       const metadata = await headRecordingFile(key);

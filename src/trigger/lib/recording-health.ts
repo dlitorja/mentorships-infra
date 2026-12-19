@@ -285,7 +285,7 @@ export function planDecodeSamplePoints(
 }
 
 function evaluateVideoStream(probe: FfprobeResult): HealthCheckResult {
-  const video = probe.streams.find((stream) => stream.type === "video");
+  const video = probe.streams.find((stream): boolean => stream.type === "video");
   if (!video) {
     return {
       id: "video_stream",
@@ -322,7 +322,7 @@ function evaluateVideoStream(probe: FfprobeResult): HealthCheckResult {
 }
 
 function evaluateAudioStream(probe: FfprobeResult): HealthCheckResult {
-  const audio = probe.streams.find((stream) => stream.type === "audio");
+  const audio = probe.streams.find((stream): boolean => stream.type === "audio");
   if (!audio) {
     return {
       id: "audio_stream",
@@ -412,8 +412,7 @@ export function evaluateAudioSilence(
       : fallbackDurationSeconds;
   const silenceRatio =
     duration > 0
-      ? Math.max(0, Math.min(1, analysis.silenceSeconds / duration))
-      : 0;
+      ? Math.max(0, Math.min(1, analysis.silenceSeconds / duration)): 0;
 
   if (maxVolumeDb <= RECORDING_HEALTH_THRESHOLDS.silentMaxVolumeDb) {
     return {
@@ -492,8 +491,7 @@ export function evaluateVideoBlack(
       : fallbackDurationSeconds;
   const ratio =
     duration > 0
-      ? Math.max(0, Math.min(1, analysis.blackSeconds / duration))
-      : 0;
+      ? Math.max(0, Math.min(1, analysis.blackSeconds / duration)): 0;
   if (ratio >= RECORDING_HEALTH_THRESHOLDS.videoReviewRatio) {
     return {
       id: "video_black",
@@ -518,8 +516,7 @@ export function evaluateVideoFrozen(
       : fallbackDurationSeconds;
   const ratio =
     duration > 0
-      ? Math.max(0, Math.min(1, analysis.freezeSeconds / duration))
-      : 0;
+      ? Math.max(0, Math.min(1, analysis.freezeSeconds / duration)): 0;
   if (ratio >= RECORDING_HEALTH_THRESHOLDS.videoReviewRatio) {
     return {
       id: "video_frozen",
@@ -960,7 +957,7 @@ export async function runRecordingHealthCheck(
           ]
         );
       } else if (!filePath) {
-        const reason = checks.find((c) => c.id === "temp_copy_download")?.reason;
+        const reason = checks.find((c): boolean => c.id === "temp_copy_download")?.reason;
         pushDependencyWarnings(
           checks,
           `not checked: temporary copy unavailable (${reason ?? "unknown"})`,
@@ -1060,14 +1057,14 @@ export async function runRecordingHealthCheck(
                 });
               }
             }
-            const failedSamples = sampleResults.filter((sample) => !sample.ok);
+            const failedSamples = sampleResults.filter((sample): boolean => !sample.ok);
             if (failedSamples.length > 0) {
               checks.push({
                 id: "decode_samples",
                 outcome: "fail",
                 reason: `decode failed at ${failedSamples
                   .map(
-                    (sample) =>
+                    (sample): string =>
                       `${sample.label}@${formatSeconds(sample.startSeconds)}${sample.error ? ` (${sample.error})` : ""}`
                   )
                   .join("; ")}`,
@@ -1077,13 +1074,16 @@ export async function runRecordingHealthCheck(
                 id: "decode_samples",
                 outcome: "pass",
                 reason: `decoded ${sampleResults.length} sample(s): ${sampleResults
-                  .map((sample) => `${sample.label}@${formatSeconds(sample.startSeconds)}`)
+                  .map(
+                    (sample): string =>
+                      `${sample.label}@${formatSeconds(sample.startSeconds)}`
+                  )
                   .join(", ")}`,
               });
             }
           }
 
-          const hasAudio = Boolean(probe.streams.find((s) => s.type === "audio"));
+          const hasAudio = Boolean(probe.streams.find((s): boolean => s.type === "audio"));
           if (!hasAudio) {
             checks.push({
               id: "audio_silence",
@@ -1125,7 +1125,7 @@ export async function runRecordingHealthCheck(
             }
           }
 
-          const hasVideo = Boolean(probe.streams.find((s) => s.type === "video"));
+          const hasVideo = Boolean(probe.streams.find((s): boolean => s.type === "video"));
           if (!hasVideo) {
             checks.push({
               id: "video_black",
@@ -1194,8 +1194,8 @@ export async function runRecordingHealthCheck(
     }
   }
 
-  const failures = checks.filter((check) => check.outcome === "fail");
-  const warnings = checks.filter((check) => check.outcome === "warn");
+  const failures = checks.filter((check): boolean => check.outcome === "fail");
+  const warnings = checks.filter((check): boolean => check.outcome === "warn");
   const status: RecordingHealthStatus =
     failures.length > 0 ? "fail" : warnings.length > 0 ? "warn" : "pass";
 
@@ -1220,7 +1220,9 @@ export async function runRecordingHealthCheck(
       try {
         result.alert.status = await deps.sendFailureAlert({
           sessionId: metadata.sessionId,
-          failedChecks: failures.map((check) => ({ ...check })),
+          failedChecks: failures.map(
+            (check): HealthCheckResult => ({ ...check })
+          ),
           warningCount: warnings.length,
           checkedAt: metadata.now,
         });
@@ -1236,10 +1238,12 @@ export async function runRecordingHealthCheck(
       deps.log.error("Recording health check failed", {
         sessionId: metadata.sessionId,
         status,
-        failures: failures.map((check) => ({
-          id: check.id,
-          reason: check.reason,
-        })),
+        failures: failures.map(
+          (check): { id: string; reason: string } => ({
+            id: check.id,
+            reason: check.reason,
+          })
+        ),
         warningCount: warnings.length,
         alertStatus: result.alert.status,
       });
@@ -1247,10 +1251,12 @@ export async function runRecordingHealthCheck(
       (deps.log.warn ?? deps.log.info)("Recording health check has warnings", {
         sessionId: metadata.sessionId,
         status,
-        warnings: warnings.map((check) => ({
-          id: check.id,
-          reason: check.reason,
-        })),
+        warnings: warnings.map(
+          (check): { id: string; reason: string } => ({
+            id: check.id,
+            reason: check.reason,
+          })
+        ),
       });
     } else {
       deps.log.info("Recording health check passed", {
@@ -1278,7 +1284,7 @@ export function buildRecordingHealthAlertMessage(
     `Failed checks: ${alert.failedChecks.length}. Warning checks (not alerted): ${alert.warningCount}.`,
     "",
     ...alert.failedChecks.map(
-      (check) => `- ${check.id}: ${check.reason}`
+      (check): string => `- ${check.id}: ${check.reason}`
     ),
   ];
   return { subject, text: lines.join("\n") };
