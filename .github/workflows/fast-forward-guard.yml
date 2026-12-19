@@ -1,62 +1,344 @@
 name: Fast-forward guard
 
-# `main` is production. It accepts only the `staging` branch, and only when
-# `main` is an ancestor of the PR head, so the commit tested on staging is the
-# commit released. Branch protection must require this check (W7b).
+# `main` is production. Normal promotions come from this repository's `staging`
+# branch only, and only when `main` is an ancestor of the PR head.
 #
-# Staging branch protection also requires this check, so run it on PRs targeting
-# `staging` too. The promotion rules below apply only to PRs targeting `main`;
-# staging PRs pass with a note. This keeps the required check present without
-# applying production promotion rules to feature PRs.
+# Narrow selective-promotion exception (Gate G1/G2 approved 2026-12-19):
+# a same-repo branch matching
+# ^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$ carrying the exact
+# maintainer-applied PR label `selective-promotion` may promote only linear
+# single-parent commits whose patch-ids exactly match commits reachable from
+# the current origin/staging, with denied high-risk paths/caps and no merge
+# commits. All other checks (Review Gate, Greptile/Claude, CI, Vercel/Snyk)
+# still apply; branch protection is unchanged.
 #
-# The guard does not itself perform the merge. After a GitHub rebase/rebase-ish
-# merge, fast-forward `staging` back to `main` before the next promotion (see
-# docs/runbooks/deploy-promotion.md); otherwise the next guard run fails
-# because `main` is no longer an ancestor of `staging`.
+# Staging branch protection also requires this check; PRs targeting staging
+# pass with a note. The guard does not perform merges.
 
 on:
   pull_request:
     branches: [main, staging]
+    types: [opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled]
 
 permissions:
   contents: read
+  pull-requests: read
+  issues: read
 
 jobs:
   fast-forward:
     name: Fast-forward guard
     runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BASE_REF: ${{ github.base_ref }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
-      - name: Require the staging branch in this repository
-        if: github.base_ref == 'main'
-        env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          BASE_REPO: ${{ github.repository }}
+      - name: Note staging-target PR
+        if: github.base_ref == 'staging'
+        shell: bash
         run: |
-          if [ "$HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "staging" ]; then
-            echo "::error::PRs into main must come from this repository's staging branch (got '$HEAD_REPO:$HEAD_REF'). Merge the change into staging first."
+          echo "PR targets staging; fast-forward promotion rules apply only to PRs into main."
+
+      - name: Verify main promotion source and label
+        if: github.base_ref == 'main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail_summary() {
+            local message="$1"
+            {
+              echo "<!-- fast-forward-guard-summary -->"
+              echo "- decision: fail"
+              echo "- headRef: $HEAD_REF"
+              echo "- headRepo: $HEAD_REPO"
+              echo "- labels: n/a (not fetched)"
+              echo "- baseSha: $BASE_SHA"
+              echo "- headSha: $HEAD_SHA"
+              echo "- failure: $message"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          if [ "$BASE_REF" != "main" ]; then
+            fail_summary "Fast-forward guard main rules require base_ref=main (got '$BASE_REF')."
+            echo "::error::Fast-forward guard main rules require base_ref=main (got '$BASE_REF')."
             exit 1
           fi
-          echo "OK: source is $HEAD_REPO:staging."
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            fail_summary "PRs into main must come from this repository (got '$HEAD_REPO', expected '$REPO')."
+            echo "::error::PRs into main must come from this repository (got '$HEAD_REPO', expected '$REPO')."
+            exit 1
+          fi
+          if [ "$HEAD_REF" = "staging" ]; then
+            echo "DECISION=staging path"
+            {
+              echo "<!-- fast-forward-guard-summary -->"
+              echo "- decision: staging path"
+              echo "- headRef: $HEAD_REF"
+              echo "- headRepo: $HEAD_REPO"
+              echo "- labels: n/a (staging path)"
+              echo "- baseSha: $BASE_SHA"
+              echo "- headSha: $HEAD_SHA"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "OK: source is $HEAD_REPO:staging."
+            exit 0
+          fi
+          # Selective exception requires strict branch name AND exact label.
+          if [[ ! "$HEAD_REF" =~ ^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$ ]]; then
+            fail_summary "PRs into main must come from 'staging' or a selective branch matching ^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$ (got '$HEAD_REF')."
+            echo "::error::PRs into main must come from 'staging' or a selective branch matching ^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$ (got '$HEAD_REF')."
+            exit 1
+          fi
+          LABEL_DIR="$(mktemp -d)"
+          PAGE=1
+          while :; do
+            PART="${LABEL_DIR}/labels-${PAGE}.json"
+            if ! curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPO}/issues/${PR_NUMBER}/labels?per_page=100&page=${PAGE}" -o "$PART"; then
+              fail_summary "Unable to fetch PR labels page ${PAGE} for selective exception; failing closed."
+              echo "::error::Unable to fetch PR labels page ${PAGE} for selective exception; failing closed."
+              exit 1
+            fi
+            if ! jq -e 'type == "array"' "$PART" >/dev/null; then
+              fail_summary "PR labels API returned malformed/truncated data on page ${PAGE}; failing closed."
+              echo "::error::PR labels API returned malformed/truncated data on page ${PAGE}; failing closed."
+              exit 1
+            fi
+            PAGE_COUNT="$(jq 'length' "$PART")"
+            if [ "$PAGE_COUNT" -lt 100 ]; then
+              break
+            fi
+            PAGE=$((PAGE + 1))
+            if [ "$PAGE" -gt 50 ]; then
+              fail_summary "PR labels pagination cap exceeded; failing closed."
+              echo "::error::PR labels pagination cap exceeded; failing closed."
+              exit 1
+            fi
+          done
+          ALL_LABELS="${LABEL_DIR}/all-labels.json"
+          if ! jq -s 'add // []' "${LABEL_DIR}"/labels-*.json > "$ALL_LABELS"; then
+            fail_summary "Failed to combine PR labels; failing closed."
+            echo "::error::Failed to combine PR labels; failing closed."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and any(.[]; .name == "selective-promotion")' "$ALL_LABELS" >/dev/null; then
+            fail_summary "Selective promotion PR requires exact label 'selective-promotion' (maintainer-applied)."
+            echo "::error::Selective promotion PR requires exact label 'selective-promotion' (maintainer-applied)."
+            exit 1
+          fi
+          SELECTIVE_LABELS="$(jq -r '[.[].name] | join(",")' "$ALL_LABELS")"
+          echo "Selective exception branch and label checks passed."
+          echo "SELECTIVE_LABELS=$SELECTIVE_LABELS" >> "$GITHUB_ENV"
 
-      - name: Require main to be an ancestor of the PR head
+      - name: Require current main base and ancestry
         if: github.base_ref == 'main'
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
         run: |
-          git fetch --no-tags origin main
-          if ! git merge-base --is-ancestor origin/main "$HEAD_SHA"; then
-            echo "::error::staging is not a fast-forward of main. Rebase staging onto origin/main and push again."
+          set -euo pipefail
+          fail_summary() {
+            local message="$1"
+            {
+              echo "<!-- fast-forward-guard-summary -->"
+              echo "- decision: fail"
+              echo "- headRef: $HEAD_REF"
+              echo "- headRepo: $HEAD_REPO"
+              echo "- labels: n/a (not fetched)"
+              echo "- baseSha: $BASE_SHA"
+              echo "- headSha: $HEAD_SHA"
+              echo "- failure: $message"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          if ! git fetch --no-tags origin main staging; then
+            fail_summary "git fetch origin main staging failed; failing closed."
+            echo "::error::git fetch origin main staging failed; failing closed."
+            exit 1
+          fi
+          CURRENT_MAIN="$(git rev-parse origin/main)"
+          STAGING_SHA="$(git rev-parse origin/staging)"
+          if [ "$CURRENT_MAIN" != "$BASE_SHA" ]; then
+            fail_summary "PR base SHA is stale (event base $BASE_SHA, current origin/main $CURRENT_MAIN). Update/rebase the branch and push again."
+            echo "::error::PR base SHA is stale (event base $BASE_SHA, current origin/main $CURRENT_MAIN). Update/rebase the branch and push again."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"; then
+            fail_summary "origin/main is not an ancestor of the PR head. Rebase onto origin/main and push again."
+            echo "::error::origin/main is not an ancestor of the PR head. Rebase onto origin/main and push again."
             exit 1
           fi
           echo "OK: origin/main is an ancestor of $HEAD_SHA."
+          {
+            echo "- baseSha: $BASE_SHA"
+            echo "- headSha: $HEAD_SHA"
+            echo "- mainSha: $CURRENT_MAIN"
+            echo "- stagingSha: $STAGING_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Note staging-target PR
-        if: github.base_ref == 'staging'
+      - name: Validate selective promotion commits, scope and caps
+        if: github.base_ref == 'main' && github.event.pull_request.head.ref != 'staging'
+        shell: bash
         run: |
-          echo "PR targets staging; fast-forward promotion rules apply only to PRs into main."
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+          head = os.environ["HEAD_SHA"]
+          base = os.environ["BASE_SHA"]
+          head_ref = os.environ["HEAD_REF"]
+          labels = os.environ.get("SELECTIVE_LABELS", "selective-promotion")
+          state = {
+              "files": None,
+              "lines": None,
+              "binary": None,
+              "denylist": None,
+              "caps": None,
+              "mergeCommits": None,
+              "matched": [],
+              "failure": None,
+          }
+
+          def write_summary(decision):
+              with open(summary_path, "a", encoding="utf-8") as summary:
+                  summary.write("<!-- fast-forward-guard-summary -->\n")
+                  summary.write(f"- decision: {decision}\n")
+                  summary.write(f"- headRef: {head_ref}\n")
+                  summary.write(f"- labels: {labels}\n")
+                  summary.write(f"- baseSha: {base}\n")
+                  summary.write(f"- headSha: {head}\n")
+                  if "stagingSha" in state:
+                      summary.write(f"- stagingSha: {state['stagingSha']}\n")
+                  if state["files"] is not None:
+                      summary.write(f"- filesChanged: {state['files']}; linesChanged: {state['lines']}; maxFiles: 50; maxLines: 10000\n")
+                  if state["binary"] is not None:
+                      summary.write(f"- binaryFiles: {state['binary']}\n")
+                  if state["denylist"] is not None:
+                      summary.write(f"- denylist: {state['denylist']}\n")
+                  if state["caps"] is not None:
+                      summary.write(f"- caps: {state['caps']}\n")
+                  if state["mergeCommits"] is not None:
+                      summary.write(f"- mergeCommits: {state['mergeCommits']}\n")
+                  for item in state["matched"]:
+                      summary.write(f"  - commit `{item['commit']}` patch-id `{item['patchId']}` matches staging `{', '.join(item['matchedStaging'])}`\n")
+                  if state["failure"]:
+                      summary.write(f"- failure: {state['failure']}\n")
+
+          def fail(message):
+              safe = message.replace("\n", " ")
+              state["failure"] = safe
+              write_summary("fail")
+              print(f"::error::{safe}", file=sys.stderr)
+              sys.exit(1)
+
+          def run(args, input_text=None):
+              result = subprocess.run(args, input=input_text, capture_output=True, text=True)
+              if result.returncode != 0:
+                  fail(f"command failed: {' '.join(args[:4])} (exit {result.returncode})")
+              return result.stdout
+
+          def git(*args):
+              return run(["git", *args]).strip()
+
+          def patch_id(parent, commit):
+              diff = run(["git", "diff", "--no-ext-diff", "--no-color", parent, commit])
+              if not diff.strip():
+                  return None
+              pid_out = run(["git", "patch-id", "--stable"], input_text=diff).strip()
+              if not pid_out:
+                  return None
+              return pid_out.splitlines()[0].split()[0]
+
+          try:
+              if not re.match(r"^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$", head_ref):
+                  fail("selective branch name guard failed")
+              staging_sha = git("rev-parse", "origin/staging")
+              state["stagingSha"] = staging_sha
+              commits = [c for c in git("rev-list", "--reverse", f"{base}..{head}").splitlines() if c]
+              if not commits:
+                  fail("selective promotion has no commits")
+              merge_commits = 0
+              for commit in commits:
+                  parts = git("rev-list", "--parents", "-n", "1", commit).split()
+                  if len(parts) != 2:
+                      merge_commits += 1
+                      state["mergeCommits"] = merge_commits
+                      fail(f"merge/root commits are not allowed on selective branches: {commit} has {len(parts) - 1} parent(s)")
+              state["mergeCommits"] = 0
+              numstat = git("diff", "--numstat", "--no-renames", base, head)
+              files = []
+              changed_lines = 0
+              binary_files = []
+              for line in numstat.splitlines():
+                  pieces = line.split("\t", 2)
+                  if len(pieces) != 3:
+                      fail("unexpected numstat output")
+                  added, deleted, path = pieces
+                  files.append(path)
+                  if added == "-" or deleted == "-":
+                      binary_files.append(path)
+                      continue
+                  changed_lines += int(added) + int(deleted)
+              files = sorted(set(files))
+              state["files"] = len(files)
+              state["lines"] = changed_lines
+              state["binary"] = ",".join(binary_files) if binary_files else "none"
+              if not files:
+                  fail("selective promotion has no changed files")
+              if binary_files:
+                  fail(f"binary diffs are not allowed on selective promotions: {binary_files[0]}")
+              if len(files) > 50 or changed_lines > 10000:
+                  state["caps"] = "fail"
+                  fail(f"selective diff cap exceeded (files={len(files)} max=50, lines={changed_lines} max=10000)")
+              state["caps"] = "pass"
+              deny_patterns = [
+                  r"^\.github/",
+                  r"(^|/)\.env(\..*)?$",
+                  r"^deploy-prod\.env\.example$",
+                  r"(^|/)package\.json$",
+                  r"(^|/)pnpm-lock\.yaml$",
+                  r"^pnpm-workspace\.yaml$",
+                  r"(^|/)vercel\.json$",
+                  r"^convex/schema\.ts$",
+                  r"^convex/auth\.config\.[A-Za-z0-9]+$",
+                  r"^convex/_generated/",
+                  r"^AGENTS\.md$",
+                  r"^docs/greptile-cost-policy\.md$",
+                  r"^docs/runbooks/",
+              ]
+              for path in files:
+                  if any(re.search(pattern, path) for pattern in deny_patterns):
+                      state["denylist"] = f"fail: {path}"
+                      fail(f"denied path changed by selective promotion: {path}")
+              state["denylist"] = "pass"
+              staging_map = {}
+              for staging_commit in git("rev-list", "origin/staging").splitlines():
+                  parts = git("rev-list", "--parents", "-n", "1", staging_commit).split()
+                  if len(parts) < 2:
+                      continue
+                  pid = patch_id(parts[1], staging_commit)
+                  if pid:
+                      staging_map.setdefault(pid, []).append(staging_commit)
+              for commit in commits:
+                  parent = git("rev-parse", f"{commit}^1")
+                  pid = patch_id(parent, commit)
+                  if not pid:
+                      fail(f"empty patch-id for selective commit {commit}")
+                  matches = sorted(staging_map.get(pid, []))
+                  if not matches:
+                      fail(f"commit {commit} patch-id {pid} is not equivalent to any commit reachable from origin/staging; conflict-resolution/non-staging change fails closed")
+                  state["matched"].append({"commit": commit, "patchId": pid, "matchedStaging": matches})
+              write_summary("selective exception")
+              print(f"SELECTIVE EXCEPTION APPROVED (guard) head={head} base={base} staging={staging_sha} files={len(files)} lines={changed_lines}")
+          except SystemExit:
+              raise
+          except Exception as error:
+              fail(f"selective guard unexpected error: {type(error).__name__}")
+          PY
