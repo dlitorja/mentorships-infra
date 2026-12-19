@@ -26,7 +26,6 @@ import {
   type RangeProbeResult,
   type RecordingHealthResult,
   type FfprobeResult,
-  type FfprobeStream,
   type VideoAnalysis,
 } from "../../src/trigger/lib/recording-health";
 import {
