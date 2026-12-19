@@ -420,12 +420,45 @@ describe("recording-health staging fixture actions", (): void => {
     expect(calls.listVersions).toEqual([
       { bucket: STAGING_RECORDINGS_BUCKET, prefix: runPrefix },
     ]);
-    expect(calls.deleteVersions).toHaveLength(1);
+    // Uploads must be deleted before delete markers so an older upload cannot
+    // reappear if its marker is removed first or a delete fails.
+    expect(calls.deleteVersions).toHaveLength(2);
     expect(calls.deleteVersions[0]?.bucket).toBe(STAGING_RECORDINGS_BUCKET);
     expect(calls.deleteVersions[0]?.entries).toEqual([
       { key: `${runPrefix}a.mp4`, versionId: "v1" },
-      { key: `${runPrefix}a.mp4`, versionId: "v2" },
       { key: `${runPrefix}b.mp4`, versionId: "v3" },
+    ]);
+    expect(calls.deleteVersions[1]?.bucket).toBe(STAGING_RECORDINGS_BUCKET);
+    expect(calls.deleteVersions[1]?.entries).toEqual([
+      { key: `${runPrefix}a.mp4`, versionId: "v2" },
+    ]);
+  });
+
+  it("leaves delete markers untouched when upload version deletion fails", async (): Promise<void> => {
+    const runPrefix = `${STAGING_FIXTURE_PREFIX}20261219T1531Z/`;
+    const versions: StagingFixtureStoredVersion[] = [
+      { key: `${runPrefix}a.mp4`, versionId: "upload-1", kind: "upload" },
+      { key: `${runPrefix}a.mp4`, versionId: "marker-1", kind: "delete-marker" },
+    ];
+    let deleteCall = 0;
+    const { storage, calls } = createFakeStorage({
+      listVersions: async (): Promise<StagingFixtureStoredVersion[]> =>
+        versions,
+      deleteVersions: async (params): Promise<{ deleted: number }> => {
+        deleteCall += 1;
+        if (deleteCall === 1) throw new Error("delete upload failed");
+        return { deleted: params.entries.length };
+      },
+    });
+    await expect(
+      runRecordingHealthStagingFixture(
+        { action: "delete-prefix", prefix: runPrefix },
+        { env: stagingEnv, storage }
+      )
+    ).rejects.toThrow(/delete upload failed/);
+    expect(calls.deleteVersions).toHaveLength(1);
+    expect(calls.deleteVersions[0]?.entries).toEqual([
+      { key: `${runPrefix}a.mp4`, versionId: "upload-1" },
     ]);
   });
 

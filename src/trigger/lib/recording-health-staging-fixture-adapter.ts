@@ -228,7 +228,7 @@ export function createStagingFixtureStorage(): StagingFixtureStorage {
         );
         if (response.Errors && response.Errors.length > 0) {
           throw new Error(
-            `Failed to delete ${response.Errors.length} staging fixture version(s).`,
+            `Failed to delete ${response.Errors.length} staging fixture ${params.kind} version(s).`,
           );
         }
         deleted += batch.length;

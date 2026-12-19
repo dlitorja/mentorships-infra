@@ -36,7 +36,6 @@ export type StagingFixtureVerifyPayload = {
   action: "verify";
   key: string;
   expectedSize?: number;
-  expectedSha256?: string;
 };
 
 export type StagingFixtureListPayload = {
@@ -106,6 +105,7 @@ export type StagingFixtureStorage = {
   }) => Promise<StagingFixtureStoredVersion[]>;
   deleteVersions: (params: {
     bucket: string;
+    kind: "upload" | "delete-marker";
     entries: Array<{ key: string; versionId: string }>;
   }) => Promise<{ deleted: number }>;
 };
@@ -464,24 +464,45 @@ async function handleDeletePrefix(
     versions.map((version): string => version.key),
     prefix,
   );
-  const entries = versions.map(
-    (version): { key: string; versionId: string } => ({
-      key: version.key,
-      versionId: version.versionId,
-    }),
-  );
-  const result = entries.length > 0
-    ? await storage.deleteVersions({ bucket, entries })
-    : { deleted: 0 };
+  const toEntry = (version: StagingFixtureStoredVersion): {
+    key: string;
+    versionId: string;
+  } => ({ key: version.key, versionId: version.versionId });
+  const uploads = versions
+    .filter((version): boolean => version.kind === "upload")
+    .map(toEntry);
+  const markers = versions
+    .filter((version): boolean => version.kind === "delete-marker")
+    .map(toEntry);
+  // Delete upload payload versions first. If an upload delete fails, hide
+  // markers are left in place so the object cannot reappear as visible.
+  let deletedUploads = 0;
+  if (uploads.length > 0) {
+    const uploadResult = await storage.deleteVersions({
+      bucket,
+      kind: "upload",
+      entries: uploads,
+    });
+    deletedUploads = uploadResult.deleted;
+  }
+  let deletedDeleteMarkers = 0;
+  if (markers.length > 0) {
+    const markerResult = await storage.deleteVersions({
+      bucket,
+      kind: "delete-marker",
+      entries: markers,
+    });
+    deletedDeleteMarkers = markerResult.deleted;
+  }
   return {
     ok: true,
     action: "delete-prefix",
     bucket,
     bucketGuard: true,
     prefix,
-    deletedVersions: result.deleted,
-    deletedUploads: versions.filter((version): boolean => version.kind === "upload").length,
-    deletedDeleteMarkers: versions.filter((version): boolean => version.kind === "delete-marker").length,
+    deletedVersions: deletedUploads + deletedDeleteMarkers,
+    deletedUploads,
+    deletedDeleteMarkers,
     affectedKeys: [...new Set(versions.map((version): string => version.key))].sort(
       (a, b): number => a.localeCompare(b),
     ),
