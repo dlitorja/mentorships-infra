@@ -48,6 +48,19 @@ export function isNeetoCalSyncEnvEnabled(): boolean {
   return read("NEETOCAL_SYNC_ENABLED").toLowerCase() === "true";
 }
 
+/**
+ * Huckleberry-side email/invite suppression fallback kill switch (N3-A).
+ * Default off; when enabled only exact allowlisted recipients may receive
+ * Huckleberry-controlled booking/session-change/reminder emails.
+ */
+export function isNeetoCalEmailSuppressionEnvEnabled(): boolean {
+  return read("NEETOCAL_EMAIL_SUPPRESSION_ENABLED").toLowerCase() === "true";
+}
+
+export function getNeetoCalEmailSuppressionAllowlistRaw(): string {
+  return read("NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST");
+}
+
 export function getNeetoCalTemplateId(): string | null {
   return read("NEETOCAL_TEMPLATE_ID") || read("NEETOCAL_TEMPLATE") || null;
 }

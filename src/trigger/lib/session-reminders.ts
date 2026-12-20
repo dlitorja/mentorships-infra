@@ -36,6 +36,8 @@ export type ReminderPage = {
 export type ReminderDeps = {
   fetchPage: (cursor: string | null) => Promise<ReminderPage>;
   sendEmail: (args: SendEmailArgs) => Promise<SendEmailResult>;
+  /** Optional per-recipient allowlist guard (defaults to allow all). */
+  isRecipientAllowed?: (email: string) => boolean;
   buildStudentEmail: (args: {
     studentEmail: string;
     studentName: string;
@@ -97,6 +99,7 @@ export async function runSessionReminders(
   deps.log.info(`Found ${rows.length} session(s) needing reminders`);
 
   const results = { sent: 0, skipped: 0, failed: 0 };
+  const isRecipientAllowed = deps.isRecipientAllowed ?? (() => true);
 
   for (const row of rows) {
     try {
@@ -109,7 +112,7 @@ export async function runSessionReminders(
 
       let sentAny = false;
 
-      if (row.studentEmail) {
+      if (row.studentEmail && isRecipientAllowed(row.studentEmail)) {
         const studentEmail = deps.buildStudentEmail({
           studentEmail: row.studentEmail,
           studentName: row.studentEmail.split("@")[0],
@@ -131,7 +134,7 @@ export async function runSessionReminders(
         sentAny = true;
       }
 
-      if (row.instructorEmail) {
+      if (row.instructorEmail && isRecipientAllowed(row.instructorEmail)) {
         const instructorEmail = deps.buildInstructorEmail({
           instructorEmail: row.instructorEmail,
           instructorName: row.instructorName,

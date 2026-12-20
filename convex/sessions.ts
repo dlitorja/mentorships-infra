@@ -16,6 +16,13 @@ import { DEFAULT_RECORDING_RETENTION_DAYS } from "./recordingRetention";
 import { isAdminUser } from "./admin";
 import { assertSessionCanOutliveCall } from "./videoSessionExpiry";
 import { createNotification } from "./notificationsCenter";
+import { writeAuditLog } from "./auditLog";
+import {
+  buildSessionChangeCutoffBlockedResult,
+  evaluateSessionChangeCutoff,
+  type SessionChangeAction,
+  type SessionChangeCutoffBlockedResult,
+} from "../apps/platform/lib/neetocal/session-change-cutoff";
 
 /**
  * Identity comparison convention used throughout this file.
@@ -799,7 +806,72 @@ export const completeSession = mutation({
   },
 });
 
-/** Cancels a session by setting its status to canceled. */
+/**
+ * Shared authoritative cutoff audit/blocked helper for cancel/reschedule.
+ * The audit row is written before returning the blocked result (not thrown),
+ * so the audit persists while no session mutation or notification is allowed.
+ */
+async function applySessionChangeCutoffAudit(
+  ctx: MutationCtx,
+  args: {
+    actorId: string;
+    sessionId: Id<"sessions">;
+    action: SessionChangeAction;
+    decision: ReturnType<typeof evaluateSessionChangeCutoff>;
+    extraMetadata?: Record<string, unknown>;
+  }
+): Promise<SessionChangeCutoffBlockedResult | null> {
+  const { decision } = args;
+  if (!decision.allowed) {
+    await writeAuditLog(ctx, {
+      actorId: args.actorId,
+      actorRole: "instructor",
+      action: `session_${args.action}_blocked`,
+      targetType: "session",
+      targetId: args.sessionId,
+      details: decision.message,
+      metadata: {
+        action: args.action,
+        allowed: false,
+        code: decision.code,
+        reason: "12h_cutoff",
+        source: "mutation",
+        scheduledAt: decision.scheduledAt,
+        now: decision.now,
+        cutoffAt: decision.cutoffAt,
+        ...args.extraMetadata,
+      },
+    });
+    return buildSessionChangeCutoffBlockedResult(decision);
+  }
+
+  await writeAuditLog(ctx, {
+    actorId: args.actorId,
+    actorRole: "instructor",
+    action: `session_${args.action}_allowed`,
+    targetType: "session",
+    targetId: args.sessionId,
+    details: `Session ${args.action} allowed outside the 12-hour cutoff`,
+    metadata: {
+      action: args.action,
+      allowed: true,
+      source: "mutation",
+      scheduledAt: decision.scheduledAt,
+      now: decision.now,
+      cutoffAt: decision.cutoffAt,
+      ...args.extraMetadata,
+    },
+  });
+  return null;
+}
+
+/**
+ * Cancels a session by setting its status to canceled.
+ * Huckleberry enforces the 12-hour free-change cutoff server-side before any
+ * session patch: blocked requests persist an audit row and return a typed
+ * blocked result (no patch/notification), while allowed requests keep the
+ * existing behavior.
+ */
 export const cancelSession = mutation({
   args: { 
     id: v.id("sessions"),
@@ -824,9 +896,25 @@ export const cancelSession = mutation({
       throw new Error("Forbidden: cannot cancel another instructor's session");
     }
 
+    const decision = evaluateSessionChangeCutoff({
+      scheduledAt: session.scheduledAt,
+      now: Date.now(),
+      action: "cancel",
+    });
+    const blocked = await applySessionChangeCutoffAudit(ctx, {
+      actorId: identity.subject,
+      sessionId: args.id,
+      action: "cancel",
+      decision,
+      extraMetadata: {
+        cancelReasonProvided: Boolean(args.reason),
+      },
+    });
+    if (blocked) return blocked;
+
     const updates: Record<string, unknown> = {
       status: "canceled",
-      canceledAt: Date.now(),
+      canceledAt: decision.now,
     };
     if (args.reason) {
       updates.cancelReason = args.reason;
@@ -838,7 +926,12 @@ export const cancelSession = mutation({
   },
 });
 
-/** Reschedules a session to a new time. Instructors can reschedule at any time. */
+/**
+ * Reschedules a session to a new time.
+ * Huckleberry enforces the 12-hour free-change cutoff server-side before any
+ * session patch; blocked requests persist an audit row and return a typed
+ * blocked result (no patch/notification).
+ */
 export const rescheduleSession = mutation({
   args: {
     id: v.id("sessions"),
@@ -862,6 +955,23 @@ export const rescheduleSession = mutation({
     if (!instructor || instructor.userId !== identity.subject) {
       throw new Error("Forbidden: cannot reschedule another instructor's session");
     }
+
+    const decision = evaluateSessionChangeCutoff({
+      scheduledAt: session.scheduledAt,
+      now: Date.now(),
+      action: "reschedule",
+    });
+    const blocked = await applySessionChangeCutoffAudit(ctx, {
+      actorId: identity.subject,
+      sessionId: args.id,
+      action: "reschedule",
+      decision,
+      extraMetadata: {
+        previousScheduledAt: session.scheduledAt,
+        newScheduledAt: args.newScheduledAt,
+      },
+    });
+    if (blocked) return blocked;
 
     await ctx.db.patch(args.id, {
       scheduledAt: args.newScheduledAt,

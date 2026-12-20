@@ -6,6 +6,13 @@ import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { requireRoleForApi } from "@/lib/auth-helpers";
 import { tasks } from "@trigger.dev/sdk";
 import type { sessionCanceledNotifications } from "@/trigger/session-change-notifications";
+import {
+  SESSION_CHANGE_CUTOFF_ERROR_CODE,
+  SESSION_CHANGE_CUTOFF_MESSAGE,
+  isSessionChangeCutoffBlockedResult,
+  isSessionChangeCutoffError,
+} from "@/lib/neetocal/session-change-cutoff";
+import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
 
 /**
  * POST /api/sessions/[sessionId]/cancel
@@ -37,6 +44,17 @@ export async function POST(
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    const mutationResult = await convex.mutation(api.sessions.cancelSession, {
+      id: session._id,
+      reason: reason || undefined,
+    });
+    if (isSessionChangeCutoffBlockedResult(mutationResult)) {
+      return NextResponse.json(
+        { error: SESSION_CHANGE_CUTOFF_MESSAGE, code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+        { status: 409 }
+      );
+    }
+
     const [instructor, studentUser] = await Promise.all([
       convex.query(api.instructors.getInstructorById, {
         id: session.instructorId,
@@ -47,12 +65,11 @@ export async function POST(
       }),
     ]);
 
-    await convex.mutation(api.sessions.cancelSession, {
-      id: session._id,
-      reason: reason || undefined,
-    });
-
-    if (!suppressNotifications && studentUser?.email) {
+    if (
+      !suppressNotifications &&
+      studentUser?.email &&
+      shouldSendHuckleberryEmail(studentUser.email)
+    ) {
       try {
         await tasks.trigger<typeof sessionCanceledNotifications>("session-canceled-notifications", {
           sessionId: session._id,
@@ -75,6 +92,12 @@ export async function POST(
     }
     if (isForbiddenError(error)) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "Forbidden" }, { status: 403 });
+    }
+    if (isSessionChangeCutoffError(error)) {
+      return NextResponse.json(
+        { error: SESSION_CHANGE_CUTOFF_MESSAGE, code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+        { status: 409 }
+      );
     }
 
     console.error("Error canceling session:", error);
