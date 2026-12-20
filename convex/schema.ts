@@ -2446,6 +2446,70 @@ export default defineSchema({
   }).index("by_key", ["key"]),
 
   /**
+   * Tech Queue #55 — support-inbox alerting shadow singleton state.
+   * `shadowStartedAt` is persisted server-side on first enabled run and is
+   * never accepted from request bodies or backdated. `lastReceivedAt` /
+   * `lastEmailIdHash` form a monotonic watermark alongside immutable
+   * `supportInboxMessages.emailIdHash` dedupe.
+   */
+  supportInboxShadowState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    lastReceivedAt: v.number(),
+    lastEmailIdHash: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — minimal sanitized metadata per processed support message.
+   * No bodies, excerpts, HTML, attachments, links, or credentials are stored.
+   * Rows are deduped by `emailIdHash` and bounded by `retainUntil`.
+   */
+  supportInboxMessages: defineTable({
+    emailIdHash: v.string(),
+    groupKey: v.string(),
+    sender: v.string(),
+    subject: v.string(),
+    receivedAt: v.number(),
+    firstSeenAt: v.number(),
+    priority: v.union(
+      v.literal("P1"),
+      v.literal("P2"),
+      v.literal("P3"),
+      v.literal("P4")
+    ),
+    urgent: v.boolean(),
+    quarantined: v.boolean(),
+    signalCode: v.string(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_groupKey", ["groupKey"])
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — atomic day-level claim/delivery ledger for gated daily
+   * Muse digest delivery (one row per UTC day; unique `key`).
+   */
+  supportInboxAlertRuns: defineTable({
+    key: v.string(),
+    kind: v.union(v.literal("muse_digest")),
+    status: v.union(
+      v.literal("claimed"),
+      v.literal("delivered"),
+      v.literal("undelivered")
+    ),
+    attempts: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    deliveredAt: v.optional(v.number()),
+    deliveryError: v.optional(v.string()),
+  }).index("by_key", ["key"]),
+
+  /**
    * Operational alerts (W6). A row is written before the alert is delivered so
    * dedupe survives across serverless instances; `delivered` + `deliveryError`
    * make a missing/broken alert channel visible on the Admin dashboard.
