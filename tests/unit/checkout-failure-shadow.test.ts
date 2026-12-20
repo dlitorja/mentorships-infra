@@ -845,6 +845,111 @@ describe("checkout failure shadow classifier", () => {
     expect(third.envelopes[0]!.reopened).toBe(true);
   });
 
+  it("expires prior contributions when active groups expire or are resolved", () => {
+    const sharedCustomer = {
+      ...SYNTHETIC_BASE.customer,
+      id: undefined,
+    };
+    const event = (
+      eventId: string,
+      occurredAt: string,
+      value: number
+    ): Record<string, unknown> => ({
+      ...SYNTHETIC_BASE,
+      eventId,
+      orderId: undefined,
+      occurredAt,
+      amount: { value, currency: "usd" },
+      customer: sharedCustomer,
+      failure: { code: "card_declined" },
+    });
+
+    const first = runShadowWindow([
+      event("evt_expired_large", "2026-12-19T15:00:00.000Z", 750),
+    ]);
+    expect(first.envelopes).toHaveLength(1);
+    expect(first.envelopes[0]!.revenueAtRisk.amountMajor).toBe(750);
+    expect(first.envelopes[0]!.severity).toBe("high");
+
+    const expired = runShadowWindow(
+      [event("evt_expired_small", "2026-12-19T16:00:00.000Z", 10)],
+      { priorState: first.nextState }
+    );
+    expect(expired.envelopes).toHaveLength(1);
+    expect(expired.envelopes[0]!.revenueAtRisk.amountMajor).toBe(10);
+    expect(expired.envelopes[0]!.signals.eventCount).toBe(1);
+    expect(expired.envelopes[0]!.audit.inputHashes).toHaveLength(1);
+    expect(["info", "low", "medium"]).toContain(
+      expired.envelopes[0]!.severity
+    );
+
+    const groupKey = first.envelopes[0]!.dedupeKey;
+    const resolvedState = {
+      ...first.nextState,
+      groups: {
+        ...first.nextState.groups,
+        [groupKey]: {
+          ...first.nextState.groups[groupKey]!,
+          resolved: true,
+        },
+      },
+    };
+    const afterResolved = runShadowWindow(
+      [event("evt_resolved_small", "2026-12-19T15:00:10.000Z", 10)],
+      { priorState: resolvedState }
+    );
+    expect(afterResolved.envelopes).toHaveLength(1);
+    expect(afterResolved.envelopes[0]!.revenueAtRisk.amountMajor).toBe(10);
+    expect(afterResolved.envelopes[0]!.signals.eventCount).toBe(1);
+    expect(afterResolved.envelopes[0]!.audit.inputHashes).toHaveLength(1);
+  });
+
+  it("keeps burst member suppression and links later events to an active burst", () => {
+    const burst = runShadowWindow(distinctOrderDeclineBurstEvents);
+    expect(burst.envelopes).toHaveLength(1);
+    expect(burst.envelopes[0]!.signals.burst).toBe(true);
+    const burstKey = burst.envelopes[0]!.dedupeKey;
+    expect(burstKey).toContain(":decline-burst:stripe:card_decline:");
+
+    const memberFollowUp = {
+      ...distinctOrderDeclineBurstEvents[0]!,
+      eventId: "evt_distinct_decline_member_followup",
+      occurredAt: "2026-12-19T15:01:30.000Z",
+    };
+    const afterMember = runShadowWindow([memberFollowUp], {
+      priorState: burst.nextState,
+    });
+    expect(afterMember.envelopes).toEqual([]);
+    expect(afterMember.suppressed).toEqual([
+      expect.objectContaining({
+        reason: "deduped_active_window",
+        dedupeKey: burstKey,
+      }),
+    ]);
+
+    const newOrderFollowUp = {
+      ...distinctOrderDeclineBurstEvents[0]!,
+      eventId: "evt_distinct_decline_new_order_followup",
+      occurredAt: "2026-12-19T15:01:40.000Z",
+      orderId: "synthetic_distinct_order_followup",
+      customer: {
+        ...SYNTHETIC_BASE.customer,
+        id: "synthetic_distinct_customer_followup",
+        cardFingerprint: "fp_synthetic_distinct_card_followup",
+      },
+    };
+    const afterNewOrder = runShadowWindow([newOrderFollowUp], {
+      priorState: burst.nextState,
+    });
+    expect(afterNewOrder.envelopes).toEqual([]);
+    expect(afterNewOrder.suppressed).toEqual([
+      expect.objectContaining({
+        reason: "deduped_active_window",
+        dedupeKey: burstKey,
+      }),
+    ]);
+  });
+
   it("reports the largest no-order failure amount and rejects malformed event types", () => {
     const sharedCard = {
       id: "synthetic_largest_customer",

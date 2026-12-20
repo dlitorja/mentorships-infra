@@ -1061,6 +1061,16 @@ function chooseGroupKey(
   };
 }
 
+type ClassifiedEntry = {
+  index: number;
+  occurredAtMs: number;
+  classification: Classification;
+  groupKey: string;
+  bucketSpanMs: number;
+  originalGroupKey: string;
+  originalBucketSpanMs: number;
+};
+
 type GroupAccumulator = {
   groupKey: string;
   bucketSpanMs: number;
@@ -1081,6 +1091,7 @@ type GroupAccumulator = {
   droppedFields: Set<string>;
   currencies: Set<string>;
   contributions: ShadowGroupContribution[];
+  memberGroupKeys: Set<string>;
 };
 
 const MAX_CONTRIBUTIONS_PER_GROUP = 200;
@@ -1115,6 +1126,7 @@ function createAccumulator(
     droppedFields: new Set(),
     currencies: new Set(),
     contributions: [],
+    memberGroupKeys: new Set(),
   };
 }
 
@@ -1163,15 +1175,18 @@ function pruneContributions(
   return sorted.slice(-MAX_CONTRIBUTIONS_PER_GROUP);
 }
 
+function burstDedupeKey(
+  provider: "stripe" | "paypal",
+  category: FailureCategory,
+  bucket: number
+): string {
+  return `cf-shadow:v1:decline-burst:${provider}:${category}:${bucket}`;
+}
+
 function applyCrossCustomerBurstGrouping(
-  classifications: Array<{
-    index: number;
-    occurredAtMs: number;
-    classification: Classification;
-    groupKey: string;
-    bucketSpanMs: number;
-  }>,
-  policy: Required<ShadowPolicyOptions>
+  classifications: ClassifiedEntry[],
+  policy: Required<ShadowPolicyOptions>,
+  groupsState: Record<string, ShadowGroupState>
 ): void {
   const clusters = new Map<
     string,
@@ -1179,7 +1194,7 @@ function applyCrossCustomerBurstGrouping(
       provider: "stripe" | "paypal";
       category: FailureCategory;
       bucket: number;
-      entries: typeof classifications;
+      entries: ClassifiedEntry[];
       customerRefs: Set<string>;
     }
   >();
@@ -1189,6 +1204,18 @@ function applyCrossCustomerBurstGrouping(
       continue;
     }
     const bucket = bucketForMs(entry.occurredAtMs, policy.burstWindowMs);
+    const burstKey = burstDedupeKey(c.provider, c.category, bucket);
+    const existingBurst = groupsState[burstKey];
+    const activeBurst =
+      existingBurst !== undefined &&
+      !existingBurst.resolved &&
+      entry.occurredAtMs - existingBurst.lastAlertAtMs <
+        policy.suppressWindowMs;
+    if (activeBurst) {
+      entry.groupKey = burstKey;
+      entry.bucketSpanMs = policy.burstWindowMs;
+      continue;
+    }
     const key = `${c.provider}:${c.category}:${bucket}`;
     let cluster = clusters.get(key);
     if (!cluster) {
@@ -1209,7 +1236,11 @@ function applyCrossCustomerBurstGrouping(
       cluster.customerRefs.size >= policy.declineBurstThreshold &&
       cluster.entries.length >= policy.declineBurstThreshold
     ) {
-      const burstKey = `cf-shadow:v1:decline-burst:${cluster.provider}:${cluster.category}:${cluster.bucket}`;
+      const burstKey = burstDedupeKey(
+        cluster.provider,
+        cluster.category,
+        cluster.bucket
+      );
       for (const entry of cluster.entries) {
         entry.groupKey = burstKey;
         entry.bucketSpanMs = policy.burstWindowMs;
@@ -1234,6 +1265,31 @@ function emptyState(): ShadowWindowState {
   return { seenEventRefs: [], groups: {} };
 }
 
+function syncBurstMemberAliases(
+  acc: GroupAccumulator,
+  groupsState: Record<string, ShadowGroupState>
+): void {
+  const source = groupsState[acc.groupKey];
+  if (!source) return;
+  for (const memberKey of acc.memberGroupKeys) {
+    if (memberKey === acc.groupKey) continue;
+    const existing = groupsState[memberKey];
+    groupsState[memberKey] = {
+      dedupeKey: memberKey,
+      firstAtMs: existing?.firstAtMs ?? source.firstAtMs,
+      lastAtMs: Math.max(existing?.lastAtMs ?? source.lastAtMs, source.lastAtMs),
+      lastAlertAtMs: Math.max(
+        existing?.lastAlertAtMs ?? source.lastAlertAtMs,
+        source.lastAlertAtMs
+      ),
+      lastSeverity: source.lastSeverity,
+      alertCount: Math.max(existing?.alertCount ?? 0, source.alertCount),
+      resolved: false,
+      contributions: [],
+    };
+  }
+}
+
 export function runShadowWindow(
   inputs: unknown[],
   options: ShadowPolicyOptions & {
@@ -1247,13 +1303,7 @@ export function runShadowWindow(
 
   const rejected: RejectedEvent[] = [];
   const suppressed: SuppressedEvent[] = [];
-  const classifications: Array<{
-    index: number;
-    occurredAtMs: number;
-    classification: Classification;
-    groupKey: string;
-    bucketSpanMs: number;
-  }> = [];
+  const classifications: ClassifiedEntry[] = [];
 
   inputs.forEach((input, index) => {
     try {
@@ -1280,6 +1330,8 @@ export function runShadowWindow(
         classification,
         groupKey: dedupeKey,
         bucketSpanMs,
+        originalGroupKey: dedupeKey,
+        originalBucketSpanMs: bucketSpanMs,
       });
     } catch (error) {
       const code =
@@ -1301,20 +1353,27 @@ export function runShadowWindow(
 
   // Aggregate cross-customer decline bursts across provider/category/time
   // independent of per-order/card/customer dedupe grouping.
-  applyCrossCustomerBurstGrouping(classifications, policy);
+  applyCrossCustomerBurstGrouping(classifications, policy, groupsState);
 
   const accumulators = new Map<string, GroupAccumulator>();
   for (const entry of classifications) {
     let acc = accumulators.get(entry.groupKey);
     if (!acc) {
       acc = createAccumulator(entry.groupKey, entry.bucketSpanMs);
+      const priorGroup = groupsState[entry.groupKey];
       const priorContributions =
-        groupsState[entry.groupKey]?.contributions ?? [];
+        priorGroup !== undefined &&
+        !priorGroup.resolved &&
+        entry.occurredAtMs - priorGroup.lastAlertAtMs <
+          policy.suppressWindowMs
+          ? priorGroup.contributions ?? []
+          : [];
       for (const contribution of priorContributions) {
         addContribution(acc, contribution);
       }
       accumulators.set(entry.groupKey, acc);
     }
+    acc.memberGroupKeys.add(entry.originalGroupKey);
     addContribution(acc, {
       occurredAtMs: entry.occurredAtMs,
       classification: entry.classification,
@@ -1475,6 +1534,7 @@ export function runShadowWindow(
         resolved: false,
         contributions: nextContributions,
       };
+      syncBurstMemberAliases(acc, groupsState);
       suppressed.push({
         index: -1,
         eventRef: acc.eventRefs.keys().next().value ?? acc.groupKey,
@@ -1498,6 +1558,7 @@ export function runShadowWindow(
       resolved: false,
       contributions: nextContributions,
     };
+    syncBurstMemberAliases(acc, groupsState);
 
     const eventRefs = [...acc.eventRefs.keys()].sort();
     const orderRefs = [...acc.orderRefs.keys()].sort();
