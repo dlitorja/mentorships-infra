@@ -231,14 +231,13 @@ def init_repo(root: Path) -> tuple[Path, str]:
 
 
 def make_fixture(
-    name: str,
+    repo: Path,
     *,
     staging_files: dict[str, str | bytes],
     head_files: dict[str, str | bytes] | None = None,
     merge: bool = False,
-) -> tuple[Path, str, str, str]:
-    tmp = tempfile.mkdtemp(prefix=f"guard-policy-{name}-")
-    repo, base = init_repo(Path(tmp) / "repo")
+) -> tuple[Path, str, str]:
+    repo, base = init_repo(repo)
     if merge:
         git(repo, "checkout", "-q", "-b", "side", base)
         write_files(repo, {"docs/runbooks/side.md": "side\n"})
@@ -258,7 +257,7 @@ def make_fixture(
         head = commit_all(repo, "head change")
         git(repo, "update-ref", "refs/remotes/origin/staging", staging_sha)
     git(repo, "update-ref", "refs/remotes/origin/main", base)
-    return repo, base, head, tmp
+    return repo, base, head
 
 
 def run_guard_fixture(
@@ -269,35 +268,35 @@ def run_guard_fixture(
     head_files: dict[str, str | bytes] | None = None,
     merge: bool = False,
 ) -> tuple[int, str, str, str]:
-    repo, base, head, tmp = make_fixture(
-        name,
-        staging_files=staging_files,
-        head_files=head_files,
-        merge=merge,
-    )
-    summary_path = repo.parent / "summary.md"
-    summary_path.write_text("", encoding="utf-8")
-    env = os.environ.copy()
-    env.update(
-        {
-            "GITHUB_STEP_SUMMARY": str(summary_path),
-            "HEAD_SHA": head,
-            "BASE_SHA": base,
-            "HEAD_REF": HEAD_REF,
-            "SELECTIVE_LABELS": "selective-promotion",
-        }
-    )
-    result = subprocess.run(
-        [sys.executable, "-"],
-        input=guard_python,
-        text=True,
-        cwd=repo,
-        env=env,
-        capture_output=True,
-    )
-    summary = summary_path.read_text(encoding="utf-8")
-    shutil.rmtree(tmp, ignore_errors=True)
-    return result.returncode, result.stdout + result.stderr, summary, name
+    with tempfile.TemporaryDirectory(prefix=f"guard-policy-{name}-") as tmp:
+        repo, base, head = make_fixture(
+            Path(tmp) / "repo",
+            staging_files=staging_files,
+            head_files=head_files,
+            merge=merge,
+        )
+        summary_path = Path(tmp) / "summary.md"
+        summary_path.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env.update(
+            {
+                "GITHUB_STEP_SUMMARY": str(summary_path),
+                "HEAD_SHA": head,
+                "BASE_SHA": base,
+                "HEAD_REF": HEAD_REF,
+                "SELECTIVE_LABELS": "selective-promotion",
+            }
+        )
+        result = subprocess.run(
+            [sys.executable, "-"],
+            input=guard_python,
+            text=True,
+            cwd=repo,
+            env=env,
+            capture_output=True,
+        )
+        summary = summary_path.read_text(encoding="utf-8")
+        return result.returncode, result.stdout + result.stderr, summary, name
 
 
 def assert_fixture_pass(
@@ -359,8 +358,12 @@ def main() -> None:
     assert set(blocked) == {".env.example"}, blocked
     results.append("#55 path set allowed by deny list; #52 path set blocked only by .env.example: PASS")
 
-    # 3. Workflow YAML syntax.
+    # 3. Workflow YAML syntax and that the workflow runs this policy test.
     results.append(f"workflow YAML syntax: {validate_yaml_syntax()}")
+    assert "python3 scripts/check-fast-forward-guard-policy.py" in text, (
+        "fast-forward-guard workflow must run check-fast-forward-guard-policy.py"
+    )
+    results.append("workflow runs check-fast-forward-guard-policy.py: PASS")
 
     # 4. Full extracted-workflow fixture tests (real git repos, patch-id match).
     allowed_files = {

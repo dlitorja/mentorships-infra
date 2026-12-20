@@ -52,6 +52,11 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
+      - name: Validate selective guard policy tests
+        shell: bash
+        run: |
+          python3 scripts/check-fast-forward-guard-policy.py
+
       - name: Note staging-target PR
         if: github.base_ref == 'staging'
         shell: bash
