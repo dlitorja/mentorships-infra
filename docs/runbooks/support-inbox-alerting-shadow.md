@@ -86,8 +86,9 @@
     mail ingested after a digest query is included next time without gaps.
     The claim is atomic per UTC day via `supportInboxAlertRuns` (`key` unique):
     completed days dedupe, failed (`undelivered`) deliveries and stale claims
-    beyond the 5-minute lease can retry, and a successful delivery advances
-    `lastDigestWindowEnd`.
+    beyond the 5-minute lease can retry, and a successful delivery marks the
+    day delivered + advances `lastDigestWindowEnd` atomically in the same
+    mutation.
 - **Retention:** `supportInboxMessages` stores only minimal sanitized metadata
   (`sender`, `subject`, `priority`, `urgent`, `quarantined`, `signalCode`,
   `receivedAt`, hash keys) with default `retainUntil = now + 90 days`; the

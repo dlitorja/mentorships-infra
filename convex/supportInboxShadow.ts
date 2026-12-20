@@ -663,7 +663,10 @@ export const claimSupportInboxMuseDigestRun = internalMutation({
   },
 });
 
-export type MarkSupportInboxMuseDigestRunResult = { updated: boolean };
+export type MarkSupportInboxMuseDigestRunResult = {
+  updated: boolean;
+  lastDigestWindowEnd: number | null;
+};
 
 export const markSupportInboxMuseDigestRun = internalMutation({
   args: {
@@ -671,61 +674,47 @@ export const markSupportInboxMuseDigestRun = internalMutation({
     delivered: v.boolean(),
     now: v.number(),
     error: v.optional(v.string()),
+    windowEnd: v.optional(v.number()),
   },
   handler: async (
     ctx,
     args
   ): Promise<MarkSupportInboxMuseDigestRunResult> => {
     const row = await ctx.db.get(args.runId);
-    if (!row) return { updated: false };
+    if (!row) return { updated: false, lastDigestWindowEnd: null };
+    const now =
+      Number.isFinite(args.now) && args.now > 0 ? args.now : Date.now();
     await ctx.db.patch(args.runId, {
       status: args.delivered ? "delivered" : "undelivered",
-      updatedAt: args.now,
-      deliveredAt: args.delivered ? args.now : undefined,
+      updatedAt: now,
+      deliveredAt: args.delivered ? now : undefined,
       deliveryError: args.delivered
         ? undefined
         : (args.error ?? "unknown").slice(0, 500),
     });
-    return { updated: true };
-  },
-});
-
-export type SetSupportInboxDigestWindowEndResult = {
-  updated: boolean;
-  lastDigestWindowEnd: number | null;
-};
-
-export const setSupportInboxDigestWindowEnd = internalMutation({
-  args: {
-    now: v.number(),
-    windowEnd: v.number(),
-  },
-  handler: async (
-    ctx,
-    args
-  ): Promise<SetSupportInboxDigestWindowEndResult> => {
+    let lastDigestWindowEnd: number | null = null;
     if (
-      !Number.isFinite(args.windowEnd) ||
-      args.windowEnd <= 0
+      args.delivered &&
+      typeof args.windowEnd === "number" &&
+      Number.isFinite(args.windowEnd) &&
+      args.windowEnd > 0
     ) {
-      return { updated: false, lastDigestWindowEnd: null };
+      const state = await ctx.db
+        .query("supportInboxShadowState")
+        .withIndex("by_key", (q) => q.eq("key", SUPPORT_INBOX_STATE_KEY))
+        .first();
+      if (state) {
+        lastDigestWindowEnd = Math.max(
+          state.lastDigestWindowEnd ?? 0,
+          args.windowEnd
+        );
+        await ctx.db.patch(state._id, {
+          lastDigestWindowEnd,
+          updatedAt: now,
+        });
+      }
     }
-    const state = await ctx.db
-      .query("supportInboxShadowState")
-      .withIndex("by_key", (q) => q.eq("key", SUPPORT_INBOX_STATE_KEY))
-      .first();
-    if (!state) return { updated: false, lastDigestWindowEnd: null };
-    const now =
-      Number.isFinite(args.now) && args.now > 0 ? args.now : Date.now();
-    const nextWindowEnd = Math.max(
-      state.lastDigestWindowEnd ?? 0,
-      args.windowEnd
-    );
-    await ctx.db.patch(state._id, {
-      lastDigestWindowEnd: nextWindowEnd,
-      updatedAt: now,
-    });
-    return { updated: true, lastDigestWindowEnd: nextWindowEnd };
+    return { updated: true, lastDigestWindowEnd };
   },
 });
 
@@ -1255,6 +1244,7 @@ export const runSupportInboxDigest = internalAction({
               delivered: delivery.ok,
               now,
               error: delivery.error,
+              windowEnd,
             }
           );
           summary.muse.delivered = delivery.ok;
@@ -1264,10 +1254,6 @@ export const runSupportInboxDigest = internalAction({
             summary.muse.reason = "delivery_failed";
           } else {
             summary.muse.reason = "allowed";
-            await ctx.runMutation(
-              internal.supportInboxShadow.setSupportInboxDigestWindowEnd,
-              { now, windowEnd }
-            );
           }
         }
       }
