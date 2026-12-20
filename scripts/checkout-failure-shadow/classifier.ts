@@ -367,6 +367,8 @@ export type ShadowGroupState = {
   lastSeverity: Severity;
   alertCount: number;
   resolved: boolean;
+  /** Member-key alias points at the burst group that suppressed it. */
+  burstKey?: string;
   /** Bounded active-window contributions so chained batches keep burst counts. */
   contributions?: ShadowGroupContribution[];
 };
@@ -1265,6 +1267,19 @@ function emptyState(): ShadowWindowState {
   return { seenEventRefs: [], groups: {} };
 }
 
+function isGroupResolved(
+  group: ShadowGroupState | undefined,
+  groupsState: Record<string, ShadowGroupState>
+): boolean {
+  if (!group) return false;
+  if (group.resolved) return true;
+  if (group.burstKey) {
+    const burst = groupsState[group.burstKey];
+    if (burst?.resolved) return true;
+  }
+  return false;
+}
+
 function syncBurstMemberAliases(
   acc: GroupAccumulator,
   groupsState: Record<string, ShadowGroupState>
@@ -1285,6 +1300,7 @@ function syncBurstMemberAliases(
       lastSeverity: source.lastSeverity,
       alertCount: Math.max(existing?.alertCount ?? 0, source.alertCount),
       resolved: false,
+      burstKey: acc.groupKey,
       contributions: [],
     };
   }
@@ -1363,7 +1379,7 @@ export function runShadowWindow(
       const priorGroup = groupsState[entry.groupKey];
       const priorContributions =
         priorGroup !== undefined &&
-        !priorGroup.resolved &&
+        !isGroupResolved(priorGroup, groupsState) &&
         entry.occurredAtMs - priorGroup.lastAlertAtMs <
           policy.suppressWindowMs
           ? priorGroup.contributions ?? []
@@ -1509,28 +1525,33 @@ export function runShadowWindow(
 
     const dedupeKey = acc.groupKey;
     const existing = groupsState[dedupeKey];
-    const priorAlertAt = existing?.lastAlertAtMs ?? null;
+    const existingResolved =
+      existing !== undefined && isGroupResolved(existing, groupsState);
+    const activeExisting = existingResolved ? undefined : existing;
+    const priorAlertAt = activeExisting?.lastAlertAtMs ?? null;
     const withinSuppression =
       priorAlertAt !== null &&
-      acc.lastAtMs - priorAlertAt < policy.suppressWindowMs &&
-      !existing?.resolved;
-    const escalated = existing
-      ? severityRank(severity) > severityRank(existing.lastSeverity)
+      acc.lastAtMs - priorAlertAt < policy.suppressWindowMs;
+    const escalated = activeExisting
+      ? severityRank(severity) > severityRank(activeExisting.lastSeverity)
       : false;
     const nextContributions = pruneContributions(acc.contributions);
 
     if (
       withinSuppression &&
       !escalated &&
-      severityRank(severity) <= severityRank(existing!.lastSeverity)
+      severityRank(severity) <= severityRank(activeExisting!.lastSeverity)
     ) {
       groupsState[dedupeKey] = {
         dedupeKey,
-        firstAtMs: existing?.firstAtMs ?? acc.firstAtMs,
-        lastAtMs: Math.max(existing?.lastAtMs ?? acc.lastAtMs, acc.lastAtMs),
-        lastAlertAtMs: existing!.lastAlertAtMs,
-        lastSeverity: existing!.lastSeverity,
-        alertCount: existing!.alertCount,
+        firstAtMs: activeExisting?.firstAtMs ?? acc.firstAtMs,
+        lastAtMs: Math.max(
+          activeExisting?.lastAtMs ?? acc.lastAtMs,
+          acc.lastAtMs
+        ),
+        lastAlertAtMs: activeExisting!.lastAlertAtMs,
+        lastSeverity: activeExisting!.lastSeverity,
+        alertCount: activeExisting!.alertCount,
         resolved: false,
         contributions: nextContributions,
       };
@@ -1547,7 +1568,7 @@ export function runShadowWindow(
     const reopened =
       existing !== undefined && (withinSuppression ? escalated : true);
     const nowMs = acc.lastAtMs;
-    const previousState = existing;
+    const previousState = activeExisting;
     groupsState[dedupeKey] = {
       dedupeKey,
       firstAtMs: previousState?.firstAtMs ?? acc.firstAtMs,

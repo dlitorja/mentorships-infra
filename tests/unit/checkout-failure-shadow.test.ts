@@ -7,6 +7,7 @@ import {
   normalizeShadowEvent,
   revenueBucketFor,
   runShadowWindow,
+  type Classification,
 } from "../../scripts/checkout-failure-shadow/classifier";
 import {
   burstOutageEvents,
@@ -450,7 +451,10 @@ describe("checkout failure shadow classifier", () => {
   });
 
   it("applies lifecycle/code precedence deterministically", () => {
-    const event = (id: string, overrides: Record<string, unknown>) => ({
+    const event = (
+      id: string,
+      overrides: Record<string, unknown>
+    ): Record<string, unknown> => ({
       ...SYNTHETIC_BASE,
       eventId: `evt_precedence_${id}`,
       ...overrides,
@@ -528,7 +532,11 @@ describe("checkout failure shadow classifier", () => {
     expect(revenueBucketFor(500, "USD")).toBe("critical");
     expect(revenueBucketFor(1000, "USD")).toBe("critical");
 
-    const cardDecline = (amount: number, currency = "usd", extra: Record<string, unknown> = {}) =>
+    const cardDecline = (
+      amount: number,
+      currency = "usd",
+      extra: Record<string, unknown> = {}
+    ): Classification =>
       classifyEvent({
         ...SYNTHETIC_BASE,
         eventId: `evt_boundary_${amount}_${currency}`,
@@ -627,7 +635,7 @@ describe("checkout failure shadow classifier", () => {
   });
 
   it("handles quiet-hours boundaries, wrap-around windows, and urgent exceptions", () => {
-    const lowAt = (occurredAt: string) =>
+    const lowAt = (occurredAt: string): Classification =>
       classifyEvent({
         ...SYNTHETIC_BASE,
         eventId: `evt_quiet_${occurredAt}`,
@@ -684,7 +692,7 @@ describe("checkout failure shadow classifier", () => {
   });
 
   it("uses deterministic grouping keys for order, retry, card, customer, and fallback", () => {
-    const runOne = (event: Record<string, unknown>) =>
+    const runOne = (event: Record<string, unknown>): string =>
       runShadowWindow([event]).envelopes[0]!.dedupeKey;
     expect(
       runOne({
@@ -948,6 +956,25 @@ describe("checkout failure shadow classifier", () => {
         dedupeKey: burstKey,
       }),
     ]);
+
+    const resolvedBurstState = {
+      ...burst.nextState,
+      groups: {
+        ...burst.nextState.groups,
+        [burstKey]: {
+          ...burst.nextState.groups[burstKey]!,
+          resolved: true,
+        },
+      },
+    };
+    const afterResolvedBurst = runShadowWindow([memberFollowUp], {
+      priorState: resolvedBurstState,
+    });
+    expect(afterResolvedBurst.envelopes).toHaveLength(1);
+    expect(afterResolvedBurst.envelopes[0]!.reopened).toBe(true);
+    expect(afterResolvedBurst.envelopes[0]!.dedupeKey).toContain(
+      ":order:stripe:"
+    );
   });
 
   it("reports the largest no-order failure amount and rejects malformed event types", () => {
