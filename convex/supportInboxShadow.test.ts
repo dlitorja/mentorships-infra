@@ -1073,4 +1073,246 @@ describe("support inbox gated digest + urgent Discord + Muse seam", () => {
       previousStatus: "claimed",
     });
   });
+
+  test("21 urgent groups drain across polls without starvation or duplicate alerts", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      urgent: "true",
+      discord: "https://discord.example/webhook",
+    });
+    const { fetchMock, calls } = makeFetchMock();
+    const now = Date.now();
+    await seedState(t, now - SUPPORT_INBOX_SHADOW_MS - 60_000);
+    for (let index = 0; index < 21; index += 1) {
+      await seedMessage(t, {
+        emailIdHash: (index + 1).toString(16).padStart(64, "0"),
+        groupKey: (index + 1).toString(16).padStart(64, "c"),
+        sender: `urgent${index}@example.test`,
+        subject: `Urgent issue ${index}`,
+        receivedAt: now - 1_000 - index,
+        priority: "P1",
+        urgent: true,
+        signalCode: "outage",
+      });
+    }
+    const run = () =>
+      t.action(internal.supportInboxShadow.runSupportInboxUrgentAlerts, {}) as Promise<{
+        urgent: {
+          eligible: number;
+          attempted: number;
+          sent: number;
+          failed: number;
+          deduped: number;
+          capped: number;
+          disabled: number;
+          windowIncomplete: boolean;
+        };
+      }>;
+    const rollHourBack = async (): Promise<void> => {
+      await t.run(async (ctx) => {
+        const rows = await ctx.db.query("opsAlerts").collect();
+        const old = Date.now() - 2 * 60 * 60 * 1000;
+        for (const row of rows) {
+          await ctx.db.patch(row._id, { createdAt: old });
+        }
+      });
+    };
+
+    const first = await run();
+    expect(first.urgent).toMatchObject({
+      eligible: 21,
+      attempted: 10,
+      sent: 10,
+      failed: 0,
+      capped: 11,
+      windowIncomplete: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+
+    // Same-hour replay skips delivered groups without consuming the per-run
+    // allowance and without sending duplicates.
+    const second = await run();
+    expect(second.urgent).toMatchObject({
+      attempted: 0,
+      sent: 0,
+      deduped: 10,
+      capped: 11,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+
+    await rollHourBack();
+    const third = await run();
+    expect(third.urgent).toMatchObject({
+      attempted: 10,
+      sent: 10,
+      deduped: 10,
+      capped: 1,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(20);
+
+    await rollHourBack();
+    const fourth = await run();
+    expect(fourth.urgent).toMatchObject({
+      attempted: 1,
+      sent: 1,
+      deduped: 20,
+      capped: 0,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(21);
+
+    const sentSenders = calls.map((call) => {
+      const content = String(call.body.content);
+      return /Sender: ([^\n]+)/.exec(content)?.[1] ?? "";
+    });
+    expect(new Set(sentSenders).size).toBe(21);
+    expect(sentSenders).toContain("urgent20@example.test");
+    const alertRows = await t.run(async (ctx) =>
+      ctx.db.query("opsAlerts").collect()
+    );
+    expect(alertRows).toHaveLength(21);
+    expect(alertRows.every((row) => row.delivered)).toBe(true);
+    expect(new Set(alertRows.map((row) => row.entityId)).size).toBe(21);
+  });
+
+  test("digest paginates >500-message window, includes oldest, and preserves cutoff across failed retry", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      muse: "true",
+      museWebhook: "https://muse.example/webhook",
+    });
+    let calls = 0;
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        calls += 1;
+        if (typeof init?.body === "string") {
+          bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        return new Response(null, { status: calls === 1 ? 500 : 204 });
+      }
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const base = Date.now();
+    await seedState(t, base - SUPPORT_INBOX_SHADOW_MS - 60_000);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 501; index += 1) {
+        const oldest = index === 0;
+        await ctx.db.insert("supportInboxMessages", {
+          emailIdHash: (index + 1).toString(16).padStart(64, "0"),
+          groupKey: oldest ? "f".repeat(64) : "e".repeat(64),
+          sender: oldest ? "oldest@example.test" : "noise@example.test",
+          subject: oldest ? "Oldest busy digest message" : "Convex noise",
+          receivedAt: base - 60_000 - index,
+          firstSeenAt: base - 1_000,
+          priority: oldest ? "P1" : "P4",
+          urgent: false,
+          quarantined: false,
+          signalCode: oldest ? "outage" : "general",
+          retainUntil: base + 90 * 24 * 60 * 60 * 1000,
+          createdAt: base - 1_000,
+        });
+      }
+    });
+
+    const first = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(first.windowComplete).toBe(true);
+    expect(first.pagesScanned).toBe(2);
+    expect(first.grouping.totalMessages).toBe(501);
+    expect(first.grouping.totalGroups).toBe(2);
+    expect(first.muse).toMatchObject({
+      attempted: true,
+      delivered: false,
+      undelivered: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(bodies[0]?.content)).toContain(
+      "Messages: 501 received · 2 groups"
+    );
+    expect(String(bodies[0]?.content)).toContain(
+      "Oldest busy digest message"
+    );
+    expect(first.preview.digest).toContain("Oldest busy digest message");
+    const stateAfterFail = await t.query(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    expect(stateAfterFail?.lastDigestWindowEnd ?? null).toBeNull();
+
+    const second = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(second.windowComplete).toBe(true);
+    expect(second.pagesScanned).toBe(2);
+    expect(second.grouping.totalMessages).toBe(501);
+    expect(second.muse).toMatchObject({
+      attempted: true,
+      delivered: true,
+      retried: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const stateAfterSuccess = await t.query(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    expect(stateAfterSuccess?.lastDigestWindowEnd).toBeGreaterThan(
+      base - 1_000
+    );
+  });
+
+  test("busy digest >1200 messages reports accurate totals and group omission while advancing cutoff", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      muse: "true",
+      museWebhook: "https://muse.example/webhook",
+    });
+    const { fetchMock } = makeFetchMock();
+    const base = Date.now();
+    await seedState(t, base - SUPPORT_INBOX_SHADOW_MS - 60_000);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 1200; index += 1) {
+        await ctx.db.insert("supportInboxMessages", {
+          emailIdHash: (index + 1).toString(16).padStart(64, "0"),
+          groupKey: (index + 1).toString(16).padStart(64, "0"),
+          sender: `sender${index}@example.test`,
+          subject: `Busy digest message ${index}`,
+          receivedAt: base - 1_000 - index,
+          firstSeenAt: base - 1_000,
+          priority: "P4",
+          urgent: false,
+          quarantined: false,
+          signalCode: "general",
+          retainUntil: base + 90 * 24 * 60 * 60 * 1000,
+          createdAt: base - 1_000,
+        });
+      }
+    });
+
+    const summary = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(summary.windowComplete).toBe(true);
+    expect(summary.pagesScanned).toBe(3);
+    expect(summary.grouping.totalMessages).toBe(1200);
+    expect(summary.grouping.totalGroups).toBe(1200);
+    expect(summary.grouping.groups).toHaveLength(50);
+    expect(summary.grouping.omittedGroups).toBe(1150);
+    expect(summary.muse).toMatchObject({
+      attempted: true,
+      delivered: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const content = String(summary.preview.digest);
+    expect(content).toContain("Messages: 1200 received · 1200 groups · top 50 shown");
+    expect(content).toContain("more group(s) omitted");
+    const state = await t.query(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    expect(state?.lastDigestWindowEnd).toBeGreaterThan(base - 1_000);
+  }, 20_000);
 });

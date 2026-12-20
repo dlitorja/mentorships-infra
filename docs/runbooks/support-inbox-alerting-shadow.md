@@ -80,15 +80,23 @@
     invoked after each 15-minute poll (and as daily catch-up), so urgent mail
     does not wait for the daily digest; it reuses the `opsAlerts` pattern (row
     recorded before delivery, dedupe/cooldown, hour/day caps,
-    `allowed_mentions.parse: []`, no mention pings).
+    `allowed_mentions.parse: []`, no mention pings). Groups are not sliced to
+    20 before checking reservations: delivered/cooldown/in-flight groups are
+    skipped first, and the per-run allowance (20 attempts) applies to pending
+    alerts so groups beyond the first 20 are selected on later polls without
+    starvation or duplicate alerts.
   - Daily Muse digest uses a persisted `lastDigestWindowEnd` cutoff and selects
     rows by ingestion time (`firstSeenAt`) since that cutoff, so late-arriving
-    mail ingested after a digest query is included next time without gaps.
-    The claim is atomic per UTC day via `supportInboxAlertRuns` (`key` unique):
-    completed days dedupe, failed (`undelivered`) deliveries and stale claims
-    beyond the 5-minute lease can retry, and a successful delivery marks the
-    day delivered + advances `lastDigestWindowEnd` atomically in the same
-    mutation.
+    mail ingested after a digest query is included next time without gaps. The
+    full window is read in bounded 500-row Convex pages (up to 20 pages /
+    10,000 rows hard bound); message and group totals always reflect every row
+    collected, rendered groups cap at 50 and disclose omitted groups, and if
+    the page cap were hit the digest is left undelivered with the cutoff
+    unchanged for retry. The claim is atomic per UTC day via
+    `supportInboxAlertRuns` (`key` unique): completed days dedupe, failed
+    (`undelivered`) deliveries and stale claims beyond the 5-minute lease can
+    retry, and a successful delivery marks the day delivered + advances
+    `lastDigestWindowEnd` atomically in the same mutation.
 - **Retention:** `supportInboxMessages` stores only minimal sanitized metadata
   (`sender`, `subject`, `priority`, `urgent`, `quarantined`, `signalCode`,
   `receivedAt`, hash keys) with default `retainUntil = now + 90 days`; the

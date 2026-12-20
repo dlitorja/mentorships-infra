@@ -165,17 +165,26 @@ export function buildSupportInboxDigestMessage(input: {
   shadowComplete: boolean;
   urgentAllowed: boolean;
   museAllowed: boolean;
+  windowComplete?: boolean;
   deployment: { environment: string; host: string };
 }): string {
   const { grouping } = input;
+  const windowComplete = input.windowComplete ?? true;
   const headerLines = [
     `📋 SUPPORT INBOX SHADOW DIGEST · ${input.day} · ops-only`,
     `Window: digest window (${formatStamp(input.windowStart)}–${formatStamp(
       input.windowEnd
     )})`,
     `Messages: ${grouping.totalMessages} received · ${grouping.totalGroups} groups${
-      grouping.omittedGroups > 0 ? ` · +${grouping.omittedGroups} omitted` : ""
+      grouping.omittedGroups > 0
+        ? ` · top ${grouping.groups.length} shown`
+        : ""
     }`,
+    ...(windowComplete
+      ? []
+      : [
+          `Window scan: INCOMPLETE (page cap reached); digest not delivered; cutoff unchanged`,
+        ]),
     `Shadow: ${shadowLabel({
       windowEnd: input.windowEnd,
       shadowStartedAt: input.shadowStartedAt,

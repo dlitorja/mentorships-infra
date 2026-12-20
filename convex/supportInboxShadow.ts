@@ -19,6 +19,7 @@ import {
   SUPPORT_INBOX_DAY_MS,
   SUPPORT_INBOX_DIGEST_MAX_GROUPS,
   SUPPORT_INBOX_DIGEST_MAX_ROWS,
+  SUPPORT_INBOX_DIGEST_MAX_SCAN_PAGES,
   SUPPORT_INBOX_DIGEST_WINDOW_MS,
   SUPPORT_INBOX_DISCORD_WEBHOOK_ENV,
   SUPPORT_INBOX_MAX_FILTER_HASHES,
@@ -379,37 +380,97 @@ export type SupportInboxDigestMessageRow = {
   receivedAt: number;
 };
 
-export const listSupportInboxMessagesForDigest = internalQuery({
+export type SupportInboxDigestMessagePage = {
+  rows: SupportInboxDigestMessageRow[];
+  isDone: boolean;
+  continueCursor: string;
+};
+
+export const listSupportInboxMessagesForDigestPage = internalQuery({
   args: {
     since: v.number(),
     until: v.number(),
-    limit: v.number(),
+    pageSize: v.number(),
+    cursor: v.union(v.string(), v.null()),
   },
-  handler: async (ctx, args): Promise<SupportInboxDigestMessageRow[]> => {
-    const limit = Math.min(
+  handler: async (
+    ctx,
+    args
+  ): Promise<SupportInboxDigestMessagePage> => {
+    const pageSize = Math.min(
       SUPPORT_INBOX_DIGEST_MAX_ROWS,
-      Math.max(1, Math.trunc(args.limit))
+      Math.max(1, Math.trunc(args.pageSize))
     );
-    const rows = await ctx.db
+    const result = await ctx.db
       .query("supportInboxMessages")
       .withIndex("by_firstSeenAt", (q) =>
         q.gt("firstSeenAt", args.since).lte("firstSeenAt", args.until)
       )
       .order("desc")
-      .take(limit);
-    return rows.map((row) => ({
-      groupKey: row.groupKey,
-      sender: row.sender,
-      subject: row.subject,
-      priority: row.priority,
-      urgent: row.urgent,
-      signalCode: isSupportInboxSignalCode(row.signalCode)
-        ? row.signalCode
-        : ("general" as const),
-      receivedAt: row.receivedAt,
-    }));
+      .paginate({ numItems: pageSize, cursor: args.cursor });
+    return {
+      rows: result.page.map((row) => ({
+        groupKey: row.groupKey,
+        sender: row.sender,
+        subject: row.subject,
+        priority: row.priority,
+        urgent: row.urgent,
+        signalCode: isSupportInboxSignalCode(row.signalCode)
+          ? row.signalCode
+          : ("general" as const),
+        receivedAt: row.receivedAt,
+      })),
+      isDone: result.isDone,
+      continueCursor: result.continueCursor,
+    };
   },
 });
+
+export type SupportInboxDigestWindowScan = {
+  rows: SupportInboxDigestMessageRow[];
+  pagesScanned: number;
+  maxScanPages: number;
+  complete: boolean;
+};
+
+async function collectSupportInboxMessagesForDigestWindow(
+  ctx: ActionCtx,
+  input: { since: number; until: number }
+): Promise<SupportInboxDigestWindowScan> {
+  const rows: SupportInboxDigestMessageRow[] = [];
+  let cursor: string | null = null;
+  let pagesScanned = 0;
+  let complete = false;
+  for (
+    let page = 0;
+    page < SUPPORT_INBOX_DIGEST_MAX_SCAN_PAGES;
+    page += 1
+  ) {
+    const result: SupportInboxDigestMessagePage = await ctx.runQuery(
+      internal.supportInboxShadow.listSupportInboxMessagesForDigestPage,
+      {
+        since: input.since,
+        until: input.until,
+        pageSize: SUPPORT_INBOX_DIGEST_MAX_ROWS,
+        cursor,
+      }
+    );
+    pagesScanned += 1;
+    rows.push(...result.rows);
+    if (result.isDone) {
+      complete = true;
+      break;
+    }
+    if (!result.continueCursor || result.continueCursor === cursor) break;
+    cursor = result.continueCursor;
+  }
+  return {
+    rows,
+    pagesScanned,
+    maxScanPages: SUPPORT_INBOX_DIGEST_MAX_SCAN_PAGES,
+    complete,
+  };
+}
 
 export type PurgeExpiredSupportInboxMessagesResult = {
   deleted: number;
@@ -742,6 +803,7 @@ export type SupportInboxUrgentSummary = {
   capped: number;
   noWebhook: number;
   disabled: number;
+  windowIncomplete: boolean;
 };
 
 export type SupportInboxDigestRunSummary = {
@@ -762,6 +824,11 @@ export type SupportInboxDigestRunSummary = {
   urgentReason: string;
   museAllowed: boolean;
   museReason: string;
+  windowComplete: boolean;
+  pagesScanned: number;
+  maxScanPages: number;
+  urgentWindowComplete: boolean;
+  urgentPagesScanned: number;
   grouping: SupportInboxGrouping;
   preview: {
     digest: string | null;
@@ -781,6 +848,9 @@ export type SupportInboxUrgentAlertsRunSummary = {
   urgentAllowed: boolean;
   urgentReason: string;
   purgedExpired: number;
+  windowComplete: boolean;
+  pagesScanned: number;
+  maxScanPages: number;
   urgent: SupportInboxUrgentSummary;
 };
 
@@ -801,6 +871,7 @@ function emptyUrgentSummary(reason: string): SupportInboxUrgentSummary {
     capped: 0,
     noWebhook: 0,
     disabled: 0,
+    windowIncomplete: false,
   };
 }
 
@@ -871,6 +942,7 @@ async function deliverSupportInboxUrgentGroups(
     capped: 0,
     noWebhook: 0,
     disabled: 0,
+    windowIncomplete: false,
   };
   if (!input.gate.shadowComplete) {
     if (input.gate.urgentFlagEnabled) {
@@ -893,6 +965,9 @@ async function deliverSupportInboxUrgentGroups(
     return summary;
   }
   for (const group of input.urgentGroups) {
+    // Per-run allowance counts only pending alerts after reservation handles
+    // delivered/cooldown/in-flight exclusions, so later groups cannot starve.
+    if (summary.attempted >= SUPPORT_INBOX_URGENT_MAX_PER_RUN) break;
     const dedupeKey = `${SUPPORT_INBOX_URGENT_DEDUPE_PREFIX}${group.groupKey}`;
     const message = buildSupportInboxUrgentAlertMessage({
       group,
@@ -965,6 +1040,9 @@ export const runSupportInboxUrgentAlerts = internalAction({
         urgentAllowed: false,
         urgentReason: "urgent_disabled",
         purgedExpired: 0,
+        windowComplete: true,
+        pagesScanned: 0,
+        maxScanPages: SUPPORT_INBOX_DIGEST_MAX_SCAN_PAGES,
         urgent: emptyUrgentSummary("urgent_disabled"),
       };
     }
@@ -989,21 +1067,36 @@ export const runSupportInboxUrgentAlerts = internalAction({
       internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
       {}
     );
-    const rows = await ctx.runQuery(
-      internal.supportInboxShadow.listSupportInboxMessagesForDigest,
-      {
-        since: now - SUPPORT_INBOX_DAY_MS,
-        until: now,
-        limit: SUPPORT_INBOX_DIGEST_MAX_ROWS,
-      }
-    );
+    const window = await collectSupportInboxMessagesForDigestWindow(ctx, {
+      since: now - SUPPORT_INBOX_DAY_MS,
+      until: now,
+    });
     const grouping = groupSupportInboxMessages(
-      rows,
-      SUPPORT_INBOX_DIGEST_MAX_GROUPS
+      window.rows,
+      Math.max(1, window.rows.length)
     );
-    const urgentGroups = grouping.groups
-      .filter((group) => group.urgent)
-      .slice(0, SUPPORT_INBOX_URGENT_MAX_PER_RUN);
+    const urgentGroups = grouping.groups.filter((group) => group.urgent);
+    if (!window.complete) {
+      return {
+        skipped: true,
+        reason: "window_incomplete",
+        now,
+        shadowStartedAt,
+        shadowComplete: gate.shadowComplete,
+        urgentEnabled: true,
+        urgentAllowed: false,
+        urgentReason: "window_incomplete",
+        purgedExpired: purgeResult.deleted,
+        windowComplete: false,
+        pagesScanned: window.pagesScanned,
+        maxScanPages: window.maxScanPages,
+        urgent: {
+          ...emptyUrgentSummary("window_incomplete"),
+          eligible: urgentGroups.length,
+          windowIncomplete: true,
+        },
+      };
+    }
     const deployment = convexDeploymentTag();
     const urgent = await deliverSupportInboxUrgentGroups(ctx, {
       now,
@@ -1022,6 +1115,9 @@ export const runSupportInboxUrgentAlerts = internalAction({
       urgentAllowed: gate.urgentAllowed,
       urgentReason: gate.urgentReason,
       purgedExpired: purgeResult.deleted,
+      windowComplete: true,
+      pagesScanned: window.pagesScanned,
+      maxScanPages: window.maxScanPages,
       urgent,
     };
   },
@@ -1070,6 +1166,11 @@ export const runSupportInboxDigest = internalAction({
         urgentReason: "urgent_disabled",
         museAllowed: false,
         museReason: "muse_disabled",
+        windowComplete: true,
+        pagesScanned: 0,
+        maxScanPages: SUPPORT_INBOX_DIGEST_MAX_SCAN_PAGES,
+        urgentWindowComplete: true,
+        urgentPagesScanned: 0,
         grouping: emptyGrouping(),
         preview: { digest: null, firstUrgent: null },
         muse: disabledMuse,
@@ -1104,29 +1205,21 @@ export const runSupportInboxDigest = internalAction({
       internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
       {}
     );
-    const rows = await ctx.runQuery(
-      internal.supportInboxShadow.listSupportInboxMessagesForDigest,
-      {
-        since: windowStart,
-        until: windowEnd,
-        limit: SUPPORT_INBOX_DIGEST_MAX_ROWS,
-      }
+    const digestWindow = await collectSupportInboxMessagesForDigestWindow(
+      ctx,
+      { since: windowStart, until: windowEnd }
     );
     const grouping = groupSupportInboxMessages(
-      rows,
+      digestWindow.rows,
       SUPPORT_INBOX_DIGEST_MAX_GROUPS
     );
-    const urgentRows = await ctx.runQuery(
-      internal.supportInboxShadow.listSupportInboxMessagesForDigest,
-      {
-        since: now - SUPPORT_INBOX_DAY_MS,
-        until: now,
-        limit: SUPPORT_INBOX_DIGEST_MAX_ROWS,
-      }
+    const urgentWindow = await collectSupportInboxMessagesForDigestWindow(
+      ctx,
+      { since: now - SUPPORT_INBOX_DAY_MS, until: now }
     );
     const urgentGrouping = groupSupportInboxMessages(
-      urgentRows,
-      SUPPORT_INBOX_DIGEST_MAX_GROUPS
+      urgentWindow.rows,
+      Math.max(1, urgentWindow.rows.length)
     );
     const deployment = convexDeploymentTag();
     const digestContent = buildSupportInboxDigestMessage({
@@ -1138,11 +1231,10 @@ export const runSupportInboxDigest = internalAction({
       shadowComplete: gate.shadowComplete,
       urgentAllowed: gate.urgentAllowed,
       museAllowed: gate.museAllowed,
+      windowComplete: digestWindow.complete,
       deployment,
     });
-    const urgentGroups = urgentGrouping.groups
-      .filter((group) => group.urgent)
-      .slice(0, SUPPORT_INBOX_URGENT_MAX_PER_RUN);
+    const urgentGroups = urgentGrouping.groups.filter((group) => group.urgent);
     const firstUrgentGroup: SupportInboxDigestGroup | null =
       urgentGroups[0] ?? null;
     const firstUrgentPreview = firstUrgentGroup
@@ -1171,6 +1263,11 @@ export const runSupportInboxDigest = internalAction({
       urgentReason: gate.urgentReason,
       museAllowed: gate.museAllowed,
       museReason: gate.museReason,
+      windowComplete: digestWindow.complete,
+      pagesScanned: digestWindow.pagesScanned,
+      maxScanPages: digestWindow.maxScanPages,
+      urgentWindowComplete: urgentWindow.complete,
+      urgentPagesScanned: urgentWindow.pagesScanned,
       grouping,
       preview: { digest: digestContent, firstUrgent: firstUrgentPreview },
       muse: {
@@ -1195,6 +1292,7 @@ export const runSupportInboxDigest = internalAction({
         capped: 0,
         noWebhook: 0,
         disabled: 0,
+        windowIncomplete: !urgentWindow.complete,
       },
     };
 
@@ -1213,7 +1311,11 @@ export const runSupportInboxDigest = internalAction({
         env,
         SUPPORT_INBOX_MUSE_DIGEST_WEBHOOK_ENV
       );
-      if (!destination) {
+      if (!digestWindow.complete) {
+        summary.muse.reason = "digest_window_incomplete";
+        summary.muse.undelivered = true;
+        summary.muse.deliveryError = "digest_window_incomplete";
+      } else if (!destination) {
         summary.muse.reason = "destination_not_configured";
         summary.muse.undelivered = true;
         summary.muse.deliveryError = "destination_not_configured";
@@ -1259,14 +1361,24 @@ export const runSupportInboxDigest = internalAction({
       }
     }
 
-    summary.urgent = await deliverSupportInboxUrgentGroups(ctx, {
-      now,
-      shadowStartedAt,
-      gate,
-      env,
-      deployment,
-      urgentGroups,
-    });
+    if (!urgentWindow.complete) {
+      summary.urgent = {
+        ...summary.urgent,
+        allowed: false,
+        reason: "window_incomplete",
+        disabled: urgentGroups.length,
+        windowIncomplete: true,
+      };
+    } else {
+      summary.urgent = await deliverSupportInboxUrgentGroups(ctx, {
+        now,
+        shadowStartedAt,
+        gate,
+        env,
+        deployment,
+        urgentGroups,
+      });
+    }
 
     return summary;
   },
