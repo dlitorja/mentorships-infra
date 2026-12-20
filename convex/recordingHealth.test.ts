@@ -635,6 +635,20 @@ describe("HTTP auth boundaries for recording-health scheduling routes", () => {
         })
       ).status
     ).toBe(400);
+    expect(
+      (
+        await t.fetch("/recording-health/results", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({
+            ...resultPayload,
+            idempotencyKey: `recording-health:2026-12-20:sha256:${"4".repeat(64)}`,
+            recordingKeyHash: `sha256:${"4".repeat(64)}`,
+            status: "pass",
+          }),
+        })
+      ).status
+    ).toBe(400);
 
     expect(
       (

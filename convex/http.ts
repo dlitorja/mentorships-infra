@@ -4924,7 +4924,7 @@ const httpInsertRecordingHealthResult = httpAction(async (ctx, request) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const validationError =
-      /^(Invalid sanitized|status does not match|collision|Idempotency key collision|Too many sanitized checks|At least one sanitized check|checkedAt must)/.test(
+      /^(Invalid sanitized|Result status does not match|collision|Idempotency key collision|Too many sanitized checks|At least one sanitized check|checkedAt must)/.test(
         message
       );
     return new Response(
