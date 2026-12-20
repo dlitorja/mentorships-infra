@@ -16,7 +16,7 @@ import { DEFAULT_RECORDING_RETENTION_DAYS } from "./recordingRetention";
 import { isAdminUser } from "./admin";
 import { assertSessionCanOutliveCall } from "./videoSessionExpiry";
 import { createNotification } from "./notificationsCenter";
-import { writeAuditLog } from "./auditLog";
+import { writeAuditLog, type AuditLogActorRole } from "./auditLog";
 import {
   buildSessionChangeCutoffBlockedResult,
   evaluateSessionChangeCutoff,
@@ -694,9 +694,73 @@ export const updateSession = mutation({
     const isStudent = session.studentId === identity.subject;
     const instructor = await ctx.db.get(session.instructorId);
     const isInstructor = instructor?.userId === identity.subject;
+    let isAdmin = false;
     if (!isStudent && !isInstructor) {
-      if (!(await isAdminUser(ctx, identity.subject))) {
+      isAdmin = await isAdminUser(ctx, identity.subject);
+      if (!isAdmin) {
         throw new Error("Forbidden");
+      }
+    }
+    const actorRole: AuditLogActorRole = isInstructor
+      ? "instructor"
+      : isStudent
+        ? "student"
+        : "admin";
+
+    // Public updateSession can also change scheduledAt or cancel a session.
+    // Enforce the same 12h cutoff/audit path as cancelSession/rescheduleSession
+    // so those writes cannot bypass the server-side gate. Non-schedule/status
+    // updates (notes, recording consent, completion) keep existing behavior.
+    const requestedActions: SessionChangeAction[] = [];
+    if (
+      typeof args.scheduledAt === "number" &&
+      args.scheduledAt !== session.scheduledAt
+    ) {
+      requestedActions.push("reschedule");
+    }
+    if (args.status === "canceled" && session.status !== "canceled") {
+      requestedActions.push("cancel");
+    }
+
+    if (requestedActions.length > 0) {
+      const now = Date.now();
+      const decisions = requestedActions.map((action) => ({
+        action,
+        decision: evaluateSessionChangeCutoff({
+          scheduledAt: session.scheduledAt,
+          now,
+          action,
+        }),
+      }));
+      const blockedEntry = decisions.find((entry) => !entry.decision.allowed);
+      if (blockedEntry) {
+        const blocked = await applySessionChangeCutoffAudit(ctx, {
+          actorId: identity.subject,
+          actorRole,
+          sessionId: args.id,
+          action: blockedEntry.action,
+          decision: blockedEntry.decision,
+          extraMetadata: {
+            via: "update_session",
+            requestedStatus: args.status ?? null,
+            requestedScheduledAt: args.scheduledAt ?? null,
+          },
+        });
+        if (blocked) return blocked;
+      }
+      for (const entry of decisions) {
+        await applySessionChangeCutoffAudit(ctx, {
+          actorId: identity.subject,
+          actorRole,
+          sessionId: args.id,
+          action: entry.action,
+          decision: entry.decision,
+          extraMetadata: {
+            via: "update_session",
+            requestedStatus: args.status ?? null,
+            requestedScheduledAt: args.scheduledAt ?? null,
+          },
+        });
       }
     }
 
@@ -815,6 +879,7 @@ async function applySessionChangeCutoffAudit(
   ctx: MutationCtx,
   args: {
     actorId: string;
+    actorRole?: AuditLogActorRole;
     sessionId: Id<"sessions">;
     action: SessionChangeAction;
     decision: ReturnType<typeof evaluateSessionChangeCutoff>;
@@ -822,10 +887,11 @@ async function applySessionChangeCutoffAudit(
   }
 ): Promise<SessionChangeCutoffBlockedResult | null> {
   const { decision } = args;
+  const actorRole: AuditLogActorRole = args.actorRole ?? "instructor";
   if (!decision.allowed) {
     await writeAuditLog(ctx, {
       actorId: args.actorId,
-      actorRole: "instructor",
+      actorRole,
       action: `session_${args.action}_blocked`,
       targetType: "session",
       targetId: args.sessionId,
@@ -847,7 +913,7 @@ async function applySessionChangeCutoffAudit(
 
   await writeAuditLog(ctx, {
     actorId: args.actorId,
-    actorRole: "instructor",
+    actorRole,
     action: `session_${args.action}_allowed`,
     targetType: "session",
     targetId: args.sessionId,

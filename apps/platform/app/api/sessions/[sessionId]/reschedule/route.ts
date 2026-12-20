@@ -79,23 +79,33 @@ export async function POST(
       );
     }
 
-    const [instructor, studentUser] = await Promise.all([
-      convex.query(api.instructors.getInstructorById, {
-        id: session.instructorId,
-      }),
-      convex.query(api.users.getUserByClerkIdPublic, {
-        userId: session.studentId,
-        sessionId: session._id,
-      }),
-    ]);
-
-    if (
-      !suppressNotifications &&
-      studentUser?.email &&
-      shouldSendHuckleberryEmail(studentUser.email)
-    ) {
-      try {
-        await tasks.trigger<typeof sessionRescheduledNotifications>("session-rescheduled-notifications", {
+    // Best-effort follow-up work after the saved mutation: a lookup or
+    // notification failure must not report the already-saved reschedule as 500.
+    let notificationPayload: {
+      sessionId: string;
+      studentEmail: string;
+      studentName: string;
+      instructorName: string;
+      oldScheduledAtUtc: number;
+      newScheduledAtUtc: number;
+      studentTimeZone: string | null;
+    } | null = null;
+    try {
+      const [instructor, studentUser] = await Promise.all([
+        convex.query(api.instructors.getInstructorById, {
+          id: session.instructorId,
+        }),
+        convex.query(api.users.getUserByClerkIdPublic, {
+          userId: session.studentId,
+          sessionId: session._id,
+        }),
+      ]);
+      if (
+        !suppressNotifications &&
+        studentUser?.email &&
+        shouldSendHuckleberryEmail(studentUser.email)
+      ) {
+        notificationPayload = {
           sessionId: session._id,
           studentEmail: studentUser.email,
           studentName: [studentUser.firstName, studentUser.lastName].filter(Boolean).join(" ") || studentUser.email,
@@ -103,7 +113,18 @@ export async function POST(
           oldScheduledAtUtc,
           newScheduledAtUtc: newScheduledAtMs,
           studentTimeZone: studentUser.timeZone || null,
-        });
+        };
+      }
+    } catch (lookupError) {
+      console.error("Failed to load reschedule notification recipients:", lookupError);
+    }
+
+    if (notificationPayload) {
+      try {
+        await tasks.trigger<typeof sessionRescheduledNotifications>(
+          "session-rescheduled-notifications",
+          notificationPayload
+        );
       } catch (e) {
         console.error("Failed to trigger session-rescheduled-notifications task:", e);
       }

@@ -55,23 +55,33 @@ export async function POST(
       );
     }
 
-    const [instructor, studentUser] = await Promise.all([
-      convex.query(api.instructors.getInstructorById, {
-        id: session.instructorId,
-      }),
-      convex.query(api.users.getUserByClerkIdPublic, {
-        userId: session.studentId,
-        sessionId: session._id,
-      }),
-    ]);
-
-    if (
-      !suppressNotifications &&
-      studentUser?.email &&
-      shouldSendHuckleberryEmail(studentUser.email)
-    ) {
-      try {
-        await tasks.trigger<typeof sessionCanceledNotifications>("session-canceled-notifications", {
+    // Best-effort follow-up work after the saved mutation: a lookup or
+    // notification failure must not report the already-saved cancel as 500.
+    let notificationPayload: {
+      sessionId: string;
+      studentEmail: string;
+      studentName: string;
+      instructorName: string;
+      scheduledAtUtc: number;
+      reason: string | undefined;
+      studentTimeZone: string | null;
+    } | null = null;
+    try {
+      const [instructor, studentUser] = await Promise.all([
+        convex.query(api.instructors.getInstructorById, {
+          id: session.instructorId,
+        }),
+        convex.query(api.users.getUserByClerkIdPublic, {
+          userId: session.studentId,
+          sessionId: session._id,
+        }),
+      ]);
+      if (
+        !suppressNotifications &&
+        studentUser?.email &&
+        shouldSendHuckleberryEmail(studentUser.email)
+      ) {
+        notificationPayload = {
           sessionId: session._id,
           studentEmail: studentUser.email,
           studentName: [studentUser.firstName, studentUser.lastName].filter(Boolean).join(" ") || studentUser.email,
@@ -79,7 +89,18 @@ export async function POST(
           scheduledAtUtc: session.scheduledAt,
           reason,
           studentTimeZone: studentUser.timeZone || null,
-        });
+        };
+      }
+    } catch (lookupError) {
+      console.error("Failed to load cancel notification recipients:", lookupError);
+    }
+
+    if (notificationPayload) {
+      try {
+        await tasks.trigger<typeof sessionCanceledNotifications>(
+          "session-canceled-notifications",
+          notificationPayload
+        );
       } catch (e) {
         console.error("Failed to trigger session-canceled-notifications task:", e);
       }

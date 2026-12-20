@@ -204,3 +204,90 @@ test("cutoff authorization still rejects a different instructor before cutoff ev
   );
   expect(audits).toHaveLength(0);
 });
+
+test("updateSession blocks student reschedule/cancel inside 12h and audits without patching", async () => {
+  const t = convexTest(schema, modules);
+  const scheduledAt = Date.now() + 11 * HOUR;
+  const seeded = await seed(t, scheduledAt);
+  const newScheduledAt = Date.now() + 30 * HOUR;
+
+  const blockedReschedule = await t
+    .withIdentity({ subject: "user_student_cutoff" })
+    .mutation(api.sessions.updateSession, {
+      id: seeded.sessionId as never,
+      scheduledAt: newScheduledAt,
+    });
+  expect(blockedReschedule).toMatchObject({
+    ok: false,
+    allowed: false,
+    action: "reschedule",
+    code: "SESSION_CHANGE_CUTOFF",
+  });
+
+  const blockedCancel = await t
+    .withIdentity({ subject: "user_student_cutoff" })
+    .mutation(api.sessions.updateSession, {
+      id: seeded.sessionId as never,
+      status: "canceled",
+      canceledAt: Date.now(),
+    });
+  expect(blockedCancel).toMatchObject({
+    ok: false,
+    allowed: false,
+    action: "cancel",
+    code: "SESSION_CHANGE_CUTOFF",
+  });
+
+  const row = await t.run(async (ctx) => await ctx.db.get(seeded.sessionId as never));
+  expect(row?.scheduledAt).toBe(scheduledAt);
+  expect(row?.status).toBe("scheduled");
+  expect(row?.canceledAt).toBeUndefined();
+
+  const audits = await t.run(async (ctx) =>
+    ctx.db.query("auditLogs").collect()
+  );
+  expect(audits).toHaveLength(2);
+  expect(audits.map((a) => a.action).sort()).toEqual([
+    "session_cancel_blocked",
+    "session_reschedule_blocked",
+  ]);
+  for (const audit of audits) {
+    expect(audit.actorRole).toBe("student");
+    expect(audit.metadata).toMatchObject({ via: "update_session", allowed: false });
+  }
+});
+
+test("updateSession allows schedule/status writes outside 12h and keeps non-schedule updates working", async () => {
+  const t = convexTest(schema, modules);
+  const farScheduledAt = Date.now() + 13 * HOUR;
+  const far = await seed(t, farScheduledAt);
+  const newScheduledAt = Date.now() + 26 * HOUR;
+
+  const updated = await instructorClient(t).mutation(api.sessions.updateSession, {
+    id: far.sessionId as never,
+    scheduledAt: newScheduledAt,
+  });
+  expect(updated).toMatchObject({ scheduledAt: newScheduledAt });
+
+  const canceled = await instructorClient(t).mutation(api.sessions.updateSession, {
+    id: far.sessionId as never,
+    status: "canceled",
+    canceledAt: Date.now(),
+  });
+  expect(canceled).toMatchObject({ status: "canceled" });
+
+  const near = await seed(t, Date.now() + 11 * HOUR);
+  const notes = await instructorClient(t).mutation(api.sessions.updateSession, {
+    id: near.sessionId as never,
+    notes: "schedule-neutral note",
+  });
+  expect(notes).toMatchObject({ notes: "schedule-neutral note" });
+
+  const audits = await t.run(async (ctx) =>
+    ctx.db.query("auditLogs").collect()
+  );
+  expect(audits.map((a) => a.action).sort()).toEqual([
+    "session_cancel_allowed",
+    "session_reschedule_allowed",
+  ]);
+});

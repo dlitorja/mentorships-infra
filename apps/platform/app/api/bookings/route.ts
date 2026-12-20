@@ -117,6 +117,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const { instructorId, start, end, timezone, studentEmail, studentName, suppressNotifications } = parsed.data;
+    const calendarAttendeeEmail = sessionEmail ?? studentEmail ?? "";
+    const calendarAttendeeAllowed =
+      Boolean(calendarAttendeeEmail) &&
+      shouldSendHuckleberryEmail(calendarAttendeeEmail);
+    const calendarSendUpdates = calendarAttendeeAllowed ? "all" : "none";
     const startUtc = new Date(start).getTime();
     const endUtc = new Date(end).getTime();
     if (!Number.isFinite(startUtc) || !Number.isFinite(endUtc) || endUtc <= startUtc) {
@@ -230,14 +235,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     try {
       const insert = await calendar.events.insert({
         calendarId: eventCalendarId,
-        sendUpdates: "all",
+        sendUpdates: calendarSendUpdates,
         requestBody: {
           summary: `Session with ${studentName}`,
           description: descriptionLines.join("\n"),
           location: instructor.discordVoiceChannelUrl || undefined,
           start: { dateTime: new Date(startUtc).toISOString(), timeZone: timezone },
           end: { dateTime: new Date(endUtc).toISOString(), timeZone: timezone },
-          attendees: [{ email: sessionEmail ?? studentEmail }],
+          attendees: calendarAttendeeAllowed
+            ? [{ email: calendarAttendeeEmail }]
+            : undefined,
           extendedProperties: { private: { idempotencyKey } },
         },
       });
@@ -334,7 +341,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
                 calendar.events.delete({
                   calendarId: eventCalendarId,
                   eventId: eventIdToDelete,
-                  sendUpdates: "all",
+                  sendUpdates: calendarSendUpdates,
                 }),
               3,
               250

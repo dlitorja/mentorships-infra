@@ -25,6 +25,7 @@ import {
   utcMillisToIsoString,
 } from "@/lib/timezone";
 import type { bookingSeriesNotifications } from "../../../../../../src/trigger/booking-series-notifications";
+import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
 
 const createSeriesSchema = z.object({
   instructorId: z.string().min(1),
@@ -85,6 +86,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const { instructorId, start, timezone, weeks, studentName } = parsed.data;
+    const sessionAttendeeEmail = sessionEmail ?? "";
+    const calendarAttendeeAllowed =
+      Boolean(sessionAttendeeEmail) &&
+      shouldSendHuckleberryEmail(sessionAttendeeEmail);
+    const calendarSendUpdates = calendarAttendeeAllowed ? "all" : "none";
 
     const convex = await getAuthenticatedConvexClient();
     const instructor = await convex.query(api.instructors.getInstructorById, {
@@ -201,7 +207,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         try {
           const insert = await calendar.events.insert({
             calendarId: eventCalendarId,
-            sendUpdates: "all",
+            sendUpdates: calendarSendUpdates,
             requestBody: {
               summary: `Session with ${studentName}`,
               description: (() => {
@@ -220,7 +226,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
               location: instructor.discordVoiceChannelUrl || undefined,
               start: { dateTime: utcMillisToIsoString(slotStartUtc), timeZone: timezone },
               end: { dateTime: utcMillisToIsoString(slotEndUtc), timeZone: timezone },
-              attendees: sessionEmail ? [{ email: sessionEmail }] : undefined,
+              attendees: calendarAttendeeAllowed
+                ? [{ email: sessionAttendeeEmail }]
+                : undefined,
               extendedProperties: { private: { idempotencyKey } },
             },
           });
@@ -301,7 +309,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
                     calendar.events.delete({
                       calendarId: eventCalendarId,
                       eventId: eventIdToDelete,
-                      sendUpdates: "all",
+                      sendUpdates: calendarSendUpdates,
                     }),
                   3,
                   250
@@ -376,21 +384,30 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const created = results.filter((r) => r.status === "created").length;
     const skipped = results.length - created;
 
-    // Trigger consolidated summary emails (student + instructor) via Trigger.dev task
-    try {
-      const timesUtc = [baseStartMs, ...createdTimes].sort((a, b) => a - b);
-      await tasks.trigger<typeof bookingSeriesNotifications>("booking-series-notifications", {
-        studentEmail: sessionEmail || null,
-        instructorEmail: instructor.email || null,
-        studentName,
-        instructorName: instructor.name || null,
-        timesUtc,
-        studentTimeZone: timezone,
-        instructorTimeZone: instructor.timeZone || null,
-        skippedCount: skipped,
-      });
-    } catch (e) {
-      console.error("Failed to trigger booking-series-notifications task:", e);
+    // Trigger consolidated summary emails (student + instructor) via Trigger.dev task.
+    // Huckleberry suppression fallback (default-off) filters recipients before
+    // enqueueing and again inside the task.
+    const studentEmailAllowed =
+      Boolean(sessionEmail) && shouldSendHuckleberryEmail(sessionEmail);
+    const instructorEmailAllowed =
+      typeof instructor.email === "string" &&
+      shouldSendHuckleberryEmail(instructor.email);
+    if (studentEmailAllowed || instructorEmailAllowed) {
+      try {
+        const timesUtc = [baseStartMs, ...createdTimes].sort((a, b) => a - b);
+        await tasks.trigger<typeof bookingSeriesNotifications>("booking-series-notifications", {
+          studentEmail: studentEmailAllowed ? sessionEmail : null,
+          instructorEmail: instructorEmailAllowed ? (instructor.email ?? null) : null,
+          studentName,
+          instructorName: instructor.name || null,
+          timesUtc,
+          studentTimeZone: timezone,
+          instructorTimeZone: instructor.timeZone || null,
+          skippedCount: skipped,
+        });
+      } catch (e) {
+        console.error("Failed to trigger booking-series-notifications task:", e);
+      }
     }
 
     return NextResponse.json({ success: true, created, skipped, results });

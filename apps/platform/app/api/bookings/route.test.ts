@@ -235,12 +235,20 @@ describe("POST /api/bookings", () => {
     expect(mockTasksTrigger).not.toHaveBeenCalled();
   });
 
-  it("suppresses booking notification trigger when email fallback is enabled and recipients are not allowlisted", async () => {
+  it("suppresses booking notification trigger and calendar invites when email fallback is enabled and recipients are not allowlisted", async () => {
     vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "true");
     vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "other@example.com");
     const response = await POST(makeBookingRequest());
     expect(response.status).toBe(200);
     expect(mockTasksTrigger).not.toHaveBeenCalled();
+    expect(calendarClient.events.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendUpdates: "none",
+        requestBody: expect.not.objectContaining({
+          attendees: expect.anything(),
+        }),
+      })
+    );
   });
 
   it("triggers booking notifications only for allowlisted recipients when email fallback is enabled", async () => {
@@ -253,6 +261,14 @@ describe("POST /api/bookings", () => {
       expect.objectContaining({
         studentEmail: "student@example.com",
         instructorEmail: null,
+      })
+    );
+    expect(calendarClient.events.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendUpdates: "all",
+        requestBody: expect.objectContaining({
+          attendees: [{ email: "student@example.com" }],
+        }),
       })
     );
   });
