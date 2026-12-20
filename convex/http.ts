@@ -4691,6 +4691,245 @@ http.route({
   handler: httpFinalizeRecordingRetentionNotification,
 });
 
+/**
+ * Tech Queue #52 — internal recording-health scheduling/result endpoints used
+ * by the new orchestration Trigger tasks. Auth is the same `CONVEX_HTTP_KEY`
+ * bearer check as the recording-retention routes (internal callers only).
+ *
+ *   GET  /recording-health/candidates       read-only eligible metadata + hashes
+ *   GET  /recording-health/day-context      daily cap/idempotency context
+ *   POST /recording-health/session-metadata raw metadata to child check in memory
+ *   POST /recording-health/results          sanitized result insert (180d retention)
+ *   POST /recording-health/digest/run       ops-only digest + gated Discord path
+ */
+function isRecordingHealthHttpRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const httpGetRecordingHealthCandidates = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+
+  const rawNow = new URL(request.url).searchParams.get("now");
+  let now: number | undefined;
+  if (rawNow !== null) {
+    now = Number(rawNow);
+    if (!Number.isFinite(now) || now <= 0) {
+      return new Response(
+        JSON.stringify({ error: "now must be a positive finite timestamp" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+  }
+  const result = await ctx.runQuery(
+    internal.recordingHealth.listEligibleRecordingHealthCandidates,
+    now === undefined ? {} : { now }
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/recording-health/candidates",
+  method: "GET",
+  handler: httpGetRecordingHealthCandidates,
+});
+
+const httpGetRecordingHealthDayContext = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+
+  const rawNow = new URL(request.url).searchParams.get("now");
+  let now: number | undefined;
+  if (rawNow !== null) {
+    now = Number(rawNow);
+    if (!Number.isFinite(now) || now <= 0) {
+      return new Response(
+        JSON.stringify({ error: "now must be a positive finite timestamp" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+  }
+  const result = await ctx.runQuery(
+    internal.recordingHealth.getRecordingHealthDayContext,
+    now === undefined ? {} : { now }
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/recording-health/day-context",
+  method: "GET",
+  handler: httpGetRecordingHealthDayContext,
+});
+
+const httpGetRecordingHealthSessionMetadata = httpAction(
+  async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (
+      !isRecordingHealthHttpRecord(body) ||
+      typeof body.sessionId !== "string" ||
+      body.sessionId.trim().length === 0
+    ) {
+      return new Response(
+        JSON.stringify({ error: "Missing required field: sessionId" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    try {
+      const result = await ctx.runQuery(
+        internal.recordingHealth.getRecordingHealthSessionMetadata,
+        { sessionId: body.sessionId as Id<"sessions"> }
+      );
+      if (!result) {
+        return new Response(JSON.stringify({ error: "Session not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify(result), {
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch {
+      return new Response(
+        JSON.stringify({ error: "Invalid sessionId or session lookup failed" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+  }
+);
+
+http.route({
+  path: "/recording-health/session-metadata",
+  method: "POST",
+  handler: httpGetRecordingHealthSessionMetadata,
+});
+
+const httpInsertRecordingHealthResult = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (
+    !isRecordingHealthHttpRecord(body) ||
+    typeof body.sessionIdRef !== "string" ||
+    typeof body.recordingKeyHash !== "string" ||
+    (body.sweepPath !== "new" && body.sweepPath !== "catchup") ||
+    typeof body.idempotencyKey !== "string" ||
+    (body.status !== "pass" &&
+      body.status !== "warn" &&
+      body.status !== "fail") ||
+    !Array.isArray(body.checks) ||
+    typeof body.checkedAt !== "number" ||
+    typeof body.infrastructureFailure !== "boolean" ||
+    (body.deploymentVersion !== undefined &&
+      typeof body.deploymentVersion !== "string")
+  ) {
+    return new Response(
+      JSON.stringify({ error: "Invalid recording health result payload" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  const checks: Array<{
+    id: string;
+    outcome: "pass" | "warn" | "fail";
+    reason: string;
+  }> = [];
+  for (const check of body.checks) {
+    if (
+      !isRecordingHealthHttpRecord(check) ||
+      typeof check.id !== "string" ||
+      (check.outcome !== "pass" &&
+        check.outcome !== "warn" &&
+        check.outcome !== "fail") ||
+      typeof check.reason !== "string"
+    ) {
+      return new Response(
+        JSON.stringify({ error: "Invalid recording health check payload" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    checks.push({
+      id: check.id,
+      outcome: check.outcome,
+      reason: check.reason,
+    });
+  }
+
+  try {
+    const result = await ctx.runMutation(
+      internal.recordingHealth.insertRecordingHealthResult,
+      {
+        sessionIdRef: body.sessionIdRef,
+        recordingKeyHash: body.recordingKeyHash,
+        sweepPath: body.sweepPath,
+        idempotencyKey: body.idempotencyKey,
+        status: body.status,
+        checks,
+        checkedAt: body.checkedAt,
+        infrastructureFailure: body.infrastructureFailure,
+        ...(body.deploymentVersion !== undefined
+          ? { deploymentVersion: body.deploymentVersion }
+          : {}),
+      }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Invalid recording health result payload" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/recording-health/results",
+  method: "POST",
+  handler: httpInsertRecordingHealthResult,
+});
+
+const httpRunRecordingHealthDigest = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.recordingHealthDigest.runRecordingHealthDigest,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/recording-health/digest/run",
+  method: "POST",
+  handler: httpRunRecordingHealthDigest,
+});
+
 // ----------------------------------------------------------------------------
 // PR 7: digest send + inventory-change-log import.
 //
