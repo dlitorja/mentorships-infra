@@ -8,9 +8,17 @@ name: Fast-forward guard
 # ^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$ carrying the exact
 # maintainer-applied PR label `selective-promotion` may promote only linear
 # single-parent commits whose patch-ids exactly match commits reachable from
-# the current origin/staging, with denied high-risk paths/caps and no merge
-# commits. All other checks (Review Gate, Greptile/Claude, CI, Vercel/Snyk)
-# still apply; branch protection is unchanged.
+# the current origin/staging, within the 50-file/10000-line/binary/no-merge
+# caps and the remaining high-risk path denials.
+#
+# Policy update (Step 87/Dee approved 2026-12-20: "guard allow
+# schema/generated/runbook caps"): convex/schema.ts, convex/_generated/**, and
+# docs/runbooks/** are allowed through the selective path within those same
+# caps and linear/patch-id checks. All other high-risk denials remain in force
+# (including self-protected .github/**, env/deploy-prod, package/lock/workspace,
+# vercel.json, convex/auth.config.*, AGENTS.md, and docs/greptile-cost-policy.md).
+# All other checks (Review Gate, Greptile/Claude, CI, Vercel/Snyk) still apply;
+# branch protection is unchanged.
 #
 # Staging branch protection also requires this check; PRs targeting staging
 # pass with a note. The guard does not perform merges.
@@ -322,6 +330,10 @@ jobs:
                   state["caps"] = "fail"
                   fail(f"selective diff cap exceeded (files={len(files)} max=50, lines={changed_lines} max=10000)")
               state["caps"] = "pass"
+              # Step 87/Dee policy: convex/schema.ts, convex/_generated/**, and
+              # docs/runbooks/** are allowed within the existing caps and
+              # linear-commit/patch-id checks above; all remaining high-risk
+              # paths (including self-protected .github/**) stay denied.
               deny_patterns = [
                   r"^\.github/",
                   r"(^|/)\.env(\..*)?$",
@@ -330,12 +342,9 @@ jobs:
                   r"(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|bun\.lockb|npm-shrinkwrap\.json)$",
                   r"^pnpm-workspace\.yaml$",
                   r"(^|/)vercel\.json$",
-                  r"^convex/schema\.ts$",
                   r"^convex/auth\.config\.[A-Za-z0-9]+$",
-                  r"^convex/_generated/",
                   r"^AGENTS\.md$",
                   r"^docs/greptile-cost-policy\.md$",
-                  r"^docs/runbooks/",
               ]
               for path in files:
                   if any(re.search(pattern, path) for pattern in deny_patterns):
