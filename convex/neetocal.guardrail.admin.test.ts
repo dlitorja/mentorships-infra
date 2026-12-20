@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -14,7 +15,10 @@ function nextHash(): string {
   return `admin_guardrail_hash_${hashSequence}`;
 }
 
-async function seedAdmin(t: ReturnType<typeof convexTest>, subject: string) {
+async function seedAdmin(
+  t: ReturnType<typeof convexTest>,
+  subject: string
+): Promise<void> {
   await t.run(async (ctx) => {
     await ctx.db.insert("users", {
       userId: subject,
@@ -25,7 +29,10 @@ async function seedAdmin(t: ReturnType<typeof convexTest>, subject: string) {
   });
 }
 
-async function seedStudent(t: ReturnType<typeof convexTest>, subject: string) {
+async function seedStudent(
+  t: ReturnType<typeof convexTest>,
+  subject: string
+): Promise<void> {
   await t.run(async (ctx) => {
     await ctx.db.insert("users", {
       userId: subject,
@@ -52,7 +59,7 @@ async function seedEvent(
     error: string;
     rawPayload: string;
   }> = {}
-) {
+): Promise<Id<"neetocalWebhookEvents">> {
   const recorded = await t.mutation(internal.neetocal.recordWebhookEvent, {
     providerEventId: overrides.providerEventId ?? nextHash(),
     bodyHash: overrides.bodyHash ?? nextHash(),
@@ -89,7 +96,7 @@ async function seedEvent(
 async function seedSession(
   t: ReturnType<typeof convexTest>,
   options: { bookingSid?: string; deletedAt?: number } = {}
-) {
+): Promise<{ instructorId: Id<"instructors">; sessionId: Id<"sessions"> }> {
   return await t.run(async (ctx) => {
     const instructorId = await ctx.db.insert("instructors", {
       email: "instructor@example.test",
@@ -108,7 +115,9 @@ async function seedSession(
   });
 }
 
-async function counts(t: ReturnType<typeof convexTest>) {
+async function counts(
+  t: ReturnType<typeof convexTest>
+): Promise<{ sessions: number; bookings: number }> {
   return await t.run(async (ctx) => ({
     sessions: (await ctx.db.query("sessions").collect()).length,
     bookings: (await ctx.db.query("bookings").collect()).length,

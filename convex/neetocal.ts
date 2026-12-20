@@ -2,12 +2,14 @@ import { internalMutation, internalQuery, mutation, query } from "./_generated/s
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
 import { writeAuditLog } from "./auditLog";
 import {
   evaluateNeetoCalWebhookGuardrail,
   parseNeetoCalWebhookPayload,
+  safeNeetoCalQuarantineSummary,
+  type NeetoCalQuarantineReasonCode,
 } from "./lib/neetocalWebhook";
 
 /**
@@ -44,6 +46,83 @@ const neetocalQuarantineReasonCode = v.union(
   v.literal("vendor_error"),
   v.literal("internal_error")
 );
+
+const SESSION_SID_WINDOW_LIMIT = 25;
+const CONFLICT_WINDOW_LIMIT = 25;
+
+type MarkWebhookEventResult = {
+  updated: boolean;
+};
+
+type FailWebhookEventResult = {
+  updated: boolean;
+};
+
+type ProcessWebhookEventResult =
+  | {
+      updated: false;
+      id: Id<"neetocalWebhookEvents">;
+      status: "missing";
+      processed: false;
+      quarantineReasonCode: null;
+      error: null;
+      mappingSessionId: null;
+    }
+  | {
+      updated: false;
+      id: Id<"neetocalWebhookEvents">;
+      status: "received" | "processed" | "quarantined" | "failed";
+      processed: boolean;
+      quarantineReasonCode: NeetoCalQuarantineReasonCode | null;
+      error: string | null;
+      mappingSessionId: Id<"sessions"> | null;
+    }
+  | {
+      updated: true;
+      id: Id<"neetocalWebhookEvents">;
+      status: "processed";
+      processed: true;
+      quarantineReasonCode: null;
+      error: null;
+      mappingSessionId: Id<"sessions">;
+    }
+  | {
+      updated: true;
+      id: Id<"neetocalWebhookEvents">;
+      status: "quarantined";
+      processed: false;
+      quarantineReasonCode: NeetoCalQuarantineReasonCode;
+      error: string;
+      mappingSessionId: null;
+    };
+
+type RequeueWebhookEventResult = {
+  requeued: true;
+  id: Id<"neetocalWebhookEvents">;
+};
+
+type ManualMapWebhookEventResult = {
+  mapped: true;
+  id: Id<"neetocalWebhookEvents">;
+  mappingSessionId: Id<"sessions">;
+};
+
+type AdminWebhookEventRow = {
+  id: Id<"neetocalWebhookEvents">;
+  providerEventId: string | null;
+  type: string;
+  status: "received" | "processed" | "quarantined" | "failed";
+  bookingSid: string | null;
+  quarantineReasonCode: NeetoCalQuarantineReasonCode | null;
+  mappingSessionId: Id<"sessions"> | null;
+  mappedAt: number | null;
+  mappingSource: "webhook_rule" | "admin_manual" | null;
+  receivedAt: number;
+  processedAt: number | null;
+  signatureValid: boolean;
+  error: string | null;
+  rawPayloadPurgedAt: number | null;
+};
 
 /**
  * Raw vendor payloads can contain student PII (name, email, form answers).
@@ -114,7 +193,7 @@ export const markWebhookEvent = internalMutation({
     error: v.optional(v.string()),
     quarantineReasonCode: v.optional(neetocalQuarantineReasonCode),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<MarkWebhookEventResult> => {
     const row = await ctx.db.get(args.id);
     if (!row) return { updated: false };
 
@@ -125,6 +204,34 @@ export const markWebhookEvent = internalMutation({
         ? { quarantineReasonCode: args.quarantineReasonCode }
         : {}),
       ...(args.error ? { error: args.error.slice(0, 500) } : {}),
+    });
+
+    return { updated: true };
+  },
+});
+
+/**
+ * Conditional failure mark used by the webhook route when processing throws
+ * (for example, `/process` committed but its HTTP response was lost). It only
+ * updates a still-`received` row, so it can never overwrite a processed or
+ * quarantined outcome or leave mapping fields on a failed row.
+ */
+export const failWebhookEvent = internalMutation({
+  args: {
+    id: v.id("neetocalWebhookEvents"),
+  },
+  handler: async (ctx, args): Promise<FailWebhookEventResult> => {
+    const row = await ctx.db.get(args.id);
+    if (!row || row.status !== "received") return { updated: false };
+
+    await ctx.db.patch(args.id, {
+      status: "failed",
+      processedAt: Date.now(),
+      quarantineReasonCode: "internal_error",
+      error: safeNeetoCalQuarantineSummary("internal_error"),
+      mappingSessionId: undefined,
+      mappedBy: undefined,
+      mappedAt: undefined,
     });
 
     return { updated: true };
@@ -148,13 +255,13 @@ export const processWebhookEvent = internalMutation({
   args: {
     id: v.id("neetocalWebhookEvents"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<ProcessWebhookEventResult> => {
     const row = await ctx.db.get(args.id);
     if (!row) {
       return {
         updated: false,
         id: args.id,
-        status: "missing" as const,
+        status: "missing",
         processed: false,
         quarantineReasonCode: null,
         error: null,
@@ -175,24 +282,35 @@ export const processWebhookEvent = internalMutation({
     }
 
     const parsed = parseNeetoCalWebhookPayload(row.rawPayload);
-    const bookingSid = (parsed.bookingSid ?? row.bookingSid ?? "").trim();
     const shapeRecognized = parsed.recognizedShape && !parsed.shapeFailureReason;
+    // Only the parsed Step 52 wrapper SID may correlate to an existing
+    // session; never fall back to an arbitrary ledger row field.
+    const wrapperBookingSid = shapeRecognized
+      ? (parsed.bookingSid ?? "").trim()
+      : "";
 
     let matchingSessionDocs: Doc<"sessions">[] = [];
-    if (shapeRecognized && bookingSid) {
+    let correlationLookupUncertain = false;
+    if (wrapperBookingSid) {
       const candidates = await ctx.db
         .query("sessions")
         .withIndex("by_neetoBookingSid", (q) =>
-          q.eq("neetoBookingSid", bookingSid)
+          q.eq("neetoBookingSid", wrapperBookingSid)
         )
-        .take(4);
-      matchingSessionDocs = candidates.filter((session) => !session.deletedAt);
+        .take(SESSION_SID_WINDOW_LIMIT);
+      if (candidates.length === SESSION_SID_WINDOW_LIMIT) {
+        // A full bounded window could hide a live match; fail closed to
+        // human quarantine instead of treating the match as safe.
+        correlationLookupUncertain = true;
+      } else {
+        matchingSessionDocs = candidates.filter((session) => !session.deletedAt);
+      }
     }
 
     let instructorDoc: Doc<"instructors"> | null = null;
     let hasConflictingScheduledSession = false;
 
-    if (matchingSessionDocs.length === 1) {
+    if (!correlationLookupUncertain && matchingSessionDocs.length === 1) {
       const session = matchingSessionDocs[0];
       instructorDoc = await ctx.db.get(session.instructorId);
 
@@ -203,20 +321,22 @@ export const processWebhookEvent = internalMutation({
         !parsed.invalidTimeRange &&
         parsed.method !== "cancel"
       ) {
-        const sameStart = await ctx.db
+        const conflictCandidates = await ctx.db
           .query("sessions")
-          .withIndex("by_instructorId_scheduledAt", (q) =>
+          .withIndex("by_instructorId_status_scheduledAt", (q) =>
             q
               .eq("instructorId", session.instructorId)
+              .eq("status", "scheduled")
               .eq("scheduledAt", parsed.rescheduleStartUtc!)
           )
-          .take(10);
-        hasConflictingScheduledSession = sameStart.some(
-          (other) =>
-            other._id !== session._id &&
-            !other.deletedAt &&
-            other.status === "scheduled"
-        );
+          .take(CONFLICT_WINDOW_LIMIT);
+        if (conflictCandidates.length === CONFLICT_WINDOW_LIMIT) {
+          hasConflictingScheduledSession = true;
+        } else {
+          hasConflictingScheduledSession = conflictCandidates.some(
+            (other) => other._id !== session._id && !other.deletedAt
+          );
+        }
       }
     }
 
@@ -242,6 +362,7 @@ export const processWebhookEvent = internalMutation({
           }
         : null,
       hasConflictingScheduledSession,
+      correlationLookupUncertain,
       now,
     });
 
@@ -258,7 +379,7 @@ export const processWebhookEvent = internalMutation({
       return {
         updated: true,
         id: args.id,
-        status: "processed" as const,
+        status: "processed",
         processed: true,
         quarantineReasonCode: null,
         error: null,
@@ -278,7 +399,7 @@ export const processWebhookEvent = internalMutation({
     return {
       updated: true,
       id: args.id,
-      status: "quarantined" as const,
+      status: "quarantined",
       processed: false,
       quarantineReasonCode: decision.quarantineReasonCode,
       error: decision.error,
@@ -416,7 +537,7 @@ export const listWebhookEventsForAdmin = query({
     quarantineReasonCode: v.optional(neetocalQuarantineReasonCode),
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<AdminWebhookEventRow[]> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
     await requireAdmin(ctx, identity.subject);
@@ -457,7 +578,7 @@ export const listWebhookEventsForAdmin = query({
         .take(limit);
     }
 
-    return rows.map((row) => ({
+    return rows.map((row): AdminWebhookEventRow => ({
       id: row._id,
       providerEventId: row.providerEventId ?? null,
       type: row.type,
@@ -468,8 +589,8 @@ export const listWebhookEventsForAdmin = query({
       mappedAt: row.mappedAt ?? null,
       mappingSource: row.mappingSessionId
         ? row.mappedBy === "neetocal_webhook"
-          ? ("webhook_rule" as const)
-          : ("admin_manual" as const)
+          ? "webhook_rule"
+          : "admin_manual"
         : null,
       receivedAt: row.receivedAt,
       processedAt: row.processedAt ?? null,
@@ -540,7 +661,7 @@ export const requeueWebhookEventForAdmin = mutation({
     id: v.id("neetocalWebhookEvents"),
     note: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<RequeueWebhookEventResult> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
     await requireAdmin(ctx, identity.subject);
@@ -587,7 +708,7 @@ export const manualMapWebhookEventForAdmin = mutation({
     sessionId: v.id("sessions"),
     reason: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<ManualMapWebhookEventResult> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
     await requireAdmin(ctx, identity.subject);

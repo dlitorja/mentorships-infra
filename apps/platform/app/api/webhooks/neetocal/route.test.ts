@@ -185,8 +185,10 @@ describe("POST /api/webhooks/neetocal (quarantine/mapping guardrails)", () => {
     }
   });
 
-  it("never falls back to the shared booking UUID when wrapper sid is missing", async () => {
+  it("never falls back to the shared booking UUID or root fields when wrapper sid is missing", async () => {
     const body = JSON.stringify({
+      id: "root-event-id-ignored",
+      booking_id: "root-booking-id-ignored",
       webhook: {
         source: "neetoCal",
         method: "create",
@@ -273,7 +275,7 @@ describe("POST /api/webhooks/neetocal (quarantine/mapping guardrails)", () => {
       if (path === "/neetocal/webhook-events/process") {
         throw new Error("synthetic failure containing student@example.test");
       }
-      if (path === "/neetocal/webhook-events/mark") {
+      if (path === "/neetocal/webhook-events/fail") {
         return { updated: true };
       }
       throw new Error("unexpected path");
@@ -293,17 +295,81 @@ describe("POST /api/webhooks/neetocal (quarantine/mapping guardrails)", () => {
       expect(JSON.stringify(json)).not.toContain("student@example.test");
       expect(mockConvexServerCall).toHaveBeenNthCalledWith(
         3,
-        "/neetocal/webhook-events/mark",
-        {
-          id: "event_1",
-          status: "failed",
-          error: "internal_error",
-          quarantineReasonCode: "internal_error",
-        }
+        "/neetocal/webhook-events/fail",
+        { id: "event_1" }
       );
       const logged = JSON.stringify(errorSpy.mock.calls);
       expect(logged).not.toContain("student@example.test");
       expect(logged).not.toContain("sid_123");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("does not claim failed when conditional fail leaves a committed row untouched", async () => {
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        throw new Error("response lost after commit");
+      }
+      if (path === "/neetocal/webhook-events/fail") {
+        return { updated: false };
+      }
+      throw new Error("unexpected path");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await POST(request());
+      expect(response.status).toBe(200);
+      const json = await response.json();
+      expect(json).toMatchObject({
+        ok: true,
+        processed: false,
+        status: "unconfirmed",
+      });
+      expect(json).not.toHaveProperty("quarantineReasonCode");
+      expect(mockConvexServerCall).toHaveBeenNthCalledWith(
+        3,
+        "/neetocal/webhook-events/fail",
+        { id: "event_1" }
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("rejects malformed process responses through zod and fails conditionally", async () => {
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        return { unexpected: "shape" };
+      }
+      if (path === "/neetocal/webhook-events/fail") {
+        return { updated: true };
+      }
+      throw new Error("unexpected path");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await POST(request());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: true,
+        processed: false,
+        status: "failed",
+        quarantineReasonCode: "internal_error",
+      });
+      expect(mockConvexServerCall).toHaveBeenNthCalledWith(
+        3,
+        "/neetocal/webhook-events/fail",
+        { id: "event_1" }
+      );
     } finally {
       errorSpy.mockRestore();
     }

@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -31,6 +32,27 @@ function wrapperRaw(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({ webhook });
 }
 
+type SeededSession = {
+  instructorId: Id<"instructors">;
+  sessionId: Id<"sessions">;
+};
+
+type RecordedWebhookResult = {
+  duplicate: boolean;
+  id: Id<"neetocalWebhookEvents">;
+  status: string;
+};
+
+type ProcessedWebhookResult = {
+  updated: boolean;
+  id: Id<"neetocalWebhookEvents">;
+  status: string;
+  processed: boolean;
+  quarantineReasonCode: string | null;
+  error: string | null;
+  mappingSessionId: Id<"sessions"> | null;
+};
+
 async function seedExistingSession(
   t: ReturnType<typeof convexTest>,
   overrides: Partial<{
@@ -41,7 +63,7 @@ async function seedExistingSession(
     scheduledAt: number;
     deletedAt: number;
   }> = {}
-) {
+): Promise<SeededSession> {
   return await t.run(async (ctx) => {
     const instructorId = await ctx.db.insert("instructors", {
       email: overrides.instructorEmail ?? "instructor@example.test",
@@ -74,7 +96,11 @@ async function recordAndProcess(
     bodyHash?: string;
     receivedAt?: number;
   } = {}
-) {
+): Promise<{
+  recorded: RecordedWebhookResult;
+  processed: ProcessedWebhookResult | null;
+  row: Doc<"neetocalWebhookEvents"> | null;
+}> {
   const bodyHash = options.bodyHash ?? nextHash();
   const recorded = await t.mutation(internal.neetocal.recordWebhookEvent, {
     providerEventId: options.providerEventId,
@@ -99,7 +125,9 @@ async function recordAndProcess(
   return { recorded, processed, row };
 }
 
-async function tableCounts(t: ReturnType<typeof convexTest>) {
+async function tableCounts(
+  t: ReturnType<typeof convexTest>
+): Promise<{ sessions: number; bookings: number; events: number }> {
   return await t.run(async (ctx) => ({
     sessions: (await ctx.db.query("sessions").collect()).length,
     bookings: (await ctx.db.query("bookings").collect()).length,
@@ -191,6 +219,26 @@ test("guardrail: missing_correlation when wrapper sid is absent", async () => {
   expect(await tableCounts(t)).toEqual({ sessions: 0, bookings: 0, events: 1 });
 });
 
+test("guardrail: missing wrapper sid ignores a ledger row SID fallback and cannot map", async () => {
+  const t = convexTest(schema, modules);
+  const { sessionId } = await seedExistingSession(t);
+  const outcome = await recordAndProcess(
+    t,
+    wrapperRaw({ sid: undefined }),
+    { type: "create", bookingSid: "sid_1" }
+  );
+  expect(outcome.processed).toMatchObject({
+    status: "quarantined",
+    processed: false,
+    quarantineReasonCode: "missing_correlation",
+    error: "Missing NeetoCal booking correlation",
+  });
+  expect(outcome.row?.mappingSessionId).toBeUndefined();
+  expect(
+    await t.run(async (ctx) => await ctx.db.get(sessionId))
+  ).toMatchObject({ neetoBookingSid: "sid_1", status: "scheduled" });
+});
+
 test("guardrail: ambiguous_correlation when multiple existing sessions share a SID", async () => {
   const t = convexTest(schema, modules);
   const first = await seedExistingSession(t, { bookingSid: "sid_dup" });
@@ -217,6 +265,39 @@ test("guardrail: ambiguous_correlation when multiple existing sessions share a S
   expect(outcome.row?.status).toBe("quarantined");
   expect(outcome.row?.mappingSessionId).toBeUndefined();
   expect((await tableCounts(t)).sessions).toBe(2);
+});
+
+test("guardrail: full bounded SID candidate window fails closed to ambiguous_correlation", async () => {
+  const t = convexTest(schema, modules);
+  const { instructorId } = await seedExistingSession(t, {
+    bookingSid: "sid_window",
+  });
+  await t.run(async (ctx) => {
+    for (let index = 0; index < 24; index += 1) {
+      await ctx.db.insert("sessions", {
+        instructorId,
+        studentId: `student_window_${index}`,
+        scheduledAt: START + (index + 1) * HOUR,
+        status: "scheduled",
+        recordingConsent: false,
+        neetoBookingSid: "sid_window",
+      });
+    }
+  });
+
+  const outcome = await recordAndProcess(
+    t,
+    wrapperRaw({ sid: "sid_window" }),
+    { bookingSid: "sid_window" }
+  );
+  expect(outcome.processed).toMatchObject({
+    status: "quarantined",
+    processed: false,
+    quarantineReasonCode: "ambiguous_correlation",
+    error: "Ambiguous NeetoCal booking correlation",
+  });
+  expect(outcome.row?.mappingSessionId).toBeUndefined();
+  expect((await tableCounts(t)).sessions).toBe(25);
 });
 
 test("guardrail: conflicting_booking_time when reschedule overlaps another scheduled session", async () => {
@@ -456,6 +537,86 @@ test("guardrail: failed/internal_error row stays failed and process is idempoten
     error: "internal_error",
   });
   expect(await tableCounts(t)).toEqual({ sessions: 0, bookings: 0, events: 1 });
+});
+
+test("guardrail: conditional fail only updates received rows and never overwrites committed results", async () => {
+  const t = convexTest(schema, modules);
+  const { sessionId } = await seedExistingSession(t);
+
+  const rawReceived = wrapperRaw({ method: "create" });
+  const receivedRecord = await t.mutation(
+    internal.neetocal.recordWebhookEvent,
+    {
+      bodyHash: nextHash(),
+      type: "create",
+      bookingSid: "sid_1",
+      receivedAt: T0,
+      signatureValid: true,
+      rawPayload: rawReceived,
+    }
+  );
+  const failed = await t.mutation(internal.neetocal.failWebhookEvent, {
+    id: receivedRecord.id,
+  });
+  expect(failed).toEqual({ updated: true });
+  const failedRow = await t.run(async (ctx) => await ctx.db.get(receivedRecord.id));
+  expect(failedRow).toMatchObject({
+    status: "failed",
+    quarantineReasonCode: "internal_error",
+    error: "Internal NeetoCal webhook processing error",
+  });
+  expect(failedRow?.mappingSessionId).toBeUndefined();
+  expect(failedRow?.mappedAt).toBeUndefined();
+
+  const rawCommitted = wrapperRaw({ method: "update" });
+  const committedRecord = await t.mutation(
+    internal.neetocal.recordWebhookEvent,
+    {
+      bodyHash: nextHash(),
+      type: "update",
+      bookingSid: "sid_1",
+      receivedAt: T0 + 1,
+      signatureValid: true,
+      rawPayload: rawCommitted,
+    }
+  );
+  await t.mutation(internal.neetocal.processWebhookEvent, {
+    id: committedRecord.id,
+  });
+  const failAfterCommit = await t.mutation(internal.neetocal.failWebhookEvent, {
+    id: committedRecord.id,
+  });
+  expect(failAfterCommit).toEqual({ updated: false });
+  const committedRow = await t.run(
+    async (ctx) => await ctx.db.get(committedRecord.id)
+  );
+  expect(committedRow).toMatchObject({
+    status: "processed",
+    mappingSessionId: sessionId,
+    mappedBy: "neetocal_webhook",
+  });
+  expect(committedRow?.quarantineReasonCode).toBeUndefined();
+
+  const quarantinedRecord = await recordAndProcess(
+    t,
+    wrapperRaw({ sid: "sid_unmapped_fail" }),
+    { type: "create", bookingSid: "sid_unmapped_fail" }
+  );
+  expect(quarantinedRecord.processed).toMatchObject({
+    status: "quarantined",
+  });
+  const failQuarantined = await t.mutation(internal.neetocal.failWebhookEvent, {
+    id: quarantinedRecord.recorded.id,
+  });
+  expect(failQuarantined).toEqual({ updated: false });
+  const quarantinedRow = await t.run(
+    async (ctx) => await ctx.db.get(quarantinedRecord.recorded.id)
+  );
+  expect(quarantinedRow).toMatchObject({
+    status: "quarantined",
+    quarantineReasonCode: "unknown_booking_sid",
+    error: "Unknown NeetoCal booking SID",
+  });
 });
 
 test("guardrail: exact replay is a no-op with no duplicate row/alert/session", async () => {

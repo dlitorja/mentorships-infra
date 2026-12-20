@@ -47,6 +47,7 @@ function evaluate(
     matchingSessions?: GuardrailSession[];
     instructor?: GuardrailInstructor;
     hasConflictingScheduledSession?: boolean;
+    correlationLookupUncertain?: boolean;
     rowBookingSid?: string;
     rowType?: string;
     signatureValid?: boolean;
@@ -65,6 +66,7 @@ function evaluate(
       options.instructor === undefined ? INSTRUCTOR : options.instructor,
     hasConflictingScheduledSession:
       options.hasConflictingScheduledSession ?? false,
+    correlationLookupUncertain: options.correlationLookupUncertain,
     now: T0,
   });
 }
@@ -162,6 +164,25 @@ test("unknown_booking_sid when no existing session matches", () => {
   expectQuarantine(
     evaluate(wrapperBody(), { matchingSessions: [] }),
     "unknown_booking_sid"
+  );
+});
+
+test("missing wrapper SID ignores row bookingSid fallback and never maps", () => {
+  expectQuarantine(
+    evaluate(wrapperBody({ sid: undefined }), {
+      rowBookingSid: "sid_synthetic_1",
+    }),
+    "missing_correlation"
+  );
+});
+
+test("uncertain bounded correlation window quarantines as ambiguous", () => {
+  expectQuarantine(
+    evaluate(wrapperBody(), {
+      matchingSessions: [MATCHING_SESSION],
+      correlationLookupUncertain: true,
+    }),
+    "ambiguous_correlation"
   );
 });
 

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { isNeetoCalWebhookEnabled } from "@/lib/neetocal/flags";
 import {
@@ -12,6 +13,16 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 256_000;
+
+const processWebhookResponseSchema = z.object({
+  status: z.string(),
+  processed: z.boolean(),
+  quarantineReasonCode: z.string().nullable().optional(),
+});
+
+const failWebhookResponseSchema = z.object({
+  updated: z.boolean(),
+});
 
 type JsonRecord = Record<string, unknown>;
 
@@ -76,17 +87,26 @@ function classify(payload: unknown): {
     "event_name",
   ]);
 
+  if (webhook) {
+    // Step 52 wrapper: method is the event label, providerEventId is absent
+    // (the shared booking UUID id is never an event id), and sid is the only
+    // correlation key. Never fall back to root/booking_id fields for a
+    // wrapper delivery.
+    return {
+      type: pick(webhook, ["method"]) ?? "unknown",
+      providerEventId: undefined,
+      bookingSid: pick(webhook, ["sid"]),
+    };
+  }
+
   return {
-    type: rootEventType ?? pick(webhook, ["method"]) ?? "unknown",
+    type: rootEventType ?? "unknown",
     providerEventId:
-      rootEventId ?? (webhook ? undefined : pick(data, ["id", "event_id", "eventId"])),
+      rootEventId ?? pick(data, ["id", "event_id", "eventId"]),
     bookingSid:
       pick(root, ["booking_sid", "bookingSid", "booking_id"]) ??
       pick(booking, ["sid", "id"]) ??
       pick(bookingData, ["sid", "id"]) ??
-      // Wrapper `id` is the shared booking UUID, not a booking SID; never use
-      // it as the correlation key (missing SID must stay missing).
-      pick(webhook, ["sid"]) ??
       pick(data, ["booking_sid", "bookingSid"]),
   };
 }
@@ -198,42 +218,50 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     try {
-      const processed = await convexServerCall<{
-        status: string;
-        processed: boolean;
-        quarantineReasonCode?: string | null;
-      }>("/neetocal/webhook-events/process", { id: recorded.id });
+      const rawProcessed = await convexServerCall<unknown>(
+        "/neetocal/webhook-events/process",
+        { id: recorded.id }
+      );
+      const parsedProcessed =
+        processWebhookResponseSchema.safeParse(rawProcessed);
+      if (!parsedProcessed.success) {
+        throw new Error("Invalid process response");
+      }
+      const processed = parsedProcessed.data;
 
       return NextResponse.json({
         ok: true,
         id: recorded.id,
-        processed: processed.processed === true,
-        status: processed.status ?? null,
+        processed: processed.processed,
+        status: processed.status,
         ...(processed.quarantineReasonCode
           ? { quarantineReasonCode: processed.quarantineReasonCode }
           : {}),
       });
     } catch {
-      // The delivery is recorded. Best-effort mark it failed with a static
-      // sanitized reason; never log payload/error objects or ask the vendor to
-      // redeliver a body we already accepted.
+      // The delivery is recorded. Best-effort conditional failure mark (only
+      // still-received rows) with a static sanitized reason; never log
+      // payload/error objects or ask the vendor to redeliver a body we already
+      // accepted. If /process committed before the response was lost, /fail
+      // returns updated:false and leaves the completed outcome untouched.
+      let failedUpdated = false;
       try {
-        await convexServerCall("/neetocal/webhook-events/mark", {
-          id: recorded.id,
-          status: "failed",
-          error: "internal_error",
-          quarantineReasonCode: "internal_error",
-        });
+        const rawFailed = await convexServerCall<unknown>(
+          "/neetocal/webhook-events/fail",
+          { id: recorded.id }
+        );
+        const parsedFailed = failWebhookResponseSchema.safeParse(rawFailed);
+        failedUpdated = parsedFailed.success && parsedFailed.data.updated;
       } catch {
-        // Status patch failed too; the row remains received for ops review.
+        // Failure mark failed too; the row remains received for ops review.
       }
       console.error("[neetocal] failed to process webhook event (internal_error)");
       return NextResponse.json({
         ok: true,
         id: recorded.id,
         processed: false,
-        status: "failed",
-        quarantineReasonCode: "internal_error",
+        status: failedUpdated ? "failed" : "unconfirmed",
+        ...(failedUpdated ? { quarantineReasonCode: "internal_error" } : {}),
       });
     }
   } catch {

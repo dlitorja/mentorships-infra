@@ -41,6 +41,7 @@ type Fixture = {
     matchingSessions?: GuardrailSession[];
     instructor?: GuardrailInstructor;
     hasConflictingScheduledSession?: boolean;
+    correlationLookupUncertain?: boolean;
     rowType?: string;
     rowBookingSid?: string;
     signatureValid?: boolean;
@@ -127,6 +128,14 @@ const FIXTURES: Fixture[] = [
     expected: { status: "quarantined", quarantineReasonCode: "unknown_booking_sid" },
   },
   {
+    id: "missing_correlation_row_fallback_ignored",
+    group: "correlation",
+    description: "Missing wrapper SID ignores a ledger row SID fallback",
+    rawPayload: wrapperPayload({ sid: undefined }),
+    options: { rowBookingSid: "sid_dryrun_1" },
+    expected: { status: "quarantined", quarantineReasonCode: "missing_correlation" },
+  },
+  {
     id: "ambiguous_correlation",
     group: "correlation",
     description: "Two existing sessions share the SID",
@@ -137,6 +146,14 @@ const FIXTURES: Fixture[] = [
         { ...MATCHING_SESSION, id: "sess_existing_dryrun_2" },
       ],
     },
+    expected: { status: "quarantined", quarantineReasonCode: "ambiguous_correlation" },
+  },
+  {
+    id: "ambiguous_correlation_full_window",
+    group: "correlation",
+    description: "Full bounded correlation window is treated as uncertain",
+    rawPayload: wrapperPayload(),
+    options: { correlationLookupUncertain: true },
     expected: { status: "quarantined", quarantineReasonCode: "ambiguous_correlation" },
   },
   {
@@ -288,6 +305,8 @@ for (const fixture of FIXTURES) {
         : INSTRUCTOR,
     hasConflictingScheduledSession:
       fixture.options?.hasConflictingScheduledSession ?? false,
+    correlationLookupUncertain:
+      fixture.options?.correlationLookupUncertain ?? false,
     now: T0,
   });
 

@@ -70,6 +70,8 @@ export type NeetoCalGuardrailInput<SessionId extends string = string> = {
   matchingSessions: GuardrailSession<SessionId>[];
   instructor: GuardrailInstructor;
   hasConflictingScheduledSession: boolean;
+  /** True when a bounded candidate window was full and could hide a match/conflict. */
+  correlationLookupUncertain?: boolean;
   now: number;
 };
 
@@ -381,9 +383,14 @@ export function evaluateNeetoCalWebhookGuardrail<SessionId extends string>(
   const method = parsed.method;
   if (!method) return quarantine("unrecognized_shape");
 
-  const bookingSid = (parsed.bookingSid ?? row.bookingSid ?? "").trim();
+  // The wrapper SID is the only correlation key. Never fall back to a ledger
+  // row fallback (for example a root booking_id) when the wrapper omitted sid.
+  const bookingSid = (parsed.bookingSid ?? "").trim();
   if (!bookingSid) return quarantine("missing_correlation");
 
+  if (input.correlationLookupUncertain) {
+    return quarantine("ambiguous_correlation");
+  }
   if (matchingSessions.length === 0) return quarantine("unknown_booking_sid");
   if (matchingSessions.length > 1) return quarantine("ambiguous_correlation");
 
