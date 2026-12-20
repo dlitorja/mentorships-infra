@@ -95,8 +95,8 @@ const AVAILABLE: MockInstructor = {
   _id: "inst_available" as PublicInstructor["_id"],
   _creationTime: 1,
   instructorId: "inst_available",
-  slug: "amara-test",
-  name: "Amara Test",
+  slug: "nino-vecia",
+  name: "Nino Vecia",
   tagline: "Concept Art Instructor",
   bio: "Available bio copy.",
   specialties: ["Concept Art"],
@@ -108,7 +108,7 @@ const AVAILABLE: MockInstructor = {
   groupInventory: 0,
   useKajabiCheckout: true,
   kajabiCheckoutUrlOneOnOne:
-    "https://home.huckleberry.art/offers/AMARATest/checkout",
+    "https://home.huckleberry.art/offers/shmUAkoC/checkout",
 };
 
 const SOLD_OUT: MockInstructor = {
@@ -182,12 +182,12 @@ beforeEach(() => {
   mocks.instructors = [AVAILABLE, SOLD_OUT, UNAVAILABLE];
   mocks.products = PRODUCTS;
   mocks.profiles = {
-    "amara-test": AVAILABLE,
+    "nino-vecia": AVAILABLE,
     "soldout-test": SOLD_OUT,
     "unavailable-test": UNAVAILABLE,
   };
   mocks.inventoryBySlug = {
-    "amara-test": 2,
+    "nino-vecia": 2,
     "soldout-test": 0,
     "unavailable-test": 3,
   };
@@ -253,7 +253,7 @@ describe("marketing instructor cards are bio-first", () => {
 describe("marketing bio/detail page purchase options", () => {
   it("renders clear canonical Kajabi purchase option, price point, and availability for an available instructor", async () => {
     const ui = await InstructorProfilePage({
-      params: Promise.resolve({ slug: "amara-test" }),
+      params: Promise.resolve({ slug: "nino-vecia" }),
     });
     render(ui);
 
@@ -261,7 +261,7 @@ describe("marketing bio/detail page purchase options", () => {
       name: /Purchase 1-on-1 Mentorship Subscription/i,
     });
     expect(purchaseLink.getAttribute("href")).toBe(
-      "https://home.huckleberry.art/offers/AMARATest/checkout"
+      "https://home.huckleberry.art/offers/shmUAkoC/checkout"
     );
     expect(purchaseLink.getAttribute("target")).toBe("_blank");
     expect(screen.getByText("Purchase")).toBeTruthy();
