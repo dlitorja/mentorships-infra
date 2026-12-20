@@ -9,10 +9,9 @@ import { convexQuery } from '@convex-dev/react-query';
 import { api } from '@/convex/_generated/api';
 import type { PublicInstructor } from '@/lib/queries/convex/use-instructors';
 import { usePublicActiveProducts } from '@/lib/queries/convex/use-products';
-import { getKajabiOneOnOneBillingInterval, resolveKajabiOffers } from '@/lib/kajabi/offers';
+import { getKajabiOneOnOneBillingInterval } from '@/lib/kajabi/offers';
 import {
   formatInstructorPrice,
-  getPurchaseButtonLabel,
   selectPublicOneOnOneProduct,
 } from '@/lib/instructor-offers';
 
@@ -99,7 +98,6 @@ export function InstructorGrid(): React.JSX.Element {
         const soldOut = !unavailable && (Boolean(instructor.isCompletelySoldOut) || oneOnOneInventory === 0);
         const slug = instructor.slug ?? '';
         const product = selectPublicOneOnOneProduct(productsData, instructor._id);
-        const offerUrl = resolveKajabiOffers(slug).oneOnOne;
         const billingInterval = getKajabiOneOnOneBillingInterval(slug);
         const priceLabel = product
           ? formatInstructorPrice(product.price, billingInterval)
@@ -129,13 +127,6 @@ export function InstructorGrid(): React.JSX.Element {
             ) : null}
 
             <div className='mt-4 flex flex-wrap justify-center items-center gap-2'>
-              {!soldOut && !unavailable && instructor.useKajabiCheckout === true && offerUrl && priceLabel ? (
-                <Button asChild size='sm' className='bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold'>
-                  <Link href={offerUrl} target='_blank' rel='noopener noreferrer'>
-                    {getPurchaseButtonLabel(billingInterval)}
-                  </Link>
-                </Button>
-              ) : null}
               <Button asChild variant='outline' size='sm' className='border-white/30 text-white hover:bg-white/10 uppercase tracking-wide text-xs'>
                 <Link href={`/instructors/${slug}`}>View Bio</Link>
               </Button>
