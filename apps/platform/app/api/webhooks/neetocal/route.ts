@@ -44,11 +44,11 @@ function nested(obj: JsonRecord | null, keys: string[]): JsonRecord | null {
 }
 
 /**
- * Best-effort classification for the scaffold ledger.
+ * Best-effort ledger labeling for the scaffold row.
  *
- * The payload shape is not publicly documented. We deliberately do not use
- * these values to write sessions in this phase; they only label the ledger
- * row so a captured payload can drive the mapper in a later PR.
+ * The guardrail processor (convex/lib/neetocalWebhook.ts) makes the mapping vs
+ * quarantine decision. These values only populate the ledger row so a captured
+ * payload can be classified; they never write sessions.
  */
 function classify(payload: unknown): {
   type: string;
@@ -84,7 +84,9 @@ function classify(payload: unknown): {
       pick(root, ["booking_sid", "bookingSid", "booking_id"]) ??
       pick(booking, ["sid", "id"]) ??
       pick(bookingData, ["sid", "id"]) ??
-      pick(webhook, ["sid", "id"]) ??
+      // Wrapper `id` is the shared booking UUID, not a booking SID; never use
+      // it as the correlation key (missing SID must stay missing).
+      pick(webhook, ["sid"]) ??
       pick(data, ["booking_sid", "bookingSid"]),
   };
 }
@@ -132,9 +134,10 @@ async function readBoundedBody(
 /**
  * POST /api/webhooks/neetocal
  *
- * P1 scaffold: verify the HMAC, record a ledger row, and stop. No session
- * writes. B2 keeps Convex authoritative for booking; this route becomes useful
- * for reconciliation in a later phase, never for creating a session.
+ * Verify the HMAC, record/dedupe a ledger row, then run the N2-A guardrail
+ * processor. Existing sessions may be mapped/no-op only; everything else is
+ * quarantined with a sanitized reason code. No session or booking is ever
+ * created by this route, and no live vendor call is made.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!(await isNeetoCalWebhookEnabled())) {
@@ -195,21 +198,48 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     try {
-      await convexServerCall("/neetocal/webhook-events/mark", {
-        id: recorded.id,
-        status: "processed",
-      });
-    } catch (error) {
-      // The delivery is recorded; a failed status patch is diagnostic only.
-      // Do not ask the vendor to redeliver a body we already accepted.
-      console.error("[neetocal] failed to mark webhook event processed:", error);
-      return NextResponse.json({ ok: true, id: recorded.id, processed: false });
-    }
+      const processed = await convexServerCall<{
+        status: string;
+        processed: boolean;
+        quarantineReasonCode?: string | null;
+      }>("/neetocal/webhook-events/process", { id: recorded.id });
 
-    return NextResponse.json({ ok: true, id: recorded.id, processed: true });
-  } catch (error) {
+      return NextResponse.json({
+        ok: true,
+        id: recorded.id,
+        processed: processed.processed === true,
+        status: processed.status ?? null,
+        ...(processed.quarantineReasonCode
+          ? { quarantineReasonCode: processed.quarantineReasonCode }
+          : {}),
+      });
+    } catch {
+      // The delivery is recorded. Best-effort mark it failed with a static
+      // sanitized reason; never log payload/error objects or ask the vendor to
+      // redeliver a body we already accepted.
+      try {
+        await convexServerCall("/neetocal/webhook-events/mark", {
+          id: recorded.id,
+          status: "failed",
+          error: "internal_error",
+          quarantineReasonCode: "internal_error",
+        });
+      } catch {
+        // Status patch failed too; the row remains received for ops review.
+      }
+      console.error("[neetocal] failed to process webhook event (internal_error)");
+      return NextResponse.json({
+        ok: true,
+        id: recorded.id,
+        processed: false,
+        status: "failed",
+        quarantineReasonCode: "internal_error",
+      });
+    }
+  } catch {
     // A ledger write failure is transient: return 5xx so the vendor retries.
-    console.error("[neetocal] failed to record webhook event:", error);
+    // Log only a static code — never raw payload/PII or error objects.
+    console.error("[neetocal] failed to record webhook event (internal_error)");
     return NextResponse.json(
       { error: "Failed to record webhook event" },
       { status: 500 }

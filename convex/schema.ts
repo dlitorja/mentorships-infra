@@ -250,9 +250,12 @@ export default defineSchema({
     .index("by_scheduledAt", ["scheduledAt"])
     .index("by_studentId_status_scheduledAt", ["studentId", "status", "scheduledAt"])
     .index("by_googleCalendarEventId", ["googleCalendarEventId"])
-    // Widen for the NeetoCal projection. Staged so the backfill does not
-    // block deploy; nothing queries it in the scaffold PR.
-    .index("by_neetoBookingSid", { fields: ["neetoBookingSid"], staged: true })
+    // Widen for the NeetoCal projection. Promoted from staged to a normal
+    // index for the N2-A webhook guardrail lookup (existing sessions only).
+    // The sessions table is tiny on staging; before any future production
+    // deploy, confirm the staged backfill is complete so this promotion is
+    // instant and non-blocking.
+    .index("by_neetoBookingSid", ["neetoBookingSid"])
     .index("by_instructorId_status_scheduledAt", ["instructorId", "status", "scheduledAt"])
     .index("by_videoRoomName", ["videoRoomName"])
     .index("by_instructorId_isAdhoc", ["instructorId", "isAdhoc"])
@@ -508,6 +511,28 @@ export default defineSchema({
     ),
     error: v.optional(v.string()),
     processedAt: v.optional(v.number()),
+    // N2-A quarantine/mapping guardrails (widen; all optional, no backfill).
+    // Reason codes are stable, sanitized policy labels — never raw vendor
+    // text, emails, payload fragments, or free-form error strings.
+    quarantineReasonCode: v.optional(v.union(
+      v.literal("missing_correlation"),
+      v.literal("unknown_booking_sid"),
+      v.literal("ambiguous_correlation"),
+      v.literal("conflicting_booking_time"),
+      v.literal("unmapped_host"),
+      v.literal("unmapped_link"),
+      v.literal("unexpected_payment_event"),
+      v.literal("unrecognized_shape"),
+      v.literal("stale_or_out_of_order_event"),
+      v.literal("vendor_error"),
+      v.literal("internal_error")
+    )),
+    // Existing-session mapping reference. Webhooks never create sessions; this
+    // points at a pre-existing sessions row (set by guardrails or admin manual
+    // mapping) and is never exposed publicly.
+    mappingSessionId: v.optional(v.id("sessions")),
+    mappedBy: v.optional(v.string()),
+    mappedAt: v.optional(v.number()),
     rawPayload: v.string(),
     // PII retention: the raw body is cleared by the purge cron after this
     // timestamp. The body hash remains for idempotency.
@@ -519,7 +544,13 @@ export default defineSchema({
     .index("by_bookingSid", ["bookingSid"])
     .index("by_receivedAt", ["receivedAt"])
     .index("by_rawPayloadRetainUntil", ["rawPayloadRetainUntil"])
-    .index("by_status_receivedAt", ["status", "receivedAt"]),
+    .index("by_status_receivedAt", ["status", "receivedAt"])
+    .index("by_quarantineReasonCode_receivedAt", ["quarantineReasonCode", "receivedAt"])
+    .index("by_status_quarantineReasonCode_receivedAt", [
+      "status",
+      "quarantineReasonCode",
+      "receivedAt",
+    ]),
 
   products: defineTable({
     instructorId: v.optional(v.string()),

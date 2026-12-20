@@ -2,15 +2,22 @@ import { internalMutation, internalQuery, mutation, query } from "./_generated/s
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
 import { writeAuditLog } from "./auditLog";
+import {
+  evaluateNeetoCalWebhookGuardrail,
+  parseNeetoCalWebhookPayload,
+} from "./lib/neetocalWebhook";
 
 /**
- * NeetoCal webhook ledger (P1 scaffold).
+ * NeetoCal webhook ledger (P1 scaffold + N2-A quarantine/mapping guardrails).
  *
- * B2 boundary: this module records and classifies vendor deliveries. It does
- * not create, patch, cancel, or complete sessions. Session writes arrive in a
- * later phase, after the P0 payload capture proves the correlation field.
+ * B2 boundary: this module records, classifies, and guards vendor deliveries.
+ * It never creates a session or booking. `processed` means the delivery was
+ * safely mapped/no-op'd against a pre-existing session only; unmapped,
+ * ambiguous, conflicting, malformed, stale, payment, or failed deliveries are
+ * quarantined/failed with a stable sanitized reason code.
  *
  * Idempotency is the raw-body hash plus the vendor event id when present. Two
  * concurrent deliveries of the same body cannot both insert: the read and
@@ -22,6 +29,20 @@ const neetocalEventStatus = v.union(
   v.literal("processed"),
   v.literal("quarantined"),
   v.literal("failed")
+);
+
+const neetocalQuarantineReasonCode = v.union(
+  v.literal("missing_correlation"),
+  v.literal("unknown_booking_sid"),
+  v.literal("ambiguous_correlation"),
+  v.literal("conflicting_booking_time"),
+  v.literal("unmapped_host"),
+  v.literal("unmapped_link"),
+  v.literal("unexpected_payment_event"),
+  v.literal("unrecognized_shape"),
+  v.literal("stale_or_out_of_order_event"),
+  v.literal("vendor_error"),
+  v.literal("internal_error")
 );
 
 /**
@@ -91,6 +112,7 @@ export const markWebhookEvent = internalMutation({
     id: v.id("neetocalWebhookEvents"),
     status: neetocalEventStatus,
     error: v.optional(v.string()),
+    quarantineReasonCode: v.optional(neetocalQuarantineReasonCode),
   },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.id);
@@ -99,10 +121,169 @@ export const markWebhookEvent = internalMutation({
     await ctx.db.patch(args.id, {
       status: args.status,
       processedAt: Date.now(),
+      ...(args.quarantineReasonCode
+        ? { quarantineReasonCode: args.quarantineReasonCode }
+        : {}),
       ...(args.error ? { error: args.error.slice(0, 500) } : {}),
     });
 
     return { updated: true };
+  },
+});
+
+/**
+ * N2-A webhook guardrail processor.
+ *
+ * Runs after recordWebhookEvent accepted a new row. Looks up an existing
+ * session only by `sessions.by_neetoBookingSid` (bounded), evaluates
+ * deterministic policy checks, and patches the ledger row:
+ *   - matched existing session (no conflicts) -> status processed + mapping
+ *     fields; sessions/bookings are never created or mutated here.
+ *   - any policy failure -> status quarantined + sanitized reason code/error.
+ *
+ * Idempotent: calling again on a non-received row returns its sanitized
+ * current state without re-classifying or mutating anything.
+ */
+export const processWebhookEvent = internalMutation({
+  args: {
+    id: v.id("neetocalWebhookEvents"),
+  },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.id);
+    if (!row) {
+      return {
+        updated: false,
+        id: args.id,
+        status: "missing" as const,
+        processed: false,
+        quarantineReasonCode: null,
+        error: null,
+        mappingSessionId: null,
+      };
+    }
+
+    if (row.status !== "received") {
+      return {
+        updated: false,
+        id: row._id,
+        status: row.status,
+        processed: row.status === "processed",
+        quarantineReasonCode: row.quarantineReasonCode ?? null,
+        error: row.error ?? null,
+        mappingSessionId: row.mappingSessionId ?? null,
+      };
+    }
+
+    const parsed = parseNeetoCalWebhookPayload(row.rawPayload);
+    const bookingSid = (parsed.bookingSid ?? row.bookingSid ?? "").trim();
+    const shapeRecognized = parsed.recognizedShape && !parsed.shapeFailureReason;
+
+    let matchingSessionDocs: Doc<"sessions">[] = [];
+    if (shapeRecognized && bookingSid) {
+      const candidates = await ctx.db
+        .query("sessions")
+        .withIndex("by_neetoBookingSid", (q) =>
+          q.eq("neetoBookingSid", bookingSid)
+        )
+        .take(4);
+      matchingSessionDocs = candidates.filter((session) => !session.deletedAt);
+    }
+
+    let instructorDoc: Doc<"instructors"> | null = null;
+    let hasConflictingScheduledSession = false;
+
+    if (matchingSessionDocs.length === 1) {
+      const session = matchingSessionDocs[0];
+      instructorDoc = await ctx.db.get(session.instructorId);
+
+      if (
+        shapeRecognized &&
+        parsed.rescheduleStartUtc !== undefined &&
+        parsed.rescheduleEndUtc !== undefined &&
+        !parsed.invalidTimeRange &&
+        parsed.method !== "cancel"
+      ) {
+        const sameStart = await ctx.db
+          .query("sessions")
+          .withIndex("by_instructorId_scheduledAt", (q) =>
+            q
+              .eq("instructorId", session.instructorId)
+              .eq("scheduledAt", parsed.rescheduleStartUtc!)
+          )
+          .take(10);
+        hasConflictingScheduledSession = sameStart.some(
+          (other) =>
+            other._id !== session._id &&
+            !other.deletedAt &&
+            other.status === "scheduled"
+        );
+      }
+    }
+
+    const now = Date.now();
+    const decision = evaluateNeetoCalWebhookGuardrail({
+      parsed,
+      row: {
+        type: row.type,
+        bookingSid: row.bookingSid,
+        signatureValid: row.signatureValid,
+      },
+      matchingSessions: matchingSessionDocs.map((session) => ({
+        id: session._id,
+        status: session.status,
+        scheduledAt: session.scheduledAt,
+        deletedAt: session.deletedAt,
+      })),
+      instructor: instructorDoc
+        ? {
+            email: instructorDoc.email ?? null,
+            neetoMeetingSid: instructorDoc.neetoMeetingSid ?? null,
+            deletedAt: instructorDoc.deletedAt ?? null,
+          }
+        : null,
+      hasConflictingScheduledSession,
+      now,
+    });
+
+    if (decision.status === "processed") {
+      await ctx.db.patch(args.id, {
+        status: "processed",
+        processedAt: now,
+        mappingSessionId: decision.mappingSessionId,
+        mappedBy: decision.mappedBy,
+        mappedAt: decision.mappedAt,
+        quarantineReasonCode: undefined,
+        error: undefined,
+      });
+      return {
+        updated: true,
+        id: args.id,
+        status: "processed" as const,
+        processed: true,
+        quarantineReasonCode: null,
+        error: null,
+        mappingSessionId: decision.mappingSessionId,
+      };
+    }
+
+    await ctx.db.patch(args.id, {
+      status: "quarantined",
+      processedAt: now,
+      quarantineReasonCode: decision.quarantineReasonCode,
+      error: decision.error,
+      mappingSessionId: undefined,
+      mappedBy: undefined,
+      mappedAt: undefined,
+    });
+    return {
+      updated: true,
+      id: args.id,
+      status: "quarantined" as const,
+      processed: false,
+      quarantineReasonCode: decision.quarantineReasonCode,
+      error: decision.error,
+      mappingSessionId: null,
+    };
   },
 });
 
@@ -232,6 +413,7 @@ const adminStatusFilter = v.union(
 export const listWebhookEventsForAdmin = query({
   args: {
     status: v.optional(adminStatusFilter),
+    quarantineReasonCode: v.optional(neetocalQuarantineReasonCode),
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
@@ -240,17 +422,40 @@ export const listWebhookEventsForAdmin = query({
     await requireAdmin(ctx, identity.subject);
 
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 100);
-    const rows = args.status
-      ? await ctx.db
-          .query("neetocalWebhookEvents")
-          .withIndex("by_status_receivedAt", (q) => q.eq("status", args.status!))
-          .order("desc")
-          .take(limit)
-      : await ctx.db
-          .query("neetocalWebhookEvents")
-          .withIndex("by_receivedAt")
-          .order("desc")
-          .take(limit);
+    let rows: Doc<"neetocalWebhookEvents">[];
+    if (args.status && args.quarantineReasonCode) {
+      const status = args.status;
+      const quarantineReasonCode = args.quarantineReasonCode;
+      rows = await ctx.db
+        .query("neetocalWebhookEvents")
+        .withIndex("by_status_quarantineReasonCode_receivedAt", (q) =>
+          q.eq("status", status).eq("quarantineReasonCode", quarantineReasonCode)
+        )
+        .order("desc")
+        .take(limit);
+    } else if (args.status) {
+      const status = args.status;
+      rows = await ctx.db
+        .query("neetocalWebhookEvents")
+        .withIndex("by_status_receivedAt", (q) => q.eq("status", status))
+        .order("desc")
+        .take(limit);
+    } else if (args.quarantineReasonCode) {
+      const quarantineReasonCode = args.quarantineReasonCode;
+      rows = await ctx.db
+        .query("neetocalWebhookEvents")
+        .withIndex("by_quarantineReasonCode_receivedAt", (q) =>
+          q.eq("quarantineReasonCode", quarantineReasonCode)
+        )
+        .order("desc")
+        .take(limit);
+    } else {
+      rows = await ctx.db
+        .query("neetocalWebhookEvents")
+        .withIndex("by_receivedAt")
+        .order("desc")
+        .take(limit);
+    }
 
     return rows.map((row) => ({
       id: row._id,
@@ -258,6 +463,14 @@ export const listWebhookEventsForAdmin = query({
       type: row.type,
       status: row.status,
       bookingSid: row.bookingSid ?? null,
+      quarantineReasonCode: row.quarantineReasonCode ?? null,
+      mappingSessionId: row.mappingSessionId ?? null,
+      mappedAt: row.mappedAt ?? null,
+      mappingSource: row.mappingSessionId
+        ? row.mappedBy === "neetocal_webhook"
+          ? ("webhook_rule" as const)
+          : ("admin_manual" as const)
+        : null,
       receivedAt: row.receivedAt,
       processedAt: row.processedAt ?? null,
       signatureValid: row.signatureValid,
@@ -352,11 +565,88 @@ export const requeueWebhookEventForAdmin = mutation({
       details: args.note?.slice(0, 500) || "Requeued NeetoCal webhook event",
       metadata: {
         previousStatus: row.status,
+        quarantineReasonCode: row.quarantineReasonCode ?? null,
         type: row.type,
         bookingSid: row.bookingSid ?? null,
       },
     });
 
     return { requeued: true as const, id: args.id };
+  },
+});
+
+/**
+ * N2-A admin manual mapping: link a quarantined webhook event to an EXISTING
+ * session only. Never creates/imports a session or booking, requires a reason,
+ * and writes an audit row. Convex's serializable mutation sees any concurrent
+ * mapping first; a row that has already been processed/mapped is rejected.
+ */
+export const manualMapWebhookEventForAdmin = mutation({
+  args: {
+    id: v.id("neetocalWebhookEvents"),
+    sessionId: v.id("sessions"),
+    reason: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+    await requireAdmin(ctx, identity.subject);
+
+    const reason = args.reason.trim();
+    if (!reason) throw new Error("A reason is required for manual mapping");
+
+    const row = await ctx.db.get(args.id);
+    if (!row) throw new Error("Webhook event not found");
+    if (row.status !== "quarantined") {
+      throw new Error("Only quarantined events can be manually mapped");
+    }
+    if (row.mappingSessionId !== undefined || row.mappedAt !== undefined) {
+      throw new Error("Webhook event is already mapped");
+    }
+
+    const session = await ctx.db.get(args.sessionId);
+    if (!session || session.deletedAt) {
+      throw new Error(
+        "Existing session not found; manual mapping never creates sessions"
+      );
+    }
+    if (
+      session.neetoBookingSid &&
+      session.neetoBookingSid !== (row.bookingSid ?? "")
+    ) {
+      throw new Error(
+        "Existing session is mapped to a different NeetoCal booking SID"
+      );
+    }
+
+    const now = Date.now();
+    await ctx.db.patch(args.id, {
+      status: "processed",
+      processedAt: now,
+      mappingSessionId: session._id,
+      mappedBy: identity.subject,
+      mappedAt: now,
+      error: undefined,
+    });
+
+    await writeAuditLog(ctx, {
+      actorId: identity.subject,
+      actorRole: "admin",
+      action: "neetocal_webhook_manual_map",
+      targetType: "neetocalWebhookEvent",
+      targetId: args.id,
+      details: reason.slice(0, 500),
+      metadata: {
+        previousStatus: row.status,
+        quarantineReasonCode: row.quarantineReasonCode ?? null,
+        mappingSessionId: session._id,
+      },
+    });
+
+    return {
+      mapped: true as const,
+      id: args.id,
+      mappingSessionId: session._id,
+    };
   },
 });

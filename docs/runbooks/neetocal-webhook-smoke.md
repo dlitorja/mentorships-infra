@@ -48,7 +48,9 @@ non-production preview or local host.
 node scripts/neetocal-webhook-smoke.mjs
 ```
 
-Expected: `200`, `processed: true`, and a new row in `/admin/neetocal`.
+Expected: `200`, `status: "quarantined"`, `quarantineReasonCode: "unknown_booking_sid"`,
+and a new row in `/admin/neetocal`. The smoke SID is intentionally unmapped, so
+the N2-A guardrail quarantines it instead of creating a session.
 
 ## 2. Duplicate delivery
 
@@ -79,14 +81,16 @@ Expected: `200` with `ignored: "neetocal_disabled"` and no ledger row.
 
 ## 5. No session writes
 
-P1 records deliveries only. Confirm:
+The guardrail never creates sessions or bookings. Confirm:
 
-- `/admin/neetocal` shows the event.
+- `/admin/neetocal` shows the event as `quarantined` with reason
+  `unknown_booking_sid` (unless an existing session already owns that SID).
 - The `sessions` table has no row with the smoke booking SID (`bk_smoke_*`).
 - The existing session list/calendar views are unchanged.
+- Admin requeue only returns quarantined/failed rows to `received`; manual map
+  requires an existing session ID + reason and is audited (never auto-import).
 
-Use the Convex dashboard or an admin query for the `sessions` check. The staged
-`sessions.by_neetoBookingSid` index is not queried by this phase.
+Use the Convex dashboard or an admin query for the `sessions` check.
 
 ## 6. Cleanup
 

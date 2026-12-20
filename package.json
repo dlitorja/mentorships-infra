@@ -26,6 +26,7 @@
     "typecheck:staging": "tsc --project tsconfig.staging.json",
     "route-mapping": "node scripts/convex-route-mapping.mjs",
     "neetocal:smoke": "node scripts/neetocal-webhook-smoke.mjs",
+    "neetocal:quarantine:dry-run": "tsx scripts/neetocal-quarantine-dry-run.ts",
     "db:generate": "cd packages/db && drizzle-kit generate",
     "db:migrate": "cd packages/db && drizzle-kit migrate",
     "db:studio": "cd packages/db && drizzle-kit studio",

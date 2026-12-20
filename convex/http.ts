@@ -1188,6 +1188,24 @@ http.route({
   handler: httpMarkNeetoCalWebhookEvent,
 });
 
+const httpProcessNeetoCalWebhookEvent = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const args = await request.json();
+  const result = await ctx.runMutation(
+    internal.neetocal.processWebhookEvent,
+    args
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/neetocal/webhook-events/process",
+  method: "POST",
+  handler: httpProcessNeetoCalWebhookEvent,
+});
+
 const httpGetNeetoCalWebhookHealth = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   const result = await ctx.runQuery(internal.neetocal.getWebhookHealth, {});
