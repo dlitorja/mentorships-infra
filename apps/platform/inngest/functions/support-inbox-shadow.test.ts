@@ -60,6 +60,7 @@ type PollHandler = (args: {
   skipped?: "disabled";
   listed: number;
   detailsFetched: number;
+  skippedByWatermark: number;
   supportMatched: number;
   ignoredNonSupport: number;
   inserted: number;
@@ -472,6 +473,44 @@ describe("support inbox shadow poll", () => {
     expect(authCalls).toBe(1);
   });
 
+  it("uses the persisted watermark to skip old mail without detail fetches", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    const watermark = Date.parse("2026-12-20T13:40:00.000Z");
+    convexServerCall.mockImplementation(
+      async (path: string, body: Record<string, unknown>) => {
+        if (path === "/support-inbox/shadow/ensure") {
+          return {
+            created: false,
+            shadowStartedAt: 1,
+            lastReceivedAt: watermark,
+            lastEmailIdHash: await sha256HexForSupportInbox("resend-syn-prev"),
+          };
+        }
+        if (path === "/support-inbox/shadow/ingest") {
+          const messages = Array.isArray(body.messages) ? body.messages : [];
+          return { inserted: messages.length, duplicates: 0 };
+        }
+        throw new Error(`unexpected convex path ${path}`);
+      }
+    );
+    const { calls } = mockResendPages([SYNTHETIC_RESEND_MAILS]);
+    const result = await runPoll({ step: inlineStep() });
+    expect(result).toMatchObject({
+      listed: 8,
+      skippedByWatermark: 7,
+      detailsFetched: 1,
+      supportMatched: 1,
+      inserted: 1,
+      ignoredNonSupport: 0,
+    });
+    expect(calls).toHaveLength(2); // 1 list + 1 detail for the newer message
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    const ingestCall = convexServerCall.mock.calls.find(
+      (call) => call[0] === "/support-inbox/shadow/ingest"
+    );
+    expect((ingestCall?.[1] as { messages: unknown[] }).messages).toHaveLength(1);
+  });
+
   it("fails a mid-pagination error closed without ingesting partial page metadata", async () => {
     process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
     configureConvex();
@@ -506,7 +545,7 @@ describe("support inbox shadow poll", () => {
       })
     );
     await expect(runPoll({ step: inlineStep() })).rejects.toThrow(/503/);
-    expect(failedPageCalls).toBe(2);
+    expect(failedPageCalls).toBe(3);
     expect(detailCalls).toBe(25);
     expect(
       convexServerCall.mock.calls.some(

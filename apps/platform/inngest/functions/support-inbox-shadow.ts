@@ -35,8 +35,9 @@ import {
  */
 
 const RESEND_API_URL = "https://api.resend.com";
-const RESEND_FETCH_MAX_ATTEMPTS = 2;
+const RESEND_FETCH_MAX_ATTEMPTS = 3;
 const RESEND_FETCH_RETRY_DELAY_MS = 100;
+const RESEND_FETCH_MAX_RETRY_DELAY_MS = 1000;
 const RESEND_FETCH_TIMEOUT_MS = 10_000;
 
 type ReceivedEmailSummary = {
@@ -75,6 +76,7 @@ type PollSummary = {
   skipped?: "disabled";
   listed: number;
   detailsFetched: number;
+  skippedByWatermark: number;
   supportMatched: number;
   ignoredNonSupport: number;
   inserted: number;
@@ -97,6 +99,22 @@ function resendReceivingKey(): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function retryDelayMs(status: number | null, retryAfterHeader: string | null, attempt: number): number {
+  const baseDelay = Math.min(
+    RESEND_FETCH_MAX_RETRY_DELAY_MS,
+    RESEND_FETCH_RETRY_DELAY_MS * attempt
+  );
+  if (status !== 429 || !retryAfterHeader) return baseDelay;
+  const retryAfterSeconds = Number(retryAfterHeader.trim());
+  if (!Number.isFinite(retryAfterSeconds) || retryAfterSeconds <= 0) {
+    return baseDelay;
+  }
+  return Math.min(
+    RESEND_FETCH_MAX_RETRY_DELAY_MS,
+    Math.max(RESEND_FETCH_RETRY_DELAY_MS, Math.trunc(retryAfterSeconds * 1000))
+  );
 }
 
 async function resendGet<T>(path: string, key: string): Promise<T> {
@@ -125,7 +143,7 @@ async function resendGet<T>(path: string, key: string): Promise<T> {
         `support-inbox-shadow-poll: Resend ${safePath} ${reason}`
       );
       if (attempt < RESEND_FETCH_MAX_ATTEMPTS) {
-        await sleep(RESEND_FETCH_RETRY_DELAY_MS);
+        await sleep(retryDelayMs(null, null, attempt));
         continue;
       }
       throw lastError;
@@ -138,7 +156,13 @@ async function resendGet<T>(path: string, key: string): Promise<T> {
       `support-inbox-shadow-poll: Resend ${safePath} returned ${response.status}`
     );
     if (retryable && attempt < RESEND_FETCH_MAX_ATTEMPTS) {
-      await sleep(RESEND_FETCH_RETRY_DELAY_MS);
+      await sleep(
+        retryDelayMs(
+          response.status,
+          response.headers.get("retry-after"),
+          attempt
+        )
+      );
       continue;
     }
     throw lastError;
@@ -174,6 +198,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
         skipped: "disabled",
         listed: 0,
         detailsFetched: 0,
+        skippedByWatermark: 0,
         supportMatched: 0,
         ignoredNonSupport: 0,
         inserted: 0,
@@ -196,17 +221,25 @@ export const supportInboxShadowPoll = inngest.createFunction(
       );
     }
 
-    await step.run("ensure-shadow-state", async () => {
+    const shadowState = await step.run("ensure-shadow-state", async () => {
       // No clock/shadow override is sent; Convex persists server-side once.
       return await convexServerCall<{
         created: boolean;
         shadowStartedAt: number;
+        lastReceivedAt?: number;
       }>("/support-inbox/shadow/ensure", {});
     });
+    const watermark =
+      typeof shadowState.lastReceivedAt === "number" &&
+      Number.isFinite(shadowState.lastReceivedAt) &&
+      shadowState.lastReceivedAt > 0
+        ? shadowState.lastReceivedAt
+        : 0;
 
     const metadata: SupportInboxIngestMessage[] = [];
     let listed = 0;
     let detailsFetched = 0;
+    let skippedByWatermark = 0;
     let supportMatched = 0;
     let ignoredNonSupport = 0;
     let capHit = false;
@@ -229,10 +262,29 @@ export const supportInboxShadowPoll = inngest.createFunction(
           let pageSupport = 0;
           let pageIgnored = 0;
           let pageDetails = 0;
+          let pageSkippedWatermark = 0;
           let pageCapHit = false;
           const pageMetadata: SupportInboxIngestMessage[] = [];
 
           for (const summary of rows) {
+            const id =
+              typeof summary.id === "string" ? summary.id.trim() : "";
+            if (id.length === 0) {
+              pageIgnored += 1;
+              continue;
+            }
+            const summaryTimestamp =
+              typeof summary.created_at === "string"
+                ? Date.parse(summary.created_at)
+                : Number.NaN;
+            if (
+              watermark > 0 &&
+              Number.isFinite(summaryTimestamp) &&
+              summaryTimestamp < watermark
+            ) {
+              pageSkippedWatermark += 1;
+              continue;
+            }
             if (
               detailsFetched + pageDetails >=
               SUPPORT_INBOX_MAX_DETAIL_FETCHES_PER_POLL
@@ -240,17 +292,23 @@ export const supportInboxShadowPoll = inngest.createFunction(
               pageCapHit = true;
               break;
             }
-            const id =
-              typeof summary.id === "string" ? summary.id.trim() : "";
-            if (id.length === 0) {
-              pageIgnored += 1;
-              continue;
-            }
             const detail = await resendGet<ReceivedEmailDetail>(
               `/emails/receiving/${encodeURIComponent(id)}`,
               key
             );
             pageDetails += 1;
+            const detailTimestamp =
+              typeof detail.created_at === "string"
+                ? Date.parse(detail.created_at)
+                : summaryTimestamp;
+            if (
+              watermark > 0 &&
+              Number.isFinite(detailTimestamp) &&
+              detailTimestamp < watermark
+            ) {
+              pageSkippedWatermark += 1;
+              continue;
+            }
             const recipient = detectSupportInboxRecipient({
               to: detail.to ?? summary.to,
               headers: detail.headers ?? summary.headers,
@@ -279,10 +337,13 @@ export const supportInboxShadowPoll = inngest.createFunction(
               groupKey,
               sender: classification.sender,
               subject: classification.subject,
-              receivedAt: parseReceivedAt(
-                detail.created_at ?? summary.created_at,
-                Date.now()
-              ),
+              receivedAt:
+                Number.isFinite(detailTimestamp) && detailTimestamp > 0
+                  ? detailTimestamp
+                  : parseReceivedAt(
+                      detail.created_at ?? summary.created_at,
+                      Date.now()
+                    ),
               priority: classification.priority,
               urgent: classification.urgent,
               quarantined: classification.quarantined,
@@ -300,6 +361,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
             pageSupport,
             pageIgnored,
             pageDetails,
+            pageSkippedWatermark,
             pageCapHit,
             pageMetadata,
           };
@@ -309,6 +371,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
       pagesScanned += 1;
       listed += pageSummary.rowCount;
       detailsFetched += pageSummary.pageDetails;
+      skippedByWatermark += pageSummary.pageSkippedWatermark;
       supportMatched += pageSummary.pageSupport;
       ignoredNonSupport += pageSummary.pageIgnored;
       metadata.push(...pageSummary.pageMetadata);
@@ -377,6 +440,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
     return {
       listed,
       detailsFetched,
+      skippedByWatermark,
       supportMatched,
       ignoredNonSupport,
       inserted,

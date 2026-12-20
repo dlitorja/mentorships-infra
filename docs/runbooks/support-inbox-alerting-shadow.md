@@ -16,8 +16,11 @@
   `GET /emails/receiving/<id>` using existing Vercel server env
   `RESEND_RECEIVING_API_KEY` (no send/mark-read/inbox mutation endpoints).
   Bounded to 5 list pages and 50 detail fetches per poll; transient 429/5xx and
-  network/timeout retried once, permanent failures fail closed and Inngest
-  retries the step. No `to` filter is sent to the list call because forwarded
+  network/timeout retried up to 3 total attempts with bounded backoff (honors
+  numeric `Retry-After` on 429 up to 1s), permanent failures fail closed and
+  Inngest retries the step. Rows whose list `created_at` is older than the
+  persisted watermark skip the detail fetch (no-op replay still handled by
+  Convex email-ID dedupe at the boundary). No `to` filter is sent to the list call because forwarded
   mail can rewrite the outer recipient; the local predicate accepts support@
   only:
   - case-insensitive `to` recipient equal to `support@huckleberry.art`, or
