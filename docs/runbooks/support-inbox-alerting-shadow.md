@@ -84,7 +84,9 @@
     20 before checking reservations: delivered/cooldown/in-flight groups are
     skipped first, and the per-run allowance (20 attempts) applies to pending
     alerts so groups beyond the first 20 are selected on later polls without
-    starvation or duplicate alerts.
+    starvation or duplicate alerts. Existing failed alert rows are retried
+    before new reservations so a full hourly cap cannot strand a retry behind a
+    newer message.
   - Daily Muse digest uses a persisted `lastDigestWindowEnd` cutoff and selects
     rows by ingestion time (`firstSeenAt`) since that cutoff, so late-arriving
     mail ingested after a digest query is included next time without gaps. The

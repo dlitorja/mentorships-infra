@@ -1020,7 +1020,8 @@ async function deliverSupportInboxUrgentGroups(
       recentByEntity.set(row.entityId, row);
     }
   }
-  const pendingGroups: SupportInboxDigestGroup[] = [];
+  const retryGroups: SupportInboxDigestGroup[] = [];
+  const newGroups: SupportInboxDigestGroup[] = [];
   for (const group of input.urgentGroups) {
     const recent = recentByEntity.get(group.groupKey);
     if (recent && !recent.resolved) {
@@ -1035,9 +1036,14 @@ async function deliverSupportInboxUrgentGroups(
         summary.deduped += 1;
         continue;
       }
+      retryGroups.push(group);
+      continue;
     }
-    pendingGroups.push(group);
+    newGroups.push(group);
   }
+  // Retry already-recorded failed alerts before new alerts so an hourly cap
+  // cannot strand a retry behind a newer message.
+  const pendingGroups = [...retryGroups, ...newGroups];
   for (let index = 0; index < pendingGroups.length; index += 1) {
     // Per-run allowance counts only pending attempts (delivered/cooldown/
     // in-flight groups were filtered before this loop), so later groups drain

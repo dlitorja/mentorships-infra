@@ -933,6 +933,92 @@ describe("support inbox gated digest + urgent Discord + Muse seam", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  test("failed urgent alert retries ahead of newer arrivals when hourly cap is full", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      urgent: "true",
+      discord: "https://discord.example/webhook",
+    });
+    const requests: Array<Record<string, unknown>> = [];
+    let fetchCalls = 0;
+    const fetchMock = vi.fn(
+      async (_input: string | URL | Request, init?: RequestInit) => {
+        fetchCalls += 1;
+        if (typeof init?.body === "string") {
+          requests.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
+        return new Response(null, { status: fetchCalls === 1 ? 500 : 204 });
+      }
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const now = Date.now();
+    await seedState(t, now - SUPPORT_INBOX_SHADOW_MS - 60_000);
+    for (let index = 0; index < 10; index += 1) {
+      await seedMessage(t, {
+        emailIdHash: (index + 1).toString(16).padStart(64, "0"),
+        groupKey: (index + 1).toString(16).padStart(64, "0"),
+        sender: `urgent${index}@example.test`,
+        subject: `Urgent issue ${index}`,
+        receivedAt: now - 1_000 - index,
+        priority: "P1",
+        urgent: true,
+        signalCode: "outage",
+      });
+    }
+    const first = (await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    )) as {
+      urgent: { attempted: number; sent: number; failed: number };
+    };
+    expect(first.urgent).toMatchObject({
+      attempted: 10,
+      sent: 9,
+      failed: 1,
+    });
+    expect(fetchCalls).toBe(10);
+
+    // A newer urgent message arrives while the failed alert still needs retry.
+    await seedMessage(t, {
+      emailIdHash: "b".repeat(64),
+      groupKey: "b".repeat(64),
+      sender: "urgent-new@example.test",
+      subject: "Newer urgent issue",
+      receivedAt: now - 1,
+      priority: "P1",
+      urgent: true,
+      signalCode: "outage",
+    });
+    const second = (await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    )) as {
+      urgent: {
+        attempted: number;
+        sent: number;
+        failed: number;
+        capped: number;
+        deduped: number;
+      };
+    };
+    expect(second.urgent).toMatchObject({
+      attempted: 1,
+      sent: 1,
+      failed: 0,
+      capped: 1,
+      deduped: 9,
+    });
+    expect(fetchCalls).toBe(11);
+    expect(String(requests[requests.length - 1]?.content)).toContain(
+      "urgent0@example.test"
+    );
+    const alertRows = await t.run(async (ctx) =>
+      ctx.db.query("opsAlerts").collect()
+    );
+    expect(alertRows).toHaveLength(10);
+    expect(alertRows.every((row) => row.delivered)).toBe(true);
+  });
+
   test("late mail ingested after the previous digest cutoff is included in the next digest", async () => {
     const t = convexTest(schema, modules);
     setDigestEnv({
