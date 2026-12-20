@@ -89,14 +89,13 @@ export type RecordingHealthCandidate = {
 };
 
 export type RecordingHealthCandidateExclusions = {
-  totalSessions: number;
+  scannedRows: number;
   deleted: number;
   transferNotReady: number;
   missingOrInvalidKey: number;
   cleanupNotDone: number;
   missingOrNonPositiveDuration: number;
   missingArtifact: number;
-  expiredPast: number;
   outsideBackfillWindow: number;
 };
 
@@ -106,6 +105,8 @@ export type RecordingHealthCandidateResponse = {
   backfillWindowMs: number;
   candidates: RecordingHealthCandidate[];
   excluded: RecordingHealthCandidateExclusions;
+  truncated: boolean;
+  expiryHandling: string;
 };
 
 export type RecordingHealthDayContext = {
@@ -115,6 +116,8 @@ export type RecordingHealthDayContext = {
   dayEnd: number;
   dailyCheckCount: number;
   checkedIdempotencyKeys: string[];
+  previouslyCheckedKeyHashes: string[];
+  historyTruncated: boolean;
 };
 
 export type SanitizedRecordingHealthCheck = {
@@ -241,18 +244,25 @@ export function isNewRecordingCandidate(
 
 /**
  * Deterministic ordering: newly ready recordings first (approved new
- * priority), then oldest readyAt (FIFO), shorter duration, then key hash.
+ * priority); within a priority group, never-checked recordings ahead of
+ * previously checked repeats so catchup drains the 30-day backlog, then
+ * oldest readyAt (FIFO), shorter duration, then key hash.
  */
 export function sortRecordingHealthCandidates(
   candidates: readonly RecordingHealthCandidate[],
-  now: number
+  now: number,
+  previouslyCheckedKeyHashes: Iterable<string> = []
 ): RecordingHealthCandidate[] {
+  const checkedHistory = new Set(previouslyCheckedKeyHashes);
   return candidates
     .slice()
     .sort((a, b) => {
       const aNew = isNewRecordingCandidate(a, now);
       const bNew = isNewRecordingCandidate(b, now);
       if (aNew !== bNew) return aNew ? -1 : 1;
+      const aEverChecked = checkedHistory.has(a.recordingKeyHash);
+      const bEverChecked = checkedHistory.has(b.recordingKeyHash);
+      if (aEverChecked !== bEverChecked) return aEverChecked ? 1 : -1;
       if (a.readyAt !== b.readyAt) return a.readyAt - b.readyAt;
       if (a.recordingDurationSeconds !== b.recordingDurationSeconds) {
         return a.recordingDurationSeconds - b.recordingDurationSeconds;
@@ -270,6 +280,7 @@ export type RecordingHealthSweepPlanInput = {
   now: number;
   dailyCheckCount: number;
   existingIdempotencyKeys: Iterable<string>;
+  previouslyCheckedKeyHashes?: Iterable<string>;
   maxPerSweep?: number;
   maxPerDay?: number;
 };
@@ -288,6 +299,8 @@ export type RecordingHealthSweepPlan = {
   skippedNotNew: number;
   dailyCapReached: boolean;
   sweepCapReached: boolean;
+  neverCheckedSelected: number;
+  previouslyCheckedSelected: number;
   selected: RecordingHealthCandidate[];
   deferred: RecordingHealthCandidate[];
 };
@@ -326,7 +339,13 @@ export function planRecordingHealthSweep(
     eligible.push(candidate);
   }
 
-  const sorted = sortRecordingHealthCandidates(eligible, input.now);
+  const previouslyCheckedKeyHashes = input.previouslyCheckedKeyHashes ?? [];
+  const checkedHistory = new Set(previouslyCheckedKeyHashes);
+  const sorted = sortRecordingHealthCandidates(
+    eligible,
+    input.now,
+    previouslyCheckedKeyHashes
+  );
   const dailyCheckCount =
     Number.isFinite(input.dailyCheckCount) && input.dailyCheckCount > 0
       ? Math.trunc(input.dailyCheckCount)
@@ -349,6 +368,12 @@ export function planRecordingHealthSweep(
     skippedNotNew,
     dailyCapReached: remainingDaily <= 0,
     sweepCapReached: deferred.length > 0,
+    neverCheckedSelected: selected.filter(
+      (candidate) => !checkedHistory.has(candidate.recordingKeyHash)
+    ).length,
+    previouslyCheckedSelected: selected.filter((candidate) =>
+      checkedHistory.has(candidate.recordingKeyHash)
+    ).length,
     selected,
     deferred,
   };
@@ -376,37 +401,70 @@ export function chunkRecordingHealthCandidates(
   return batches;
 }
 
-const INFRA_FAILURE_PATTERNS: Array<{
-  id: string;
-  reason: RegExp;
-}> = [
-  { id: "b2_object_exists", reason: /\bB2 HEAD failed\b/i },
-  { id: "playback_signed_url", reason: /\bsigned playback URL failed\b/i },
-  {
-    id: "playback_range",
-    reason: /\b(range request failed|timed out|network_error|HTTP 5\d\d)\b/i,
-  },
-  {
-    id: "temp_copy_download",
-    reason: /\b(failed|timed out|network_error|HTTP 5\d\d)\b/i,
-  },
-  { id: "ffprobe_container", reason: /\bFFprobe failed\b/i },
-  { id: "temp_cleanup", reason: /\bcleanup failed\b/i },
-  { id: "task_execution", reason: /.*/ },
-];
+const TRANSIENT_TOOL_ERROR_PATTERN =
+  /\b(?:timed out|timeout|ENOENT|EACCES|EPERM|ENOSPC|EMFILE|EAGAIN|ECONNRESET|ETIMEDOUT)\b|spawn .*(?:ENOENT|EACCES|EPERM)/i;
+
+function isInfrastructureFailureCheck(
+  check: Pick<SanitizedRecordingHealthCheck, "id" | "outcome" | "reason">
+): boolean {
+  if (check.outcome !== "fail") return false;
+  const id = sanitizeRecordingHealthCheckId(check.id);
+  const reason = check.reason;
+  switch (id) {
+    case "b2_object_exists":
+      return /B2 HEAD failed/i.test(reason);
+    case "playback_signed_url":
+      return /signed playback URL failed/i.test(reason);
+    case "playback_range":
+      return /range request failed/i.test(reason);
+    case "temp_copy_download":
+      return (
+        /temporary copy download failed/i.test(reason) &&
+        /(?:timed out|HTTP 5\d\d|network|fetch failed|ECONN|ETIMEDOUT)/i.test(
+          reason
+        )
+      );
+    case "ffprobe_container":
+      // Broken/corrupt media (e.g. "moov atom not found") is a content
+      // failure, not a tooling outage. Only timeout/spawn/tool errors count.
+      return (
+        /FFprobe failed/i.test(reason) &&
+        TRANSIENT_TOOL_ERROR_PATTERN.test(reason)
+      );
+    case "decode_samples":
+    case "audio_silence":
+    case "audio_clipping":
+    case "video_black":
+    case "video_frozen":
+      return (
+        /(?:analysis|decode) failed|decode failed at/i.test(reason) &&
+        TRANSIENT_TOOL_ERROR_PATTERN.test(reason)
+      );
+    case "temp_cleanup":
+      return /cleanup failed/i.test(reason);
+    case "task_execution":
+      return true;
+    default:
+      return false;
+  }
+}
 
 export function isRecordingHealthInfrastructureFailure(result: {
   checks: Array<Pick<SanitizedRecordingHealthCheck, "id" | "outcome" | "reason">>;
 }): boolean {
-  return result.checks.some(
-    (check) =>
-      check.outcome === "fail" &&
-      INFRA_FAILURE_PATTERNS.some(
-        (pattern) =>
-          pattern.id === sanitizeRecordingHealthCheckId(check.id) &&
-          pattern.reason.test(check.reason)
-      )
-  );
+  return result.checks.some(isInfrastructureFailureCheck);
+}
+
+export function shouldRetryRecordingHealthResult(input: {
+  result: Pick<RecordingHealthResult, "checks">;
+  attemptNumber: number;
+  maxAttempts: number;
+}): boolean {
+  if (!finitePositive(input.attemptNumber) || !finitePositive(input.maxAttempts)) {
+    return false;
+  }
+  if (input.attemptNumber >= input.maxAttempts) return false;
+  return input.result.checks.some(isInfrastructureFailureCheck);
 }
 
 export function failureSignatureForRecordingHealth(result: {
@@ -614,10 +672,14 @@ export type RecordingHealthSweepSummary = {
     backfillWindowMs: number;
     totalCandidatesReturned: number;
     excluded: RecordingHealthCandidateExclusions;
+    truncated: boolean;
+    expiryHandling: string;
   };
   dailyContext: {
     dailyCheckCount: number;
     existingIdempotencyKeyCount: number;
+    previouslyCheckedKeyHashCount: number;
+    previouslyCheckedHistoryTruncated: boolean;
     maxPerDay: number;
     remainingDaily: number;
   };
@@ -632,6 +694,8 @@ export type RecordingHealthSweepSummary = {
     skippedNotNew: number;
     dailyCapReached: boolean;
     sweepCapReached: boolean;
+    neverCheckedSelected: number;
+    previouslyCheckedSelected: number;
     selected: SafeRecordingHealthCandidateSummary[];
   };
   processedCount: number;
@@ -684,6 +748,7 @@ export async function runRecordingHealthSweep(
     now: deps.now,
     dailyCheckCount: dayContext.dailyCheckCount,
     existingIdempotencyKeys: dayContext.checkedIdempotencyKeys,
+    previouslyCheckedKeyHashes: dayContext.previouslyCheckedKeyHashes,
   });
 
   const summary: RecordingHealthSweepSummary = {
@@ -697,10 +762,15 @@ export async function runRecordingHealthSweep(
       backfillWindowMs: candidateResponse.backfillWindowMs,
       totalCandidatesReturned: candidateResponse.candidates.length,
       excluded: candidateResponse.excluded,
+      truncated: candidateResponse.truncated,
+      expiryHandling: candidateResponse.expiryHandling,
     },
     dailyContext: {
       dailyCheckCount: dayContext.dailyCheckCount,
       existingIdempotencyKeyCount: dayContext.checkedIdempotencyKeys.length,
+      previouslyCheckedKeyHashCount:
+        dayContext.previouslyCheckedKeyHashes.length,
+      previouslyCheckedHistoryTruncated: dayContext.historyTruncated,
       maxPerDay: plan.maxPerDay,
       remainingDaily: plan.remainingDaily,
     },
@@ -715,6 +785,8 @@ export async function runRecordingHealthSweep(
       skippedNotNew: plan.skippedNotNew,
       dailyCapReached: plan.dailyCapReached,
       sweepCapReached: plan.sweepCapReached,
+      neverCheckedSelected: plan.neverCheckedSelected,
+      previouslyCheckedSelected: plan.previouslyCheckedSelected,
       selected: plan.selected.map(safeCandidateSummary),
     },
     processedCount: 0,
@@ -738,6 +810,8 @@ export async function runRecordingHealthSweep(
       day,
       selected: plan.selected.length,
       deferred: plan.deferred.length,
+      neverCheckedSelected: plan.neverCheckedSelected,
+      previouslyCheckedSelected: plan.previouslyCheckedSelected,
       skippedAlreadyCheckedToday: plan.skippedAlreadyCheckedToday,
       skippedNotNew: plan.skippedNotNew,
       dailyCapReached: plan.dailyCapReached,

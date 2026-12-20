@@ -95,16 +95,18 @@ async function main(): Promise<void> {
       backfillWindowMs: 30 * DAY,
       candidates,
       excluded: {
-        totalSessions: candidates.length,
+        scannedRows: candidates.length,
         deleted: 0,
         transferNotReady: 0,
         missingOrInvalidKey: 0,
         cleanupNotDone: 0,
         missingOrNonPositiveDuration: 0,
         missingArtifact: 0,
-        expiredPast: 0,
         outsideBackfillWindow: 0,
       },
+      truncated: false,
+      expiryHandling:
+        "synthetic future-expiry index fixture; no media access during selection",
     }),
     fetchDayContext: async () => ({
       generatedAt: NOW,
@@ -113,6 +115,8 @@ async function main(): Promise<void> {
       dayEnd: NOW - (NOW % DAY) + DAY,
       dailyCheckCount: 0,
       checkedIdempotencyKeys: [],
+      previouslyCheckedKeyHashes: [],
+      historyTruncated: false,
     }),
     runBatch: async (batch) => {
       runBatchCalls += 1;
@@ -264,6 +268,8 @@ async function main(): Promise<void> {
     catchupPath: {
       selected: catchupPlan.selected.length,
       deferred: catchupPlan.deferred.length,
+      neverCheckedSelected: catchupPlan.neverCheckedSelected,
+      previouslyCheckedSelected: catchupPlan.previouslyCheckedSelected,
       maxConcurrent: 2,
       batchCount: batches.length,
       batchSizes: batches.map((batch) => batch.length),

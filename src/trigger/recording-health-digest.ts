@@ -1,5 +1,8 @@
 import { logger, task } from "@trigger.dev/sdk";
-import { triggerRecordingHealthDigestRun } from "./lib/recording-health-convex-client";
+import {
+  triggerRecordingHealthDigestRun,
+  type RecordingHealthDigestRunResponse,
+} from "./lib/recording-health-convex-client";
 import { RECORDING_HEALTH_CHECK_RETRY } from "./lib/recording-health-scheduling";
 
 /**
@@ -23,11 +26,16 @@ export const recordingHealthDigest = task({
   retry: RECORDING_HEALTH_CHECK_RETRY,
   concurrency: { total: 1 },
   maxDuration: 300,
-  run: async (): Promise<unknown> => {
+  run: async (): Promise<RecordingHealthDigestRunResponse> => {
     logger.info("Starting recording health ops digest run");
     const result = await triggerRecordingHealthDigestRun();
     logger.info("Recording health ops digest run finished", {
-      resultType: typeof result === "object" && result !== null ? "object" : typeof result,
+      skipped: result.skipped,
+      counts: result.counts,
+      digestDelivered: result.digest.delivered,
+      hardFailureGate: result.hardFailureGate,
+      hardFailuresSent: result.hardFailures.sent,
+      hardFailuresHeldDuringShadow: result.hardFailures.heldDuringShadow,
     });
     return result;
   },

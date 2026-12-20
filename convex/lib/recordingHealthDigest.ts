@@ -72,42 +72,64 @@ export function failureSignatureForRecordingHealth(result: {
   return failedIds.length > 0 ? failedIds.join("+") : "unknown";
 }
 
-const INFRA_FAILURE_ID_PATTERNS: Array<{
-  id: string;
-  reason: RegExp;
-}> = [
-  { id: "b2_object_exists", reason: /\bB2 HEAD failed\b/i },
-  { id: "playback_signed_url", reason: /\bsigned playback URL failed\b/i },
-  {
-    id: "playback_range",
-    reason: /\b(range request failed|timed out|network_error|HTTP 5\d\d)\b/i,
-  },
-  {
-    id: "temp_copy_download",
-    reason: /\b(failed|timed out|network_error|HTTP 5\d\d)\b/i,
-  },
-  { id: "ffprobe_container", reason: /\bFFprobe failed\b/i },
-  { id: "temp_cleanup", reason: /\bcleanup failed\b/i },
-  { id: "task_execution", reason: /.*/ },
-];
+const TRANSIENT_TOOL_ERROR_PATTERN =
+  /\b(?:timed out|timeout|ENOENT|EACCES|EPERM|ENOSPC|EMFILE|EAGAIN|ECONNRESET|ETIMEDOUT)\b|spawn .*(?:ENOENT|EACCES|EPERM)/i;
+
+function isInfrastructureFailureCheck(
+  check: StoredRecordingHealthCheck
+): boolean {
+  if (check.outcome !== "fail") return false;
+  const id = sanitizeRecordingHealthCheckId(check.id);
+  const reason = check.reason;
+  switch (id) {
+    case "b2_object_exists":
+      return /B2 HEAD failed/i.test(reason);
+    case "playback_signed_url":
+      return /signed playback URL failed/i.test(reason);
+    case "playback_range":
+      return /range request failed/i.test(reason);
+    case "temp_copy_download":
+      return (
+        /temporary copy download failed/i.test(reason) &&
+        /(?:timed out|HTTP 5\d\d|network|fetch failed|ECONN|ETIMEDOUT)/i.test(
+          reason
+        )
+      );
+    case "ffprobe_container":
+      // Broken/corrupt media (e.g. "moov atom not found") is a content
+      // failure, not a tooling outage. Only timeout/spawn/tool errors count.
+      return (
+        /FFprobe failed/i.test(reason) &&
+        TRANSIENT_TOOL_ERROR_PATTERN.test(reason)
+      );
+    case "decode_samples":
+    case "audio_silence":
+    case "audio_clipping":
+    case "video_black":
+    case "video_frozen":
+      return (
+        /(?:analysis|decode) failed|decode failed at/i.test(reason) &&
+        TRANSIENT_TOOL_ERROR_PATTERN.test(reason)
+      );
+    case "temp_cleanup":
+      return /cleanup failed/i.test(reason);
+    case "task_execution":
+      return true;
+    default:
+      return false;
+  }
+}
 
 /**
  * Classify failures that indicate infrastructure/tooling problems rather than
  * a specific bad recording (e.g. Step74's content-level audio_silence failure
- * is NOT infrastructure). Used by the systemic circuit breaker.
+ * or a truncated MP4 FFprobe parse failure are NOT infrastructure). Used by
+ * the systemic circuit breaker.
  */
 export function isRecordingHealthInfrastructureFailure(result: {
   checks: StoredRecordingHealthCheck[];
 }): boolean {
-  return result.checks.some(
-    (check) =>
-      check.outcome === "fail" &&
-      INFRA_FAILURE_ID_PATTERNS.some(
-        (pattern) =>
-          pattern.id === sanitizeRecordingHealthCheckId(check.id) &&
-          pattern.reason.test(check.reason)
-      )
-  );
+  return result.checks.some(isInfrastructureFailureCheck);
 }
 
 function formatCheckSummary(

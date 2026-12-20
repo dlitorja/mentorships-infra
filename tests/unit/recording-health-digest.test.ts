@@ -278,10 +278,33 @@ describe("recording-health sanitizer and failure signatures", () => {
         },
       ],
     };
+    const corruptMedia = {
+      checks: [
+        {
+          id: "ffprobe_container",
+          outcome: "fail" as const,
+          reason:
+            "FFprobe failed: [mov,mp4,m4a,3gp,3g2,mj2] moov atom not found",
+        },
+      ],
+    };
+    const toolTimeout = {
+      checks: [
+        {
+          id: "ffprobe_container",
+          outcome: "fail" as const,
+          reason: "FFprobe failed: /usr/bin/ffprobe timed out after 60000ms",
+        },
+      ],
+    };
     expect(isRecordingHealthInfrastructureFailure(infra)).toBe(true);
     expect(triggerIsInfrastructureFailure(infra)).toBe(true);
     expect(isRecordingHealthInfrastructureFailure(content)).toBe(false);
     expect(triggerIsInfrastructureFailure(content)).toBe(false);
+    expect(isRecordingHealthInfrastructureFailure(corruptMedia)).toBe(false);
+    expect(triggerIsInfrastructureFailure(corruptMedia)).toBe(false);
+    expect(isRecordingHealthInfrastructureFailure(toolTimeout)).toBe(true);
+    expect(triggerIsInfrastructureFailure(toolTimeout)).toBe(true);
     expect(
       failureSignatureForRecordingHealth({
         checks: [

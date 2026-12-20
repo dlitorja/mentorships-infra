@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import {
   RECORDING_HEALTH_BACKFILL_DAYS,
@@ -40,6 +41,13 @@ import {
 const DAY_CONTEXT_TAKE_LIMIT = 200;
 const PURGE_BATCH_DEFAULT = 200;
 const PURGE_BATCH_MAX = 500;
+const CANDIDATE_PAGE_SIZE = 100;
+const CANDIDATE_MAX_PAGES = 50;
+const HISTORY_PAGE_SIZE = 200;
+const HISTORY_MAX_PAGES = 20;
+const MAX_STORED_CHECKS = 50;
+const EXPIRY_HANDLING =
+  "Indexed by_recordingExpiresAt range recordingExpiresAt >= now; expired-past and missing-expiry rows are excluded from selection. No media access during selection.";
 
 function finitePositive(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -77,14 +85,13 @@ export type RecordingHealthCandidate = {
 };
 
 export type RecordingHealthCandidateExclusions = {
-  totalSessions: number;
+  scannedRows: number;
   deleted: number;
   transferNotReady: number;
   missingOrInvalidKey: number;
   cleanupNotDone: number;
   missingOrNonPositiveDuration: number;
   missingArtifact: number;
-  expiredPast: number;
   outsideBackfillWindow: number;
 };
 
@@ -94,6 +101,63 @@ export type RecordingHealthCandidateResponse = {
   backfillWindowMs: number;
   candidates: RecordingHealthCandidate[];
   excluded: RecordingHealthCandidateExclusions;
+  truncated: boolean;
+  expiryHandling: string;
+};
+
+export type RecordingHealthSessionMetadata = {
+  sessionId: string;
+  recordingUrl?: string;
+  recordingTransferStatus?: string;
+  recordingExpiresAt?: number;
+  recordingDurationSeconds?: number;
+  recordingDailyCleanupStatus?: string;
+  recordingDailyCleanupUpdatedAt?: number;
+};
+
+export type RecordingHealthDayContextResponse = {
+  generatedAt: number;
+  day: string;
+  dayStart: number;
+  dayEnd: number;
+  dailyCheckCount: number;
+  checkedIdempotencyKeys: string[];
+  previouslyCheckedKeyHashes: string[];
+  historyTruncated: boolean;
+};
+
+export type RecordingHealthStoredResultView = {
+  sessionIdRef: string;
+  recordingKeyHash: string;
+  sweepPath: "new" | "catchup";
+  idempotencyKey: string;
+  status: StoredHealthStatus;
+  checks: StoredRecordingHealthCheck[];
+  checkedAt: number;
+  recordedAt: number;
+  retainUntil: number;
+  infrastructureFailure: boolean;
+  deploymentVersion?: string;
+};
+
+export type RecordingHealthRolloutStateResponse = {
+  key: string;
+  shadowStartedAt: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type InsertRecordingHealthResultResponse = {
+  inserted: boolean;
+  id: Id<"recordingHealthResults">;
+  recordedAt: number;
+  retainUntil: number;
+};
+
+export type PurgeExpiredRecordingHealthResultsResponse = {
+  purged: number;
+  scheduledMore: boolean;
+  now: number;
 };
 
 function recordingReadyAt(session: {
@@ -125,91 +189,101 @@ export const listEligibleRecordingHealthCandidates = internalQuery({
   handler: async (ctx, args): Promise<RecordingHealthCandidateResponse> => {
     const now = normalizeNow(args.now);
     const since = now - RECORDING_HEALTH_BACKFILL_WINDOW_MS;
-    // Mirrors the existing hourly recording drift audits: scan session
-    // metadata rows read-only and derive the bounded eligible candidate set.
-    const sessions = await ctx.db.query("sessions").collect();
 
     const excluded: RecordingHealthCandidateExclusions = {
-      totalSessions: sessions.length,
+      scannedRows: 0,
       deleted: 0,
       transferNotReady: 0,
       missingOrInvalidKey: 0,
       cleanupNotDone: 0,
       missingOrNonPositiveDuration: 0,
       missingArtifact: 0,
-      expiredPast: 0,
       outsideBackfillWindow: 0,
     };
     const candidates: RecordingHealthCandidate[] = [];
+    let cursor: string | null = null;
+    let truncated = false;
 
-    for (const session of sessions) {
-      if (session.deletedAt !== undefined) {
-        excluded.deleted += 1;
-        continue;
-      }
-      if (session.recordingTransferStatus !== "ready") {
-        excluded.transferNotReady += 1;
-        continue;
-      }
-      const recordingKey = session.recordingUrl;
-      if (
-        typeof recordingKey !== "string" ||
-        !recordingKey.startsWith("recordings/") ||
-        !recordingKey.toLowerCase().endsWith(".mp4")
-      ) {
-        excluded.missingOrInvalidKey += 1;
-        continue;
-      }
-      if (session.recordingDailyCleanupStatus !== "done") {
-        excluded.cleanupNotDone += 1;
-        continue;
-      }
-      const duration = session.recordingDurationSeconds;
-      if (!finitePositive(duration)) {
-        excluded.missingOrNonPositiveDuration += 1;
-        continue;
-      }
-      if (session.hasRecordingArtifact !== true) {
-        excluded.missingArtifact += 1;
-        continue;
-      }
-      if (
-        typeof session.recordingExpiresAt === "number" &&
-        Number.isFinite(session.recordingExpiresAt) &&
-        session.recordingExpiresAt <= now
-      ) {
-        excluded.expiredPast += 1;
-        continue;
-      }
-      const readyAt = recordingReadyAt(session);
-      if (!Number.isFinite(readyAt) || readyAt < since || readyAt > now) {
-        excluded.outsideBackfillWindow += 1;
-        continue;
+    for (let pageIndex = 0; pageIndex < CANDIDATE_MAX_PAGES; pageIndex += 1) {
+      const page = await ctx.db
+        .query("sessions")
+        .withIndex("by_recordingExpiresAt", (q) =>
+          q.gte("recordingExpiresAt", now)
+        )
+        .paginate({ cursor, numItems: CANDIDATE_PAGE_SIZE });
+
+      for (const session of page.page) {
+        excluded.scannedRows += 1;
+        if (session.deletedAt !== undefined) {
+          excluded.deleted += 1;
+          continue;
+        }
+        if (session.recordingTransferStatus !== "ready") {
+          excluded.transferNotReady += 1;
+          continue;
+        }
+        const recordingKey = session.recordingUrl;
+        if (
+          typeof recordingKey !== "string" ||
+          !recordingKey.startsWith("recordings/") ||
+          !recordingKey.toLowerCase().endsWith(".mp4")
+        ) {
+          excluded.missingOrInvalidKey += 1;
+          continue;
+        }
+        if (session.recordingDailyCleanupStatus !== "done") {
+          excluded.cleanupNotDone += 1;
+          continue;
+        }
+        const duration = session.recordingDurationSeconds;
+        if (!finitePositive(duration)) {
+          excluded.missingOrNonPositiveDuration += 1;
+          continue;
+        }
+        if (session.hasRecordingArtifact !== true) {
+          excluded.missingArtifact += 1;
+          continue;
+        }
+        const readyAt = recordingReadyAt(session);
+        if (!Number.isFinite(readyAt) || readyAt < since || readyAt > now) {
+          excluded.outsideBackfillWindow += 1;
+          continue;
+        }
+
+        const sessionIdText = String(session._id);
+        const [keyHashHex, sessionHashHex] = await Promise.all([
+          sha256Hex(recordingKey),
+          sha256Hex(sessionIdText),
+        ]);
+
+        candidates.push({
+          sessionId: sessionIdText,
+          sessionIdRef: `sha256:${sessionHashHex.slice(0, 16)}`,
+          recordingKeyHash: `sha256:${keyHashHex}`,
+          readyAt,
+          recordingDurationSeconds: duration,
+          recordingExpiresAt:
+            typeof session.recordingExpiresAt === "number" &&
+            Number.isFinite(session.recordingExpiresAt)
+              ? session.recordingExpiresAt
+              : null,
+          recordingTransferUpdatedAt:
+            typeof session.recordingTransferUpdatedAt === "number" &&
+            Number.isFinite(session.recordingTransferUpdatedAt)
+              ? session.recordingTransferUpdatedAt
+              : null,
+        });
       }
 
-      const sessionIdText = String(session._id);
-      const [keyHashHex, sessionHashHex] = await Promise.all([
-        sha256Hex(recordingKey),
-        sha256Hex(sessionIdText),
-      ]);
-
-      candidates.push({
-        sessionId: sessionIdText,
-        sessionIdRef: `sha256:${sessionHashHex.slice(0, 16)}`,
-        recordingKeyHash: `sha256:${keyHashHex}`,
-        readyAt,
-        recordingDurationSeconds: duration,
-        recordingExpiresAt:
-          typeof session.recordingExpiresAt === "number" &&
-          Number.isFinite(session.recordingExpiresAt)
-            ? session.recordingExpiresAt
-            : null,
-        recordingTransferUpdatedAt:
-          typeof session.recordingTransferUpdatedAt === "number" &&
-          Number.isFinite(session.recordingTransferUpdatedAt)
-            ? session.recordingTransferUpdatedAt
-            : null,
-      });
+      if (page.isDone) {
+        cursor = null;
+        break;
+      }
+      if (!page.continueCursor) break;
+      cursor = page.continueCursor;
+      if (pageIndex === CANDIDATE_MAX_PAGES - 1) {
+        truncated = true;
+      }
     }
 
     return {
@@ -218,6 +292,8 @@ export const listEligibleRecordingHealthCandidates = internalQuery({
       backfillWindowMs: RECORDING_HEALTH_BACKFILL_WINDOW_MS,
       candidates,
       excluded,
+      truncated,
+      expiryHandling: EXPIRY_HANDLING,
     };
   },
 });
@@ -230,7 +306,10 @@ export const listEligibleRecordingHealthCandidates = internalQuery({
  */
 export const getRecordingHealthSessionMetadata = internalQuery({
   args: { sessionId: v.id("sessions") },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<RecordingHealthSessionMetadata | null> => {
     const session = await ctx.db.get(args.sessionId);
     if (!session) return null;
     return {
@@ -247,11 +326,15 @@ export const getRecordingHealthSessionMetadata = internalQuery({
 
 /**
  * Current-UTC-day context for daily cap enforcement + per-candidate idempotency
- * skipping (the planner also deduplicates; this is the persisted source).
+ * skipping, plus historical checked key hashes within the 30-day backfill
+ * window so catchup puts never-checked recordings ahead of daily repeats.
  */
 export const getRecordingHealthDayContext = internalQuery({
   args: { now: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<RecordingHealthDayContextResponse> => {
     const now = normalizeNow(args.now);
     const dayStart = startOfUtcDayForRecordingHealth(now);
     const rows = await ctx.db
@@ -260,6 +343,36 @@ export const getRecordingHealthDayContext = internalQuery({
         q.gte("recordedAt", dayStart).lte("recordedAt", now)
       )
       .take(DAY_CONTEXT_TAKE_LIMIT);
+
+    const historySince = now - RECORDING_HEALTH_BACKFILL_WINDOW_MS;
+    const historyKeys = new Set<string>();
+    let historyCursor: string | null = null;
+    let historyTruncated = false;
+    for (
+      let pageIndex = 0;
+      pageIndex < HISTORY_MAX_PAGES;
+      pageIndex += 1
+    ) {
+      const page = await ctx.db
+        .query("recordingHealthResults")
+        .withIndex("by_recordedAt", (q) =>
+          q.gte("recordedAt", historySince).lte("recordedAt", now)
+        )
+        .paginate({ cursor: historyCursor, numItems: HISTORY_PAGE_SIZE });
+      for (const row of page.page) {
+        historyKeys.add(row.recordingKeyHash);
+      }
+      if (page.isDone) {
+        historyTruncated = false;
+        break;
+      }
+      if (!page.continueCursor) break;
+      historyCursor = page.continueCursor;
+      if (pageIndex === HISTORY_MAX_PAGES - 1) {
+        historyTruncated = true;
+      }
+    }
+
     return {
       generatedAt: now,
       day: utcDayForRecordingHealth(now),
@@ -267,6 +380,8 @@ export const getRecordingHealthDayContext = internalQuery({
       dayEnd: dayStart + 24 * 60 * 60 * 1000,
       dailyCheckCount: rows.length,
       checkedIdempotencyKeys: rows.map((row) => row.idempotencyKey),
+      previouslyCheckedKeyHashes: Array.from(historyKeys),
+      historyTruncated,
     };
   },
 });
@@ -309,7 +424,10 @@ export const insertRecordingHealthResult = internalMutation({
     infrastructureFailure: v.boolean(),
     deploymentVersion: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<InsertRecordingHealthResultResponse> => {
     if (!isRecordingHealthSessionRef(args.sessionIdRef)) {
       throw new Error("Invalid sanitized session reference");
     }
@@ -324,6 +442,11 @@ export const insertRecordingHealthResult = internalMutation({
     }
     if (args.checks.length === 0) {
       throw new Error("At least one sanitized check is required");
+    }
+    if (args.checks.length > MAX_STORED_CHECKS) {
+      throw new Error(
+        `Too many sanitized checks (max ${MAX_STORED_CHECKS})`
+      );
     }
 
     const checks: StoredRecordingHealthCheck[] = args.checks.map((check) => ({
@@ -385,7 +508,10 @@ export const listRecordingHealthResultsForDigest = internalQuery({
     until: v.number(),
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<RecordingHealthStoredResultView[]> => {
     if (
       !Number.isFinite(args.since) ||
       !Number.isFinite(args.until) ||
@@ -426,7 +552,7 @@ const ROLLOUT_STATE_KEY = "default";
 
 export const getRecordingHealthRolloutState = internalQuery({
   args: {},
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<RecordingHealthRolloutStateResponse | null> => {
     const row = await ctx.db
       .query("recordingHealthRolloutState")
       .withIndex("by_key", (q) => q.eq("key", ROLLOUT_STATE_KEY))
@@ -446,9 +572,17 @@ export const getRecordingHealthRolloutState = internalQuery({
  * backdated. Production callers omit `now`; the optional test seam is only
  * reachable through the internal action (the HTTP route passes no args).
  */
+export type EnsureRecordingHealthRolloutStateResponse = {
+  created: boolean;
+  shadowStartedAt: number;
+};
+
 export const ensureRecordingHealthRolloutState = internalMutation({
   args: { now: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<EnsureRecordingHealthRolloutStateResponse> => {
     const existing = await ctx.db
       .query("recordingHealthRolloutState")
       .withIndex("by_key", (q) => q.eq("key", ROLLOUT_STATE_KEY))
@@ -477,7 +611,10 @@ export const purgeExpiredRecordingHealthResults = internalMutation({
     now: v.optional(v.number()),
     batchSize: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<PurgeExpiredRecordingHealthResultsResponse> => {
     const now = normalizeNow(args.now);
     const requestedBatch = finitePositive(args.batchSize)
       ? Math.trunc(args.batchSize)

@@ -277,40 +277,42 @@ describe("recording-health candidate query (read-only, 30d backfill, no hide/not
 
     expect(result.generatedAt).toBe(NOW);
     expect(result.backfillDays).toBe(30);
-    expect(result.candidates).toHaveLength(3);
+    expect(result.truncated).toBe(false);
+    expect(result.expiryHandling).toContain("recordingExpiresAt >= now");
+    expect(result.candidates).toHaveLength(2);
     expect(result.excluded).toEqual({
-      totalSessions: 12,
+      scannedRows: 10,
       deleted: 1,
       transferNotReady: 1,
       missingOrInvalidKey: 1,
       cleanupNotDone: 1,
       missingOrNonPositiveDuration: 1,
       missingArtifact: 1,
-      expiredPast: 1,
       outsideBackfillWindow: 2,
     });
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("recordings/");
     expect(serialized).not.toContain("recordingUrl");
     const recent = result.candidates.find(
-      (candidate) =>
-        candidate.sessionId === ids[0]
+      (candidate) => candidate.sessionId === String(ids[0])
     );
     expect(recent).toBeDefined();
     const expectedKeyHash = `sha256:${await sha256Hex(
       "recordings/eligible-recent/rec.mp4"
     )}`;
     const expectedSessionRef = `sha256:${(
-      await sha256Hex(ids[0])
+      await sha256Hex(String(ids[0]))
     ).slice(0, 16)}`;
     expect(recent?.recordingKeyHash).toBe(expectedKeyHash);
     expect(recent?.sessionIdRef).toBe(expectedSessionRef);
-    // Missing-expiry rows are included (the check reports retention honestly)
-    // rather than being silently hidden; expired-past rows are excluded.
-    expect(
-      result.candidates.some((c) => c.sessionId === ids[2])
-    ).toBe(true);
-    expect(result.candidates.some((c) => c.sessionId === ids[4])).toBe(false);
+    // Expired-past and missing-expiry rows are excluded by the indexed
+    // by_recordingExpiresAt range (reported honestly in expiryHandling).
+    expect(result.candidates.some((c) => c.sessionId === String(ids[2]))).toBe(
+      false
+    );
+    expect(result.candidates.some((c) => c.sessionId === String(ids[4]))).toBe(
+      false
+    );
   });
 
   test("session metadata lookup is read-only and internal-auth gated", async () => {
@@ -357,6 +359,23 @@ describe("recording-health candidate query (read-only, 30d backfill, no hide/not
 
     const session = await t.run(async (ctx) => ctx.db.get(sessionId));
     expect(session?.recordingUrl).toBe("recordings/metadata-session/rec.mp4");
+  });
+
+  test("day context returns 30-day previously checked history for backlog ordering", async () => {
+    const t = convexTest(schema, modules);
+    const hash = `sha256:${"9".repeat(64)}`;
+    await seedStoredResult(t, {
+      recordingKeyHash: hash,
+      idempotencyKey: `recording-health:2026-12-20:${hash}`,
+      recordedAt: NOW - HOUR,
+    });
+    const context = await t.query(
+      internal.recordingHealth.getRecordingHealthDayContext,
+      { now: NOW }
+    );
+    expect(context.previouslyCheckedKeyHashes).toContain(hash);
+    expect(context.historyTruncated).toBe(false);
+    expect(context.dailyCheckCount).toBe(1);
   });
 });
 
@@ -454,6 +473,17 @@ describe("sanitized results storage, idempotency and 180-day retention purge", (
         recordingKeyHash: `sha256:${"d".repeat(64)}`,
       })
     ).rejects.toThrow(/collision/);
+    await expect(
+      t.mutation(internal.recordingHealth.insertRecordingHealthResult, {
+        ...args,
+        checks: Array.from({ length: 51 }, (_, index) => ({
+          id: `check_${index}`,
+          outcome: "pass" as const,
+          reason: "ok",
+        })),
+        status: "pass",
+      })
+    ).rejects.toThrow(/Too many sanitized checks/);
   });
 
   test("purges rows whose retainUntil <= now and keeps fresher rows", async () => {
@@ -1141,6 +1171,63 @@ describe("ops-only digest + 7-day digest-only shadow + Discord hard-failure gati
       )
     );
     expect(hardRows).toHaveLength(30);
+  });
+
+  test("hard-failure alert slots are reserved atomically across overlapping callers", async () => {
+    const t = convexTest(schema, modules);
+    const fixedNow = Date.UTC(2026, 11, 20, 12, 0, 0);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 9; index += 1) {
+        await ctx.db.insert("opsAlerts", {
+          severity: "critical",
+          event: "recording_health.hard_failure",
+          dedupeKey: `seed-hard:${index}`,
+          message: "seeded hard failure",
+          delivered: true,
+          createdAt: fixedNow - 30 * 60 * 1000,
+        });
+      }
+      // Unrelated ops alerts are recent and numerous; the compound
+      // event+createdAt index must ignore them for recording-health caps.
+      for (let index = 0; index < 25; index += 1) {
+        await ctx.db.insert("opsAlerts", {
+          severity: "warning",
+          event: `unrelated.event.${index}`,
+          dedupeKey: `unrelated:${index}`,
+          message: "unrelated alert",
+          delivered: true,
+          createdAt: fixedNow - 10 * 60 * 1000,
+        });
+      }
+    });
+    const results = await Promise.all([
+      t.mutation(
+        internal.recordingHealthDigest.reserveRecordingHealthHardFailureAlert,
+        {
+          now: fixedNow,
+          dedupeKey: "overlap-a",
+          message: "failure a",
+          dedupeWindowMs: DAY,
+        }
+      ),
+      t.mutation(
+        internal.recordingHealthDigest.reserveRecordingHealthHardFailureAlert,
+        {
+          now: fixedNow,
+          dedupeKey: "overlap-b",
+          message: "failure b",
+          dedupeWindowMs: DAY,
+        }
+      ),
+    ]);
+    expect(results.filter((result) => result.recorded && result.slotAdded)).toHaveLength(1);
+    expect(results.filter((result) => result.capped)).toHaveLength(1);
+    const hardRows = await t.run(async (ctx) =>
+      (await ctx.db.query("opsAlerts").collect()).filter(
+        (row) => row.event === "recording_health.hard_failure"
+      )
+    );
+    expect(hardRows).toHaveLength(10);
   });
 
   test("cooldown/dedupe suppresses replay for the same failure within 24h", async () => {

@@ -8,6 +8,7 @@ import { fetchRecordingHealthSessionMetadata } from "./lib/recording-health-conv
 import {
   RECORDING_HEALTH_CHECK_CONCURRENCY,
   RECORDING_HEALTH_CHECK_RETRY,
+  shouldRetryRecordingHealthResult,
   shouldUseLegacyFailureAlertSender,
   type RecordingHealthMetadataSource,
 } from "./lib/recording-health-scheduling";
@@ -56,7 +57,10 @@ export const recordingHealthCheck = task({
   retry: RECORDING_HEALTH_CHECK_RETRY,
   concurrency: RECORDING_HEALTH_CHECK_CONCURRENCY,
   maxDuration: 3600,
-  run: async (payload: RecordingHealthPayload): Promise<RecordingHealthResult> => {
+  run: async (
+    payload: RecordingHealthPayload,
+    { ctx }
+  ): Promise<RecordingHealthResult> => {
     const metadataSource = payload.metadataSource ?? "payload";
     logger.info("Starting recording health check", {
       sessionId: payload.sessionId,
@@ -103,12 +107,37 @@ export const recordingHealthCheck = task({
         log: logger,
       })
     );
+    const attemptNumber = ctx.attempt.number;
+    const maxAttempts =
+      ctx.run.maxAttempts ?? RECORDING_HEALTH_CHECK_RETRY.maxAttempts;
+    if (
+      shouldRetryRecordingHealthResult({
+        result,
+        attemptNumber,
+        maxAttempts,
+      })
+    ) {
+      // Throwing hands control back to the platform retry policy
+      // (maxAttempts 3 with factor-2/1s-10s backoff). Broken-media/content
+      // failures are returned normally and are not retried.
+      logger.warn("Recording health check transient infrastructure failure; retrying", {
+        sessionId: payload.sessionId,
+        status: result.status,
+        failedChecks: result.failures.length,
+        attemptNumber,
+        maxAttempts,
+      });
+      throw new Error(
+        "Recording health check transient infrastructure failure; retrying"
+      );
+    }
     logger.info("Recording health check finished", {
       sessionId: payload.sessionId,
       status: result.status,
       failedChecks: result.failures.length,
       warnings: result.warnings.length,
       alertStatus: result.alert.status,
+      attemptNumber,
     });
     return result;
   },

@@ -35,6 +35,8 @@ describe("recording-health Trigger task declaration safety", () => {
     const check = readRepoFile("src/trigger/recording-health-check.ts");
     expect(check).toContain("retry: RECORDING_HEALTH_CHECK_RETRY");
     expect(check).toContain("concurrency: RECORDING_HEALTH_CHECK_CONCURRENCY");
+    expect(check).toContain("shouldRetryRecordingHealthResult");
+    expect(check).toContain("ctx.attempt.number");
     expect(check).toContain("disableLegacyFailureAlert");
     expect(check).toContain("metadataSource === \"read_only_metadata\"");
     expect(check).not.toMatch(/RECORDING_HEALTH_ALERT_EMAIL/);

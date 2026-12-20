@@ -2478,7 +2478,8 @@ export default defineSchema({
   })
     .index("by_dedupeKey", ["dedupeKey"])
     .index("by_event", ["event"])
-    .index("by_createdAt", ["createdAt"]),
+    .index("by_createdAt", ["createdAt"])
+    .index("by_event_createdAt", ["event", "createdAt"]),
 
   /**
    * Stripe failed-payment draft queue. Temporary: this table and its admin

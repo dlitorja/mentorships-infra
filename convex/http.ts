@@ -4841,6 +4841,8 @@ const httpInsertRecordingHealthResult = httpAction(async (ctx, request) => {
       body.status !== "warn" &&
       body.status !== "fail") ||
     !Array.isArray(body.checks) ||
+    body.checks.length === 0 ||
+    body.checks.length > 50 ||
     typeof body.checkedAt !== "number" ||
     typeof body.infrastructureFailure !== "boolean" ||
     (body.deploymentVersion !== undefined &&

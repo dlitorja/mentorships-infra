@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { internalAction, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { convexDeploymentTag } from "./opsAlerts";
 import {
@@ -44,29 +45,144 @@ import {
  *   - No hide/remove/student/instructor notification path exists.
  */
 
-const MAX_ALERT_TAKE = 1000;
+const HARD_FAILURE_EVENT = "recording_health.hard_failure";
+const DELIVERY_CLAIM_MS = 60 * 1000;
 
 function finitePositive(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-export const countRecordingHealthOpsAlerts = internalQuery({
+export type ReserveRecordingHealthHardFailureAlertResponse = {
+  recorded: boolean;
+  deduped: boolean;
+  inFlight: boolean;
+  capped: boolean;
+  slotAdded: boolean;
+  alertId?: Id<"opsAlerts">;
+};
+
+/**
+ * Atomic hard-failure alert slot reservation:
+ *   - dedupe/cooldown by failure key (24h default window),
+ *   - hour/day caps counted through the compound by_event_createdAt index so
+ *     unrelated ops alerts cannot hide prior recording-health failures,
+ *   - cap check + opsAlerts insert happen in one serializable mutation before
+ *     any network delivery, so overlapping digest runs cannot exceed caps.
+ */
+export const reserveRecordingHealthHardFailureAlert = internalMutation({
   args: {
-    event: v.string(),
-    since: v.number(),
-    until: v.optional(v.number()),
+    now: v.optional(v.number()),
+    dedupeKey: v.string(),
+    message: v.string(),
+    source: v.optional(v.string()),
+    entityId: v.optional(v.string()),
+    context: v.optional(v.string()),
+    dedupeWindowMs: v.number(),
   },
-  handler: async (ctx, args): Promise<number> => {
-    if (!Number.isFinite(args.since)) return 0;
-    const rows = await ctx.db
+  handler: async (
+    ctx,
+    args
+  ): Promise<ReserveRecordingHealthHardFailureAlertResponse> => {
+    const now = finitePositive(args.now) ? args.now : Date.now();
+    const cooldownCutoff =
+      now - Math.max(60_000, Math.trunc(args.dedupeWindowMs));
+    const dedupeKey = args.dedupeKey.slice(0, 240);
+    const recent = await ctx.db
       .query("opsAlerts")
-      .withIndex("by_createdAt", (q) => q.gte("createdAt", args.since))
-      .take(MAX_ALERT_TAKE);
-    return rows.filter(
-      (row) =>
-        row.event === args.event &&
-        (args.until === undefined || row.createdAt <= args.until)
-    ).length;
+      .withIndex("by_dedupeKey", (q) => q.eq("dedupeKey", dedupeKey))
+      .order("desc")
+      .take(20);
+    const existing = recent.find(
+      (row) => row.resolvedAt === undefined && row.createdAt > cooldownCutoff
+    );
+    if (existing) {
+      if (existing.delivered) {
+        return {
+          recorded: false,
+          deduped: true,
+          inFlight: false,
+          capped: false,
+          slotAdded: false,
+          alertId: existing._id,
+        };
+      }
+      const claimIsFresh =
+        typeof existing.deliveryClaimedAt === "number" &&
+        now - existing.deliveryClaimedAt < DELIVERY_CLAIM_MS;
+      if (claimIsFresh) {
+        return {
+          recorded: false,
+          deduped: false,
+          inFlight: true,
+          capped: false,
+          slotAdded: false,
+          alertId: existing._id,
+        };
+      }
+      await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
+      return {
+        recorded: true,
+        deduped: false,
+        inFlight: false,
+        capped: false,
+        slotAdded: false,
+        alertId: existing._id,
+      };
+    }
+
+    const hourCutoff = now - 60 * 60 * 1000;
+    const dayCutoff = startOfUtcDayForRecordingHealth(now);
+    const hourRows = await ctx.db
+      .query("opsAlerts")
+      .withIndex("by_event_createdAt", (q) =>
+        q.eq("event", HARD_FAILURE_EVENT).gte("createdAt", hourCutoff)
+      )
+      .take(RECORDING_HEALTH_ALERT_MAX_PER_HOUR + 1);
+    if (hourRows.length >= RECORDING_HEALTH_ALERT_MAX_PER_HOUR) {
+      return {
+        recorded: false,
+        deduped: false,
+        inFlight: false,
+        capped: true,
+        slotAdded: false,
+      };
+    }
+    const dayRows = await ctx.db
+      .query("opsAlerts")
+      .withIndex("by_event_createdAt", (q) =>
+        q.eq("event", HARD_FAILURE_EVENT).gte("createdAt", dayCutoff)
+      )
+      .take(RECORDING_HEALTH_ALERT_MAX_PER_DAY + 1);
+    if (dayRows.length >= RECORDING_HEALTH_ALERT_MAX_PER_DAY) {
+      return {
+        recorded: false,
+        deduped: false,
+        inFlight: false,
+        capped: true,
+        slotAdded: false,
+      };
+    }
+
+    const alertId = await ctx.db.insert("opsAlerts", {
+      severity: "critical",
+      event: HARD_FAILURE_EVENT,
+      dedupeKey,
+      message: args.message.slice(0, 1000),
+      source: args.source?.slice(0, 120),
+      entityId: args.entityId?.slice(0, 240),
+      context: args.context?.slice(0, 4000),
+      delivered: false,
+      deliveryClaimedAt: now,
+      createdAt: now,
+    });
+    return {
+      recorded: true,
+      deduped: false,
+      inFlight: false,
+      capped: false,
+      slotAdded: true,
+      alertId,
+    };
   },
 });
 
@@ -315,29 +431,7 @@ export const runRecordingHealthDigest = internalAction({
       } else if (!webhook) {
         summary.hardFailures.noWebhook = failureResults.length;
       } else {
-        let hourCount = await ctx.runQuery(
-          internal.recordingHealthDigest.countRecordingHealthOpsAlerts,
-          {
-            event: "recording_health.hard_failure",
-            since: now - 60 * 60 * 1000,
-          }
-        );
-        let dayCount = await ctx.runQuery(
-          internal.recordingHealthDigest.countRecordingHealthOpsAlerts,
-          {
-            event: "recording_health.hard_failure",
-            since: startOfUtcDayForRecordingHealth(now),
-          }
-        );
-
         for (const result of failureResults) {
-          if (
-            hourCount >= RECORDING_HEALTH_ALERT_MAX_PER_HOUR ||
-            dayCount >= RECORDING_HEALTH_ALERT_MAX_PER_DAY
-          ) {
-            summary.hardFailures.capped += 1;
-            continue;
-          }
           const signature = failureSignatureForRecordingHealth(result);
           const dedupeKey = `recording-health:hard-failure:${result.recordingKeyHash}:${signature}`;
           const failedChecks = result.checks
@@ -346,11 +440,10 @@ export const runRecordingHealthDigest = internalAction({
               id: sanitizeRecordingHealthCheckId(check.id),
               reason: sanitizeRecordingHealthText(check.reason, 160),
             }));
-          const recorded = await ctx.runMutation(
-            internal.opsAlerts.recordOpsAlert,
+          const reservation = await ctx.runMutation(
+            internal.recordingHealthDigest.reserveRecordingHealthHardFailureAlert,
             {
-              severity: "critical",
-              event: "recording_health.hard_failure",
+              now,
               dedupeKey,
               message: sanitizeRecordingHealthText(
                 `Recording health hard failure: ${result.recordingKeyHash} (${signature})`,
@@ -377,13 +470,15 @@ export const runRecordingHealthDigest = internalAction({
             }
           );
 
-          if (!recorded.recorded || !recorded.alertId) {
+          if (reservation.capped) {
+            summary.hardFailures.capped += 1;
+            continue;
+          }
+          if (!reservation.recorded || !reservation.alertId) {
             summary.hardFailures.deduped += 1;
             continue;
           }
 
-          hourCount += 1;
-          dayCount += 1;
           summary.hardFailures.attempted += 1;
           const content = buildRecordingHealthHardFailureMessage({
             result,
@@ -403,7 +498,7 @@ export const runRecordingHealthDigest = internalAction({
               ? undefined
               : `http_${response.status}`;
             await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
-              id: recorded.alertId,
+              id: reservation.alertId,
               delivered: response.ok,
               error: deliveryError,
             });
@@ -415,7 +510,7 @@ export const runRecordingHealthDigest = internalAction({
                 ? "timeout"
                 : "network_error";
             await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
-              id: recorded.alertId,
+              id: reservation.alertId,
               delivered: false,
               error: reason,
             });

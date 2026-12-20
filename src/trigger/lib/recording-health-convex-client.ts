@@ -3,12 +3,14 @@
  * scheduling. Mirrors the existing Trigger → Convex `CONVEX_HTTP_KEY` bearer
  * pattern used by recording retention/reconciliation tasks.
  *
- * Only sanitized payloads are returned to callers except
- * `fetchRecordingHealthSessionMetadata`, whose raw `recordingUrl` is consumed
- * in process memory by the child check task and must never be logged, stored,
- * or returned in task output/reports.
+ * Every endpoint response is validated at runtime with Zod before use; the
+ * only payload containing a raw `recordingUrl` is
+ * `fetchRecordingHealthSessionMetadata`, whose result is consumed in process
+ * memory by the child check task and must never be logged, stored, or returned
+ * in task output/reports.
  */
 
+import { z } from "zod";
 import { getConvexSiteUrl } from "./convex-urls";
 import type {
   RecordingHealthCandidateResponse,
@@ -21,6 +23,112 @@ export type RecordingHealthConvexOptions = {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
 };
+
+const candidateSchema = z.object({
+  sessionId: z.string().min(1),
+  sessionIdRef: z.string().regex(/^sha256:[a-f0-9]{16}$/),
+  recordingKeyHash: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+  readyAt: z.number(),
+  recordingDurationSeconds: z.number(),
+  recordingExpiresAt: z.number().nullable(),
+  recordingTransferUpdatedAt: z.number().nullable().optional(),
+});
+
+const exclusionsSchema = z.object({
+  scannedRows: z.number(),
+  deleted: z.number(),
+  transferNotReady: z.number(),
+  missingOrInvalidKey: z.number(),
+  cleanupNotDone: z.number(),
+  missingOrNonPositiveDuration: z.number(),
+  missingArtifact: z.number(),
+  outsideBackfillWindow: z.number(),
+});
+
+const candidateResponseSchema = z.object({
+  generatedAt: z.number(),
+  backfillDays: z.number(),
+  backfillWindowMs: z.number(),
+  candidates: z.array(candidateSchema),
+  excluded: exclusionsSchema,
+  truncated: z.boolean(),
+  expiryHandling: z.string(),
+});
+
+const dayContextSchema = z.object({
+  generatedAt: z.number(),
+  day: z.string(),
+  dayStart: z.number(),
+  dayEnd: z.number(),
+  dailyCheckCount: z.number(),
+  checkedIdempotencyKeys: z.array(z.string()),
+  previouslyCheckedKeyHashes: z.array(z.string()),
+  historyTruncated: z.boolean(),
+});
+
+const sessionMetadataSchema = z.object({
+  sessionId: z.string(),
+  recordingUrl: z.string().optional(),
+  recordingTransferStatus: z.string().optional(),
+  recordingExpiresAt: z.number().optional(),
+  recordingDurationSeconds: z.number().optional(),
+  recordingDailyCleanupStatus: z.string().optional(),
+  recordingDailyCleanupUpdatedAt: z.number().optional(),
+});
+
+const persistResponseSchema = z.object({
+  inserted: z.boolean(),
+  id: z.string().optional(),
+});
+
+const digestRunResponseSchema = z
+  .object({
+    skipped: z.boolean(),
+    reason: z.string().optional(),
+    now: z.number(),
+    day: z.string(),
+    windowStart: z.number(),
+    windowEnd: z.number(),
+    shadowStartedAt: z.number().nullable(),
+    shadowComplete: z.boolean(),
+    shadowAgeMs: z.number().nullable(),
+    counts: z.object({
+      total: z.number(),
+      pass: z.number(),
+      warn: z.number(),
+      fail: z.number(),
+    }),
+    digestEnabled: z.boolean(),
+    hardFailureGate: z.object({
+      allowed: z.boolean(),
+      reason: z.string(),
+      hardFailuresFlagEnabled: z.boolean(),
+    }),
+    digest: z.object({
+      recorded: z.boolean(),
+      deduped: z.boolean(),
+      attempted: z.boolean(),
+      delivered: z.boolean(),
+      skippedReason: z.string().optional(),
+      deliveryError: z.string().optional(),
+    }),
+    hardFailures: z.object({
+      eligible: z.number(),
+      attempted: z.number(),
+      sent: z.number(),
+      failed: z.number(),
+      deduped: z.number(),
+      capped: z.number(),
+      heldDuringShadow: z.number(),
+      disabled: z.number(),
+      noWebhook: z.number(),
+    }),
+  })
+  .passthrough();
+
+export type RecordingHealthDigestRunResponse = z.infer<
+  typeof digestRunResponseSchema
+>;
 
 function resolveConfig(options: RecordingHealthConvexOptions): {
   siteUrl: string;
@@ -59,11 +167,11 @@ function resolveConfig(options: RecordingHealthConvexOptions): {
   };
 }
 
-async function requestJson<T>(
+async function requestJson(
   path: string,
   init: RequestInit,
   options: RecordingHealthConvexOptions
-): Promise<T> {
+): Promise<unknown> {
   const config = resolveConfig(options);
   const response = await config.fetchImpl(`${config.siteUrl}${path}`, {
     ...init,
@@ -75,11 +183,9 @@ async function requestJson<T>(
     signal: AbortSignal.timeout(config.timeoutMs),
   });
   if (!response.ok) {
-    throw new Error(
-      `Convex ${path} failed: HTTP ${response.status}`
-    );
+    throw new Error(`Convex ${path} failed: HTTP ${response.status}`);
   }
-  return (await response.json()) as T;
+  return await response.json();
 }
 
 export async function fetchRecordingHealthCandidates(
@@ -87,11 +193,16 @@ export async function fetchRecordingHealthCandidates(
   options: RecordingHealthConvexOptions = {}
 ): Promise<RecordingHealthCandidateResponse> {
   const query = new URLSearchParams({ now: String(args.now) });
-  return requestJson<RecordingHealthCandidateResponse>(
+  const raw = await requestJson(
     `/recording-health/candidates?${query.toString()}`,
     { method: "GET" },
     options
   );
+  const parsed = candidateResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error("Recording health candidate response failed validation");
+  }
+  return parsed.data;
 }
 
 export async function fetchRecordingHealthDayContext(
@@ -99,11 +210,16 @@ export async function fetchRecordingHealthDayContext(
   options: RecordingHealthConvexOptions = {}
 ): Promise<RecordingHealthDayContext> {
   const query = new URLSearchParams({ now: String(args.now) });
-  return requestJson<RecordingHealthDayContext>(
+  const raw = await requestJson(
     `/recording-health/day-context?${query.toString()}`,
     { method: "GET" },
     options
   );
+  const parsed = dayContextSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error("Recording health day-context response failed validation");
+  }
+  return parsed.data;
 }
 
 export type RecordingHealthSessionMetadataResponse = {
@@ -120,7 +236,7 @@ export async function fetchRecordingHealthSessionMetadata(
   args: { sessionId: string },
   options: RecordingHealthConvexOptions = {}
 ): Promise<RecordingHealthSessionMetadataResponse> {
-  const result = await requestJson<RecordingHealthSessionMetadataResponse>(
+  const raw = await requestJson(
     "/recording-health/session-metadata",
     {
       method: "POST",
@@ -128,37 +244,40 @@ export async function fetchRecordingHealthSessionMetadata(
     },
     options
   );
-  if (
-    !result ||
-    typeof result !== "object" ||
-    typeof result.sessionId !== "string"
-  ) {
+  const parsed = sessionMetadataSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.sessionId !== args.sessionId) {
     throw new Error("Recording health session metadata response was invalid");
   }
-  return result;
+  return parsed.data;
 }
 
 export async function persistRecordingHealthResult(
   result: SanitizedRecordingHealthResultInput,
   options: RecordingHealthConvexOptions = {}
 ): Promise<{ inserted: boolean; id?: string }> {
-  const persisted = await requestJson<{ inserted: boolean; id?: string }>(
+  const raw = await requestJson(
     "/recording-health/results",
     { method: "POST", body: JSON.stringify(result) },
     options
   );
-  if (!persisted || typeof persisted.inserted !== "boolean") {
+  const parsed = persistResponseSchema.safeParse(raw);
+  if (!parsed.success) {
     throw new Error("Recording health result persistence response was invalid");
   }
-  return persisted;
+  return parsed.data;
 }
 
 export async function triggerRecordingHealthDigestRun(
   options: RecordingHealthConvexOptions = {}
-): Promise<unknown> {
-  return requestJson<unknown>(
+): Promise<RecordingHealthDigestRunResponse> {
+  const raw = await requestJson(
     "/recording-health/digest/run",
     { method: "POST", body: JSON.stringify({}) },
     options
   );
+  const parsed = digestRunResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error("Recording health digest response failed validation");
+  }
+  return parsed.data;
 }

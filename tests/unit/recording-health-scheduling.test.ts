@@ -23,6 +23,7 @@ import {
   RECORDING_HEALTH_SHADOW_DAYS,
   runRecordingHealthSweep,
   sanitizeRecordingHealthResultForStorage,
+  shouldRetryRecordingHealthResult,
   shouldUseLegacyFailureAlertSender,
   sortRecordingHealthCandidates,
   utcDayForRecordingHealth,
@@ -139,6 +140,7 @@ function makeDeps(options: {
   path?: "new" | "catchup";
   dailyCheckCount?: number;
   checkedIdempotencyKeys?: string[];
+  previouslyCheckedKeyHashes?: string[];
   dryRun?: boolean;
   runBatch?: RecordingHealthSweepDeps["runBatch"];
   persistResult?: RecordingHealthSweepDeps["persistResult"];
@@ -172,6 +174,8 @@ function makeDeps(options: {
     dayEnd: now - (now % DAY) + DAY,
     dailyCheckCount: options.dailyCheckCount ?? 0,
     checkedIdempotencyKeys: options.checkedIdempotencyKeys ?? [],
+    previouslyCheckedKeyHashes: options.previouslyCheckedKeyHashes ?? [],
+    historyTruncated: false,
   };
   return {
     runBatch: runBatch as ReturnType<typeof vi.fn>,
@@ -187,16 +191,17 @@ function makeDeps(options: {
         backfillWindowMs: 30 * DAY,
         candidates: options.candidates,
         excluded: {
-          totalSessions: options.candidates.length,
+          scannedRows: options.candidates.length,
           deleted: 0,
           transferNotReady: 0,
           missingOrInvalidKey: 0,
           cleanupNotDone: 0,
           missingOrNonPositiveDuration: 0,
           missingArtifact: 0,
-          expiredPast: 0,
           outsideBackfillWindow: 0,
         },
+        truncated: false,
+        expiryHandling: "synthetic future-expiry index fixture",
       }),
       fetchDayContext: async () => dayContext,
       runBatch,
@@ -382,6 +387,43 @@ describe("hybrid new + daily catchup selection", () => {
     expect(atCap.cap).toBe(0);
     expect(atCap.selected).toEqual([]);
     expect(atCap.dailyCapReached).toBe(true);
+  });
+
+  it("puts never-checked recordings ahead of daily repeats so catchup drains the backlog", () => {
+    const denseDay = Date.UTC(2026, 11, 21, 4, 15, 0);
+    const candidates = Array.from({ length: 25 }, (_, index) =>
+      makeCandidate(index, {
+        readyAt: denseDay - 10 * DAY,
+        recordingDurationSeconds: 60 + index,
+      })
+    );
+    const dayOne = planRecordingHealthSweep({
+      path: "catchup",
+      candidates,
+      now: denseDay,
+      dailyCheckCount: 0,
+      existingIdempotencyKeys: [],
+    });
+    expect(dayOne.selected).toHaveLength(20);
+    expect(dayOne.deferred).toHaveLength(5);
+    const dayOneKeys = dayOne.selected.map((candidate) =>
+      candidate.recordingKeyHash
+    );
+    const dayTwo = planRecordingHealthSweep({
+      path: "catchup",
+      candidates,
+      now: denseDay + DAY,
+      dailyCheckCount: 0,
+      existingIdempotencyKeys: [],
+      previouslyCheckedKeyHashes: dayOneKeys,
+    });
+    expect(dayTwo.selected).toHaveLength(20);
+    expect(dayTwo.neverCheckedSelected).toBe(5);
+    expect(dayTwo.previouslyCheckedSelected).toBe(15);
+    // The five never-checked backlog candidates lead; repeats fill remaining slots.
+    expect(
+      dayTwo.selected.slice(0, 5).map((candidate) => candidate.recordingKeyHash)
+    ).toEqual(dayOne.deferred.map((candidate) => candidate.recordingKeyHash));
   });
 
   it("builds deterministic UTC-day idempotency keys and changes across days", () => {
@@ -652,6 +694,30 @@ describe("circuit breaker and systemic failure behavior", () => {
     expect(summary.circuitBreaker.remainingCount).toBe(1);
   });
 
+  it("does not treat corrupt-media FFprobe failures as systemic infrastructure outages", async () => {
+    const candidates = Array.from({ length: 3 }, (_, index) =>
+      makeCandidate(index)
+    );
+    const bundle = makeDeps({
+      candidates,
+      runBatch: vi.fn(async (batch: RecordingHealthCandidate[]) =>
+        batch.map((candidate) => ({
+          candidate,
+          result: makeFailResult(
+            candidate,
+            NOW,
+            "FFprobe failed: [mov,mp4,m4a,3gp,3g2,mj2] moov atom not found",
+            "ffprobe_container"
+          ),
+        }))
+      ),
+    });
+    const summary = await runRecordingHealthSweep(bundle.deps);
+    expect(summary.processedCount).toBe(3);
+    expect(summary.circuitBreaker.triggered).toBe(false);
+    expect(summary.statusCounts).toEqual({ pass: 0, warn: 0, fail: 3 });
+  });
+
   it("does not trip on repeated content failures such as known Step74 audio_silence", async () => {
     const candidates = Array.from({ length: 3 }, (_, index) =>
       makeCandidate(index)
@@ -692,6 +758,71 @@ describe("circuit breaker and systemic failure behavior", () => {
           "audio_silence"
         )
       )
+    ).toBe(false);
+    expect(
+      isRecordingHealthInfrastructureFailure(
+        makeFailResult(
+          candidate,
+          NOW,
+          "FFprobe failed: [mov,mp4,m4a,3gp,3g2,mj2] moov atom not found",
+          "ffprobe_container"
+        )
+      )
+    ).toBe(false);
+    expect(
+      isRecordingHealthInfrastructureFailure(
+        makeFailResult(
+          candidate,
+          NOW,
+          "FFprobe failed: /usr/bin/ffprobe timed out after 60000ms",
+          "ffprobe_container"
+        )
+      )
+    ).toBe(true);
+    const infrastructure = makeFailResult(
+      candidate,
+      NOW,
+      "B2 HEAD failed: network timeout",
+      "b2_object_exists"
+    );
+    const content = makeFailResult(
+      candidate,
+      NOW,
+      "FFprobe failed: [mov,mp4,m4a,3gp,3g2,mj2] moov atom not found",
+      "ffprobe_container"
+    );
+    expect(
+      shouldRetryRecordingHealthResult({
+        result: infrastructure,
+        attemptNumber: 1,
+        maxAttempts: 3,
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryRecordingHealthResult({
+        result: infrastructure,
+        attemptNumber: 3,
+        maxAttempts: 3,
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryRecordingHealthResult({
+        result: content,
+        attemptNumber: 1,
+        maxAttempts: 3,
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryRecordingHealthResult({
+        result: makeFailResult(
+          candidate,
+          NOW,
+          "max volume -91 dB is at/below -60 dB (silent audio)",
+          "audio_silence"
+        ),
+        attemptNumber: 1,
+        maxAttempts: 3,
+      })
     ).toBe(false);
     expect(
       evaluateRecordingHealthCircuitBreaker({
