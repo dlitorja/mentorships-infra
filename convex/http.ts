@@ -4814,10 +4814,22 @@ const httpGetRecordingHealthSessionMetadata = httpAction(
       return new Response(JSON.stringify(result), {
         headers: { "Content-Type": "application/json" },
       });
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const validationError =
+        /ArgumentValidationError|Validator error|Expected ID|not a valid ID|Invalid.*sessionId/i.test(
+          message
+        );
       return new Response(
-        JSON.stringify({ error: "Invalid sessionId or session lookup failed" }),
-        { status: 400, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({
+          error: validationError
+            ? "Invalid sessionId"
+            : "Session metadata lookup failed",
+        }),
+        {
+          status: validationError ? 400 : 500,
+          headers: { "Content-Type": "application/json" },
+        }
       );
     }
   }
@@ -4909,10 +4921,22 @@ const httpInsertRecordingHealthResult = httpAction(async (ctx, request) => {
     return new Response(JSON.stringify(result), {
       headers: { "Content-Type": "application/json" },
     });
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const validationError =
+      /^(Invalid sanitized|status does not match|collision|Idempotency key collision|Too many sanitized checks|At least one sanitized check|checkedAt must)/.test(
+        message
+      );
     return new Response(
-      JSON.stringify({ error: "Invalid recording health result payload" }),
-      { status: 400, headers: { "Content-Type": "application/json" } }
+      JSON.stringify({
+        error: validationError
+          ? "Invalid recording health result payload"
+          : "Recording health result persistence failed",
+      }),
+      {
+        status: validationError ? 400 : 500,
+        headers: { "Content-Type": "application/json" },
+      }
     );
   }
 });

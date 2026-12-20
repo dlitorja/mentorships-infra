@@ -184,9 +184,10 @@ function recordingReadyAt(session: {
  *   `recordings/`, hasRecordingArtifact, not deleted, not expired past, and
  *   ready within [now - 30d, now].
  *
- * Expired-past rows are excluded and reported; rows with missing/invalid
- * expiry are not silently dropped (they remain eligible and the health check
- * will report the retention failure honestly).
+ * The query is indexed by `by_recordingExpiresAt` with `recordingExpiresAt >=
+ * now`; expired-past and missing/invalid-expiry rows are therefore excluded
+ * from selection by the index range (no media access). This expiry policy is
+ * reported in `expiryHandling` on every page.
  */
 export const listEligibleRecordingHealthCandidates = internalQuery({
   args: {
