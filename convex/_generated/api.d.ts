@@ -57,6 +57,8 @@ import type * as lib_b2WorkspaceCredentials from "../lib/b2WorkspaceCredentials.
 import type * as lib_b2WorkspaceUpload from "../lib/b2WorkspaceUpload.js";
 import type * as lib_inventory from "../lib/inventory.js";
 import type * as lib_onboardingReminderEligibility from "../lib/onboardingReminderEligibility.js";
+import type * as lib_recordingHealthDigest from "../lib/recordingHealthDigest.js";
+import type * as lib_recordingHealthPolicy from "../lib/recordingHealthPolicy.js";
 import type * as lib_refundEmail from "../lib/refundEmail.js";
 import type * as lib_seatLifecycle from "../lib/seatLifecycle.js";
 import type * as lib_serviceAuth from "../lib/serviceAuth.js";
@@ -92,6 +94,8 @@ import type * as products from "../products.js";
 import type * as queries_emailHealth from "../queries/emailHealth.js";
 import type * as queries_http from "../queries/http.js";
 import type * as queries_suppressionListQueries from "../queries/suppressionListQueries.js";
+import type * as recordingHealth from "../recordingHealth.js";
+import type * as recordingHealthDigest from "../recordingHealthDigest.js";
 import type * as recordingReadyNotifications from "../recordingReadyNotifications.js";
 import type * as recordingRetention from "../recordingRetention.js";
 import type * as recordingsReconciliation from "../recordingsReconciliation.js";
@@ -179,6 +183,8 @@ declare const fullApi: ApiFromModules<{
   "lib/b2WorkspaceUpload": typeof lib_b2WorkspaceUpload;
   "lib/inventory": typeof lib_inventory;
   "lib/onboardingReminderEligibility": typeof lib_onboardingReminderEligibility;
+  "lib/recordingHealthDigest": typeof lib_recordingHealthDigest;
+  "lib/recordingHealthPolicy": typeof lib_recordingHealthPolicy;
   "lib/refundEmail": typeof lib_refundEmail;
   "lib/seatLifecycle": typeof lib_seatLifecycle;
   "lib/serviceAuth": typeof lib_serviceAuth;
@@ -214,6 +220,8 @@ declare const fullApi: ApiFromModules<{
   "queries/emailHealth": typeof queries_emailHealth;
   "queries/http": typeof queries_http;
   "queries/suppressionListQueries": typeof queries_suppressionListQueries;
+  recordingHealth: typeof recordingHealth;
+  recordingHealthDigest: typeof recordingHealthDigest;
   recordingReadyNotifications: typeof recordingReadyNotifications;
   recordingRetention: typeof recordingRetention;
   recordingsReconciliation: typeof recordingsReconciliation;

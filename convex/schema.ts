@@ -2402,6 +2402,50 @@ export default defineSchema({
     .index("by_expiresAt", ["expiresAt"]),
 
   /**
+   * Tech Queue #52 — sanitized recording-health results retained 180 days
+   * (purged by `convex/recordingHealth.ts` cron). Only safe hashes/refs,
+   * sanitized check ids/outcomes/reasons, timestamps, retention/deployment
+   * metadata, and idempotency keys are stored here; raw recording keys/URLs,
+   * signed URLs, PII, secrets, and media never enter this table.
+   */
+  recordingHealthResults: defineTable({
+    sessionIdRef: v.string(),
+    recordingKeyHash: v.string(),
+    sweepPath: v.union(v.literal("new"), v.literal("catchup")),
+    idempotencyKey: v.string(),
+    status: v.union(v.literal("pass"), v.literal("warn"), v.literal("fail")),
+    checks: v.array(
+      v.object({
+        id: v.string(),
+        outcome: v.union(v.literal("pass"), v.literal("warn"), v.literal("fail")),
+        reason: v.string(),
+      })
+    ),
+    checkedAt: v.number(),
+    recordedAt: v.number(),
+    retainUntil: v.number(),
+    infrastructureFailure: v.boolean(),
+    deploymentVersion: v.optional(v.string()),
+  })
+    .index("by_idempotencyKey", ["idempotencyKey"])
+    .index("by_recordedAt", ["recordedAt"])
+    .index("by_retainUntil", ["retainUntil"])
+    .index("by_recordingKeyHash", ["recordingKeyHash"])
+    .index("by_sessionIdRef", ["sessionIdRef"]),
+
+  /**
+   * Tech Queue #52 — singleton rollout state. `shadowStartedAt` is persisted
+   * server-side and anchors the 7-day digest-only shadow gate; existing rows
+   * are never backdated and hard-failure Discord delivery remains fail-closed.
+   */
+  recordingHealthRolloutState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
    * Operational alerts (W6). A row is written before the alert is delivered so
    * dedupe survives across serverless instances; `delivered` + `deliveryError`
    * make a missing/broken alert channel visible on the Admin dashboard.
@@ -2434,7 +2478,8 @@ export default defineSchema({
   })
     .index("by_dedupeKey", ["dedupeKey"])
     .index("by_event", ["event"])
-    .index("by_createdAt", ["createdAt"]),
+    .index("by_createdAt", ["createdAt"])
+    .index("by_event_createdAt", ["event", "createdAt"]),
 
   /**
    * Stripe failed-payment draft queue. Temporary: this table and its admin
