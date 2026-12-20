@@ -170,7 +170,7 @@ export function buildSupportInboxDigestMessage(input: {
   const { grouping } = input;
   const headerLines = [
     `📋 SUPPORT INBOX SHADOW DIGEST · ${input.day} · ops-only`,
-    `Window: last 24h (${formatStamp(input.windowStart)}–${formatStamp(
+    `Window: digest window (${formatStamp(input.windowStart)}–${formatStamp(
       input.windowEnd
     )})`,
     `Messages: ${grouping.totalMessages} received · ${grouping.totalGroups} groups${

@@ -2457,6 +2457,7 @@ export default defineSchema({
     shadowStartedAt: v.number(),
     lastReceivedAt: v.number(),
     lastEmailIdHash: v.string(),
+    lastDigestWindowEnd: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_key", ["key"]),
@@ -2488,6 +2489,7 @@ export default defineSchema({
     .index("by_emailIdHash", ["emailIdHash"])
     .index("by_groupKey", ["groupKey"])
     .index("by_receivedAt", ["receivedAt"])
+    .index("by_firstSeenAt", ["firstSeenAt"])
     .index("by_retainUntil", ["retainUntil"]),
 
   /**
@@ -2507,7 +2509,9 @@ export default defineSchema({
     updatedAt: v.number(),
     deliveredAt: v.optional(v.number()),
     deliveryError: v.optional(v.string()),
-  }).index("by_key", ["key"]),
+  })
+    .index("by_key", ["key"])
+    .index("by_createdAt", ["createdAt"]),
 
   /**
    * Operational alerts (W6). A row is written before the alert is delivered so

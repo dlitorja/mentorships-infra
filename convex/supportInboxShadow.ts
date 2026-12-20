@@ -3,6 +3,7 @@ import {
   internalAction,
   internalMutation,
   internalQuery,
+  type ActionCtx,
 } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -15,11 +16,14 @@ import {
   type SupportInboxGrouping,
 } from "./lib/supportInboxDigest";
 import {
+  SUPPORT_INBOX_DAY_MS,
   SUPPORT_INBOX_DIGEST_MAX_GROUPS,
   SUPPORT_INBOX_DIGEST_MAX_ROWS,
   SUPPORT_INBOX_DIGEST_WINDOW_MS,
   SUPPORT_INBOX_DISCORD_WEBHOOK_ENV,
+  SUPPORT_INBOX_MAX_FILTER_HASHES,
   SUPPORT_INBOX_METADATA_RETENTION_MS,
+  SUPPORT_INBOX_MUSE_CLAIM_LEASE_MS,
   SUPPORT_INBOX_MUSE_DIGEST_ENABLED_FLAG,
   SUPPORT_INBOX_MUSE_DIGEST_WEBHOOK_ENV,
   SUPPORT_INBOX_MUSE_RUN_KEY_PREFIX,
@@ -43,7 +47,9 @@ import {
   sanitizeSupportInboxText,
   startOfUtcDayForSupportInbox,
   utcDayForSupportInbox,
+  type SupportInboxPriority,
   type SupportInboxSignalCode,
+  type SupportInboxShadowGate,
 } from "./lib/supportInboxPolicy";
 
 /**
@@ -66,9 +72,27 @@ import {
 
 export const SUPPORT_INBOX_STATE_KEY = "default";
 
+export type SupportInboxShadowStateView = {
+  _id: Id<"supportInboxShadowState">;
+  key: string;
+  shadowStartedAt: number;
+  lastReceivedAt: number;
+  lastEmailIdHash: string;
+  lastDigestWindowEnd: number | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type EnsureSupportInboxShadowStateResult = {
+  created: boolean;
+  shadowStartedAt: number;
+  lastReceivedAt: number;
+  lastEmailIdHash: string;
+};
+
 export const getSupportInboxShadowState = internalQuery({
   args: {},
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<SupportInboxShadowStateView | null> => {
     const row = await ctx.db
       .query("supportInboxShadowState")
       .withIndex("by_key", (q) => q.eq("key", SUPPORT_INBOX_STATE_KEY))
@@ -80,6 +104,7 @@ export const getSupportInboxShadowState = internalQuery({
       shadowStartedAt: row.shadowStartedAt,
       lastReceivedAt: row.lastReceivedAt,
       lastEmailIdHash: row.lastEmailIdHash,
+      lastDigestWindowEnd: row.lastDigestWindowEnd ?? null,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
@@ -92,7 +117,7 @@ export const getSupportInboxShadowState = internalQuery({
  */
 export const ensureSupportInboxShadowState = internalMutation({
   args: {},
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<EnsureSupportInboxShadowStateResult> => {
     const existing = await ctx.db
       .query("supportInboxShadowState")
       .withIndex("by_key", (q) => q.eq("key", SUPPORT_INBOX_STATE_KEY))
@@ -111,6 +136,7 @@ export const ensureSupportInboxShadowState = internalMutation({
       shadowStartedAt: now,
       lastReceivedAt: 0,
       lastEmailIdHash: "",
+      lastDigestWindowEnd: 0,
       createdAt: now,
       updatedAt: now,
     });
@@ -140,11 +166,47 @@ const supportInboxIngestMessageValidator = v.object({
   signalCode: v.string(),
 });
 
+export type IngestSupportInboxMessagesResult = {
+  inserted: number;
+  duplicates: number;
+  lastReceivedAt: number;
+  lastEmailIdHash: string;
+  shadowStartedAt: number;
+  purgedExpired: number;
+};
+
+export const filterUnseenSupportInboxEmailIdHashes = internalQuery({
+  args: {
+    emailIdHashes: v.array(v.string()),
+  },
+  handler: async (ctx, args): Promise<{ unseen: string[] }> => {
+    const uniqueHashes = Array.from(new Set(args.emailIdHashes));
+    if (uniqueHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES) {
+      throw new Error("Too many support inbox email hashes in one request");
+    }
+    const unseen: string[] = [];
+    for (const emailIdHash of uniqueHashes) {
+      if (!isSupportInboxSha256Hex(emailIdHash)) {
+        throw new Error("Invalid support inbox email hash");
+      }
+      const existing = await ctx.db
+        .query("supportInboxMessages")
+        .withIndex("by_emailIdHash", (q) => q.eq("emailIdHash", emailIdHash))
+        .first();
+      if (!existing) unseen.push(emailIdHash);
+    }
+    return { unseen };
+  },
+});
+
 export const ingestSupportInboxMessages = internalMutation({
   args: {
     messages: v.array(supportInboxIngestMessageValidator),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<IngestSupportInboxMessagesResult> => {
     if (args.messages.length > 100) {
       throw new Error("Too many support inbox messages in one request");
     }
@@ -159,6 +221,7 @@ export const ingestSupportInboxMessages = internalMutation({
         shadowStartedAt: now,
         lastReceivedAt: 0,
         lastEmailIdHash: "",
+        lastDigestWindowEnd: 0,
         createdAt: now,
         updatedAt: now,
       });
@@ -253,21 +316,31 @@ export const ingestSupportInboxMessages = internalMutation({
   },
 });
 
+export type SupportInboxDigestMessageRow = {
+  groupKey: string;
+  sender: string;
+  subject: string;
+  priority: SupportInboxPriority;
+  urgent: boolean;
+  signalCode: SupportInboxSignalCode;
+  receivedAt: number;
+};
+
 export const listSupportInboxMessagesForDigest = internalQuery({
   args: {
     since: v.number(),
     until: v.number(),
     limit: v.number(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<SupportInboxDigestMessageRow[]> => {
     const limit = Math.min(
       SUPPORT_INBOX_DIGEST_MAX_ROWS,
       Math.max(1, Math.trunc(args.limit))
     );
     const rows = await ctx.db
       .query("supportInboxMessages")
-      .withIndex("by_receivedAt", (q) =>
-        q.gte("receivedAt", args.since).lte("receivedAt", args.until)
+      .withIndex("by_firstSeenAt", (q) =>
+        q.gt("firstSeenAt", args.since).lte("firstSeenAt", args.until)
       )
       .order("desc")
       .take(limit);
@@ -285,10 +358,18 @@ export const listSupportInboxMessagesForDigest = internalQuery({
   },
 });
 
+export type PurgeExpiredSupportInboxMessagesResult = {
+  deleted: number;
+  deletedMessages: number;
+  deletedAlerts: number;
+  deletedRuns: number;
+};
+
 export const purgeExpiredSupportInboxMessages = internalMutation({
   args: {},
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<PurgeExpiredSupportInboxMessagesResult> => {
     const now = Date.now();
+    const retentionCutoff = now - SUPPORT_INBOX_METADATA_RETENTION_MS;
     const expired = await ctx.db
       .query("supportInboxMessages")
       .withIndex("by_retainUntil", (q) => q.lt("retainUntil", now))
@@ -296,7 +377,28 @@ export const purgeExpiredSupportInboxMessages = internalMutation({
     for (const row of expired) {
       await ctx.db.delete(row._id);
     }
-    return { deleted: expired.length };
+    const expiredAlerts = await ctx.db
+      .query("opsAlerts")
+      .withIndex("by_event_createdAt", (q) =>
+        q.eq("event", SUPPORT_INBOX_URGENT_EVENT).lt("createdAt", retentionCutoff)
+      )
+      .take(SUPPORT_INBOX_PURGE_BATCH_SIZE);
+    for (const row of expiredAlerts) {
+      await ctx.db.delete(row._id);
+    }
+    const expiredRuns = await ctx.db
+      .query("supportInboxAlertRuns")
+      .withIndex("by_createdAt", (q) => q.lt("createdAt", retentionCutoff))
+      .take(SUPPORT_INBOX_PURGE_BATCH_SIZE);
+    for (const row of expiredRuns) {
+      await ctx.db.delete(row._id);
+    }
+    return {
+      deleted: expired.length + expiredAlerts.length + expiredRuns.length,
+      deletedMessages: expired.length,
+      deletedAlerts: expiredAlerts.length,
+      deletedRuns: expiredRuns.length,
+    };
   },
 });
 
@@ -420,9 +522,20 @@ export const reserveSupportInboxUrgentAlert = internalMutation({
   },
 });
 
+export type ClaimSupportInboxMuseDigestRunResult = {
+  claimed: boolean;
+  deduped: boolean;
+  inFlight: boolean;
+  previousStatus: "claimed" | "delivered" | "undelivered" | null;
+  runId: Id<"supportInboxAlertRuns">;
+};
+
 export const claimSupportInboxMuseDigestRun = internalMutation({
   args: { now: v.number(), day: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<ClaimSupportInboxMuseDigestRunResult> => {
     const now =
       Number.isFinite(args.now) && args.now > 0 ? args.now : Date.now();
     const key = `${SUPPORT_INBOX_MUSE_RUN_KEY_PREFIX}${args.day}`;
@@ -431,9 +544,37 @@ export const claimSupportInboxMuseDigestRun = internalMutation({
       .withIndex("by_key", (q) => q.eq("key", key))
       .first();
     if (existing) {
+      if (existing.status === "delivered") {
+        return {
+          claimed: false,
+          deduped: true,
+          inFlight: false,
+          previousStatus: "delivered",
+          runId: existing._id,
+        };
+      }
+      if (existing.status === "claimed") {
+        const lastUpdatedAt = existing.updatedAt ?? existing.createdAt;
+        if (now - lastUpdatedAt < SUPPORT_INBOX_MUSE_CLAIM_LEASE_MS) {
+          return {
+            claimed: false,
+            deduped: false,
+            inFlight: true,
+            previousStatus: "claimed",
+            runId: existing._id,
+          };
+        }
+      }
+      await ctx.db.patch(existing._id, {
+        status: "claimed",
+        attempts: existing.attempts + 1,
+        updatedAt: now,
+        deliveryError: undefined,
+      });
       return {
-        claimed: false,
-        deduped: true,
+        claimed: true,
+        deduped: false,
+        inFlight: false,
         previousStatus: existing.status,
         runId: existing._id,
       };
@@ -449,11 +590,14 @@ export const claimSupportInboxMuseDigestRun = internalMutation({
     return {
       claimed: true,
       deduped: false,
+      inFlight: false,
       previousStatus: null,
       runId,
     };
   },
 });
+
+export type MarkSupportInboxMuseDigestRunResult = { updated: boolean };
 
 export const markSupportInboxMuseDigestRun = internalMutation({
   args: {
@@ -462,7 +606,10 @@ export const markSupportInboxMuseDigestRun = internalMutation({
     now: v.number(),
     error: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<MarkSupportInboxMuseDigestRunResult> => {
     const row = await ctx.db.get(args.runId);
     if (!row) return { updated: false };
     await ctx.db.patch(args.runId, {
@@ -476,6 +623,71 @@ export const markSupportInboxMuseDigestRun = internalMutation({
     return { updated: true };
   },
 });
+
+export type SetSupportInboxDigestWindowEndResult = {
+  updated: boolean;
+  lastDigestWindowEnd: number | null;
+};
+
+export const setSupportInboxDigestWindowEnd = internalMutation({
+  args: {
+    now: v.number(),
+    windowEnd: v.number(),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<SetSupportInboxDigestWindowEndResult> => {
+    if (
+      !Number.isFinite(args.windowEnd) ||
+      args.windowEnd <= 0
+    ) {
+      return { updated: false, lastDigestWindowEnd: null };
+    }
+    const state = await ctx.db
+      .query("supportInboxShadowState")
+      .withIndex("by_key", (q) => q.eq("key", SUPPORT_INBOX_STATE_KEY))
+      .first();
+    if (!state) return { updated: false, lastDigestWindowEnd: null };
+    const now =
+      Number.isFinite(args.now) && args.now > 0 ? args.now : Date.now();
+    const nextWindowEnd = Math.max(
+      state.lastDigestWindowEnd ?? 0,
+      args.windowEnd
+    );
+    await ctx.db.patch(state._id, {
+      lastDigestWindowEnd: nextWindowEnd,
+      updatedAt: now,
+    });
+    return { updated: true, lastDigestWindowEnd: nextWindowEnd };
+  },
+});
+
+export type SupportInboxMuseSummary = {
+  allowed: boolean;
+  reason: string;
+  attempted: boolean;
+  delivered: boolean;
+  deduped: boolean;
+  inFlight: boolean;
+  retried: boolean;
+  undelivered: boolean;
+  deliveryError?: string;
+};
+
+export type SupportInboxUrgentSummary = {
+  allowed: boolean;
+  reason: string;
+  eligible: number;
+  heldDuringShadow: number;
+  attempted: number;
+  sent: number;
+  failed: number;
+  deduped: number;
+  capped: number;
+  noWebhook: number;
+  disabled: number;
+};
 
 export type SupportInboxDigestRunSummary = {
   skipped: boolean;
@@ -500,32 +712,41 @@ export type SupportInboxDigestRunSummary = {
     digest: string | null;
     firstUrgent: string | null;
   };
-  muse: {
-    allowed: boolean;
-    reason: string;
-    attempted: boolean;
-    delivered: boolean;
-    deduped: boolean;
-    undelivered: boolean;
-    deliveryError?: string;
-  };
-  urgent: {
-    allowed: boolean;
-    reason: string;
-    eligible: number;
-    heldDuringShadow: number;
-    attempted: number;
-    sent: number;
-    failed: number;
-    deduped: number;
-    capped: number;
-    noWebhook: number;
-    disabled: number;
-  };
+  muse: SupportInboxMuseSummary;
+  urgent: SupportInboxUrgentSummary;
+};
+
+export type SupportInboxUrgentAlertsRunSummary = {
+  skipped: boolean;
+  reason?: string;
+  now: number;
+  shadowStartedAt: number | null;
+  shadowComplete: boolean;
+  urgentEnabled: boolean;
+  urgentAllowed: boolean;
+  urgentReason: string;
+  purgedExpired: number;
+  urgent: SupportInboxUrgentSummary;
 };
 
 function emptyGrouping(): SupportInboxGrouping {
   return { totalMessages: 0, totalGroups: 0, groups: [], omittedGroups: 0 };
+}
+
+function emptyUrgentSummary(reason: string): SupportInboxUrgentSummary {
+  return {
+    allowed: false,
+    reason,
+    eligible: 0,
+    heldDuringShadow: 0,
+    attempted: 0,
+    sent: 0,
+    failed: 0,
+    deduped: 0,
+    capped: 0,
+    noWebhook: 0,
+    disabled: 0,
+  };
 }
 
 async function deliverUrgentAlertWebhook(input: {
@@ -572,40 +793,208 @@ async function deliverMuseDigestWebhook(input: {
   }
 }
 
+async function deliverSupportInboxUrgentGroups(
+  ctx: ActionCtx,
+  input: {
+    now: number;
+    shadowStartedAt: number;
+    gate: SupportInboxShadowGate;
+    env: Record<string, string | undefined>;
+    deployment: { environment: string; host: string };
+    urgentGroups: SupportInboxDigestGroup[];
+  }
+): Promise<SupportInboxUrgentSummary> {
+  const summary: SupportInboxUrgentSummary = {
+    allowed: input.gate.urgentAllowed,
+    reason: input.gate.urgentReason,
+    eligible: input.urgentGroups.length,
+    heldDuringShadow: 0,
+    attempted: 0,
+    sent: 0,
+    failed: 0,
+    deduped: 0,
+    capped: 0,
+    noWebhook: 0,
+    disabled: 0,
+  };
+  if (!input.gate.shadowComplete) {
+    if (input.gate.urgentFlagEnabled) {
+      summary.heldDuringShadow = input.urgentGroups.length;
+    } else {
+      summary.disabled = input.urgentGroups.length;
+    }
+    return summary;
+  }
+  if (!input.gate.urgentAllowed) {
+    summary.disabled = input.urgentGroups.length;
+    return summary;
+  }
+  const webhook = resolveSupportInboxWebhookUrl(
+    input.env,
+    SUPPORT_INBOX_DISCORD_WEBHOOK_ENV
+  );
+  if (!webhook) {
+    summary.noWebhook = input.urgentGroups.length;
+    return summary;
+  }
+  for (const group of input.urgentGroups) {
+    const dedupeKey = `${SUPPORT_INBOX_URGENT_DEDUPE_PREFIX}${group.groupKey}`;
+    const message = buildSupportInboxUrgentAlertMessage({
+      group,
+      signalCode: group.signalCode,
+      now: input.now,
+      deployment: input.deployment,
+    });
+    const context = sanitizeSupportInboxText(
+      JSON.stringify({
+        groupKey: group.groupKey,
+        priority: group.priority,
+        count: group.count,
+        signalCode: group.signalCode,
+        environment: input.deployment.environment,
+        host: input.deployment.host,
+        shadowStartedAt: input.shadowStartedAt,
+      }),
+      4000
+    );
+    const reservation = await ctx.runMutation(
+      internal.supportInboxShadow.reserveSupportInboxUrgentAlert,
+      {
+        now: input.now,
+        dedupeKey,
+        message,
+        entityId: group.groupKey,
+        context,
+        dedupeWindowMs: SUPPORT_INBOX_URGENT_COOLDOWN_MS,
+      }
+    );
+    if (reservation.capped) {
+      summary.capped += 1;
+      continue;
+    }
+    if (!reservation.recorded || !reservation.alertId) {
+      summary.deduped += 1;
+      continue;
+    }
+    summary.attempted += 1;
+    const delivery = await deliverUrgentAlertWebhook({
+      webhook,
+      content: message,
+    });
+    await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
+      id: reservation.alertId,
+      delivered: delivery.ok,
+      error: delivery.error,
+    });
+    if (delivery.ok) summary.sent += 1;
+    else summary.failed += 1;
+  }
+  return summary;
+}
+
+export const runSupportInboxUrgentAlerts = internalAction({
+  args: {},
+  handler: async (ctx): Promise<SupportInboxUrgentAlertsRunSummary> => {
+    const now = Date.now();
+    const env = process.env;
+    const urgentEnabled =
+      env[SUPPORT_INBOX_URGENT_DISCORD_ENABLED_FLAG] === "true";
+    if (!urgentEnabled) {
+      return {
+        skipped: true,
+        reason: "disabled",
+        now,
+        shadowStartedAt: null,
+        shadowComplete: false,
+        urgentEnabled: false,
+        urgentAllowed: false,
+        urgentReason: "urgent_disabled",
+        purgedExpired: 0,
+        urgent: emptyUrgentSummary("urgent_disabled"),
+      };
+    }
+    const existingState = await ctx.runQuery(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    let shadowStartedAt = existingState?.shadowStartedAt ?? null;
+    if (shadowStartedAt === null) {
+      const ensured = await ctx.runMutation(
+        internal.supportInboxShadow.ensureSupportInboxShadowState,
+        {}
+      );
+      shadowStartedAt = ensured.shadowStartedAt;
+    }
+    const gate = evaluateSupportInboxShadowGate({
+      now,
+      shadowStartedAt,
+      env,
+    });
+    const purgeResult = await ctx.runMutation(
+      internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
+      {}
+    );
+    const rows = await ctx.runQuery(
+      internal.supportInboxShadow.listSupportInboxMessagesForDigest,
+      {
+        since: now - SUPPORT_INBOX_DAY_MS,
+        until: now,
+        limit: SUPPORT_INBOX_DIGEST_MAX_ROWS,
+      }
+    );
+    const grouping = groupSupportInboxMessages(
+      rows,
+      SUPPORT_INBOX_DIGEST_MAX_GROUPS
+    );
+    const urgentGroups = grouping.groups
+      .filter((group) => group.urgent)
+      .slice(0, SUPPORT_INBOX_URGENT_MAX_PER_RUN);
+    const deployment = convexDeploymentTag();
+    const urgent = await deliverSupportInboxUrgentGroups(ctx, {
+      now,
+      shadowStartedAt,
+      gate,
+      env,
+      deployment,
+      urgentGroups,
+    });
+    return {
+      skipped: false,
+      now,
+      shadowStartedAt,
+      shadowComplete: gate.shadowComplete,
+      urgentEnabled: true,
+      urgentAllowed: gate.urgentAllowed,
+      urgentReason: gate.urgentReason,
+      purgedExpired: purgeResult.deleted,
+      urgent,
+    };
+  },
+});
+
 export const runSupportInboxDigest = internalAction({
   args: {},
   handler: async (ctx): Promise<SupportInboxDigestRunSummary> => {
     const now = Date.now();
     const env = process.env;
     const day = utcDayForSupportInbox(now);
-    const windowStart = now - SUPPORT_INBOX_DIGEST_WINDOW_MS;
     const windowEnd = now;
     const urgentFlagEnabled =
       env[SUPPORT_INBOX_URGENT_DISCORD_ENABLED_FLAG] === "true";
     const museFlagEnabled =
       env[SUPPORT_INBOX_MUSE_DIGEST_ENABLED_FLAG] === "true";
 
-    const disabledMuse = {
+    const disabledMuse: SupportInboxMuseSummary = {
       allowed: false,
       reason: "muse_disabled",
       attempted: false,
       delivered: false,
       deduped: false,
+      inFlight: false,
+      retried: false,
       undelivered: false,
     };
-    const disabledUrgent = {
-      allowed: false,
-      reason: "urgent_disabled",
-      eligible: 0,
-      heldDuringShadow: 0,
-      attempted: 0,
-      sent: 0,
-      failed: 0,
-      deduped: 0,
-      capped: 0,
-      noWebhook: 0,
-      disabled: 0,
-    };
+    const disabledUrgent = emptyUrgentSummary("urgent_disabled");
 
     if (!urgentFlagEnabled && !museFlagEnabled) {
       return {
@@ -613,7 +1002,7 @@ export const runSupportInboxDigest = internalAction({
         reason: "disabled",
         now,
         day,
-        windowStart,
+        windowStart: now - SUPPORT_INBOX_DIGEST_WINDOW_MS,
         windowEnd,
         purgedExpired: 0,
         shadowStartedAt: null,
@@ -645,6 +1034,11 @@ export const runSupportInboxDigest = internalAction({
       );
       shadowStartedAt = ensured.shadowStartedAt;
     }
+    const lastDigestWindowEnd = existingState?.lastDigestWindowEnd ?? 0;
+    const windowStart =
+      lastDigestWindowEnd > 0 && lastDigestWindowEnd < now
+        ? lastDigestWindowEnd
+        : now - SUPPORT_INBOX_DIGEST_WINDOW_MS;
 
     const gate = evaluateSupportInboxShadowGate({
       now,
@@ -667,6 +1061,18 @@ export const runSupportInboxDigest = internalAction({
       rows,
       SUPPORT_INBOX_DIGEST_MAX_GROUPS
     );
+    const urgentRows = await ctx.runQuery(
+      internal.supportInboxShadow.listSupportInboxMessagesForDigest,
+      {
+        since: now - SUPPORT_INBOX_DAY_MS,
+        until: now,
+        limit: SUPPORT_INBOX_DIGEST_MAX_ROWS,
+      }
+    );
+    const urgentGrouping = groupSupportInboxMessages(
+      urgentRows,
+      SUPPORT_INBOX_DIGEST_MAX_GROUPS
+    );
     const deployment = convexDeploymentTag();
     const digestContent = buildSupportInboxDigestMessage({
       day,
@@ -679,7 +1085,7 @@ export const runSupportInboxDigest = internalAction({
       museAllowed: gate.museAllowed,
       deployment,
     });
-    const urgentGroups = grouping.groups
+    const urgentGroups = urgentGrouping.groups
       .filter((group) => group.urgent)
       .slice(0, SUPPORT_INBOX_URGENT_MAX_PER_RUN);
     const firstUrgentGroup: SupportInboxDigestGroup | null =
@@ -718,6 +1124,8 @@ export const runSupportInboxDigest = internalAction({
         attempted: false,
         delivered: false,
         deduped: false,
+        inFlight: false,
+        retried: false,
         undelivered: false,
       },
       urgent: {
@@ -759,11 +1167,17 @@ export const runSupportInboxDigest = internalAction({
           internal.supportInboxShadow.claimSupportInboxMuseDigestRun,
           { now, day }
         );
-        if (!claim.claimed || !claim.runId) {
-          summary.muse.reason = "day_already_claimed";
-          summary.muse.deduped = true;
+        if (!claim.claimed) {
+          summary.muse.reason = claim.inFlight
+            ? "delivery_in_flight"
+            : "day_already_claimed";
+          summary.muse.deduped = claim.deduped;
+          summary.muse.inFlight = claim.inFlight;
         } else {
           summary.muse.attempted = true;
+          summary.muse.retried =
+            claim.previousStatus === "undelivered" ||
+            claim.previousStatus === "claimed";
           const delivery = await deliverMuseDigestWebhook({
             destination,
             content: digestContent,
@@ -784,79 +1198,24 @@ export const runSupportInboxDigest = internalAction({
             summary.muse.reason = "delivery_failed";
           } else {
             summary.muse.reason = "allowed";
+            await ctx.runMutation(
+              internal.supportInboxShadow.setSupportInboxDigestWindowEnd,
+              { now, windowEnd }
+            );
           }
         }
       }
     }
 
-    // Urgent Discord alerts (gated by exact-true flag + shadow + webhook).
-    if (!gate.urgentAllowed) {
-      summary.urgent.disabled = urgentGroups.length;
-    } else {
-      const webhook = resolveSupportInboxWebhookUrl(
-        env,
-        SUPPORT_INBOX_DISCORD_WEBHOOK_ENV
-      );
-      if (!webhook) {
-        summary.urgent.noWebhook = urgentGroups.length;
-      } else {
-        for (const group of urgentGroups) {
-          const dedupeKey = `${SUPPORT_INBOX_URGENT_DEDUPE_PREFIX}${group.groupKey}`;
-          const message = buildSupportInboxUrgentAlertMessage({
-            group,
-            signalCode: group.signalCode,
-            now,
-            deployment,
-          });
-          const context = sanitizeSupportInboxText(
-            JSON.stringify({
-              groupKey: group.groupKey,
-              priority: group.priority,
-              count: group.count,
-              signalCode: group.signalCode,
-              environment: deployment.environment,
-              host: deployment.host,
-              shadowStartedAt,
-            }),
-            4000
-          );
-          const reservation = await ctx.runMutation(
-            internal.supportInboxShadow.reserveSupportInboxUrgentAlert,
-            {
-              now,
-              dedupeKey,
-              message,
-              entityId: group.groupKey,
-              context,
-              dedupeWindowMs: SUPPORT_INBOX_URGENT_COOLDOWN_MS,
-            }
-          );
-          if (reservation.capped) {
-            summary.urgent.capped += 1;
-            continue;
-          }
-          if (!reservation.recorded || !reservation.alertId) {
-            summary.urgent.deduped += 1;
-            continue;
-          }
-          summary.urgent.attempted += 1;
-          const delivery = await deliverUrgentAlertWebhook({
-            webhook,
-            content: message,
-          });
-          await ctx.runMutation(internal.opsAlerts.markOpsAlertDelivered, {
-            id: reservation.alertId,
-            delivered: delivery.ok,
-            error: delivery.error,
-          });
-          if (delivery.ok) summary.urgent.sent += 1;
-          else summary.urgent.failed += 1;
-        }
-      }
-    }
+    summary.urgent = await deliverSupportInboxUrgentGroups(ctx, {
+      now,
+      shadowStartedAt,
+      gate,
+      env,
+      deployment,
+      urgentGroups,
+    });
 
     return summary;
   },
 });
-
-

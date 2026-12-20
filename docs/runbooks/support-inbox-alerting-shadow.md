@@ -15,12 +15,14 @@
 - **Resend read:** read-only `GET /emails/receiving?limit=25` + detail
   `GET /emails/receiving/<id>` using existing Vercel server env
   `RESEND_RECEIVING_API_KEY` (no send/mark-read/inbox mutation endpoints).
-  Bounded to 5 list pages and 50 detail fetches per poll; transient 429/5xx and
-  network/timeout retried up to 3 total attempts with bounded backoff (honors
-  numeric `Retry-After` on 429 up to 1s), permanent failures fail closed and
-  Inngest retries the step. Rows whose list `created_at` is older than the
-  persisted watermark skip the detail fetch (no-op replay still handled by
-  Convex email-ID dedupe at the boundary). No `to` filter is sent to the list call because forwarded
+  Success responses are validated with Zod before use. Bounded to 5 list pages
+  and 50 detail fetches per poll; transient 429/5xx and network/timeout retried
+  up to 3 total attempts with bounded backoff (honors numeric `Retry-After` on
+  429 up to 1s), permanent/schema failures fail closed and Inngest retries the
+  step. Before spending the detail budget, the worker asks Convex
+  `/support-inbox/shadow/filter-unseen` which hashed IDs are not already
+  persisted, so known IDs skip detail fetches and a backlog larger than 50
+  drains across subsequent polls instead of starving older mail. No `to` filter is sent to the list call because forwarded
   mail can rewrite the outer recipient; the local predicate accepts support@
   only:
   - case-insensitive `to` recipient equal to `support@huckleberry.art`, or
@@ -56,6 +58,10 @@
   - P2: billing/refund/dispute.
   - P3: technical, sales.
   - P4: general.
+  - Quarantine is computed independently of which priority rule matched, so
+    combined signals (e.g. account-access text plus a pasted password) still
+    mark `quarantined: true`. Card numbers are redacted in stored/digested
+    sender/subject text as well as body classification.
 - **7-day shadow gate + activation:** Convex action `runSupportInboxDigest`
   uses its own server clock and persisted `shadowStartedAt`.
   - During the first 7 full days (7×24h) even exact-true delivery flags return
@@ -67,15 +73,25 @@
     `SUPPORT_INBOX_MUSE_DIGEST_ENABLED=true` (Convex env) and placeholder
     destination `SUPPORT_INBOX_MUSE_DIGEST_WEBHOOK_URL`. Missing webhook or
     destination returns undelivered with no fetch.
-  - Urgent Discord reuses the `opsAlerts` pattern (row recorded before
-    delivery, dedupe/cooldown, hour/day caps, `allowed_mentions.parse: []`, no
-    mention pings). Daily Muse claim is atomic per UTC day via
-    `supportInboxAlertRuns` (`key` unique), so replay is a no-op.
+  - Urgent Discord runs on a standalone `/support-inbox/urgent/run` action
+    invoked after each 15-minute poll (and as daily catch-up), so urgent mail
+    does not wait for the daily digest; it reuses the `opsAlerts` pattern (row
+    recorded before delivery, dedupe/cooldown, hour/day caps,
+    `allowed_mentions.parse: []`, no mention pings).
+  - Daily Muse digest uses a persisted `lastDigestWindowEnd` cutoff and selects
+    rows by ingestion time (`firstSeenAt`) since that cutoff, so late-arriving
+    mail ingested after a digest query is included next time without gaps.
+    The claim is atomic per UTC day via `supportInboxAlertRuns` (`key` unique):
+    completed days dedupe, failed (`undelivered`) deliveries and stale claims
+    beyond the 5-minute lease can retry, and a successful delivery advances
+    `lastDigestWindowEnd`.
 - **Retention:** `supportInboxMessages` stores only minimal sanitized metadata
   (`sender`, `subject`, `priority`, `urgent`, `quarantined`, `signalCode`,
-  `receivedAt`, hash keys) with default `retainUntil = now + 90 days`; daily
-  digest action runs a bounded purge (200 rows). 90 days is a proposed default
-  and needs ops/privacy confirmation; no destructive migration is included.
+  `receivedAt`, hash keys) with default `retainUntil = now + 90 days`; the
+  bounded purge deletes expired message rows plus expired support-inbox
+  `opsAlerts` copies (90-day limit) and expired `supportInboxAlertRuns` rows
+  (200-row batches). 90 days is a proposed default and needs ops/privacy
+  confirmation; no destructive migration is included.
 - **No replies/mark-read:** no Resend send API, reply path, or mark-read call
   exists. Human-approved reply UI/drafting remains a later dependency;
   `autoRepliesSent` is always 0.

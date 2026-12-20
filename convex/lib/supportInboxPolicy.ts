@@ -17,6 +17,7 @@ export const SUPPORT_INBOX_MAX_LIST_PAGES = 5;
 export const SUPPORT_INBOX_LIST_PAGE_SIZE = 25;
 export const SUPPORT_INBOX_MAX_DETAIL_FETCHES_PER_POLL = 50;
 export const SUPPORT_INBOX_MAX_INGEST_MESSAGES_PER_REQUEST = 100;
+export const SUPPORT_INBOX_MAX_FILTER_HASHES = 200;
 
 export const SUPPORT_INBOX_DAY_MS = 24 * 60 * 60 * 1000;
 export const SUPPORT_INBOX_SHADOW_DAYS = 7;
@@ -34,6 +35,7 @@ export const SUPPORT_INBOX_URGENT_MAX_PER_RUN = 20;
 export const SUPPORT_INBOX_URGENT_MAX_PER_HOUR = 10;
 export const SUPPORT_INBOX_URGENT_MAX_PER_DAY = 30;
 export const SUPPORT_INBOX_URGENT_COOLDOWN_MS = SUPPORT_INBOX_DAY_MS;
+export const SUPPORT_INBOX_MUSE_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
 export const SUPPORT_INBOX_SENDER_MAX_CHARS = 120;
 export const SUPPORT_INBOX_SUBJECT_MAX_CHARS = 160;
@@ -122,6 +124,7 @@ const SECRET_TOKEN_PATTERN =
 const PASSWORD_ASSIGNMENT_PATTERN =
   /\b(?:password|passcode|api[_ -]?key|token)\s*[:=]\s*\S+/gi;
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const CARD_NUMBER_PATTERN = /\b(?:\d[ -]*?){13,19}\b/g;
 const HTML_TAG_PATTERN = /<\/?[A-Za-z][^>]*>/g;
 const HTML_SCRIPT_STYLE_PATTERN =
   /<(script|style)[^>]*>[\s\S]*?<\/\1>/gi;
@@ -292,6 +295,7 @@ export function sanitizeSupportInboxText(
     .replace(BEARER_PATTERN, "Bearer [redacted]")
     .replace(SECRET_TOKEN_PATTERN, "[redacted]")
     .replace(PASSWORD_ASSIGNMENT_PATTERN, "[redacted]")
+    .replace(CARD_NUMBER_PATTERN, "[number]")
     .replace(MENTION_PATTERN, "[mention]");
   out = replaceControlCharacters(out).replace(/\s+/g, " ").trim();
   const limit = Number.isFinite(maxLength)
@@ -534,21 +538,25 @@ export function classifySupportInboxMessage(input: {
   );
   const combined = `${stripHtmlForSupportInbox(input.subject)}\n${body}`;
 
+  const promptInjection = matchesAny(PROMPT_INJECTION_PATTERNS, combined);
+  const phishing = matchesAny(PHISHING_PATTERNS, combined);
+  const sensitiveCredentials = matchesAny(
+    SENSITIVE_CREDENTIAL_PATTERNS,
+    combined
+  );
+  const quarantined = promptInjection || phishing || sensitiveCredentials;
   let signalCode: SupportInboxSignalCode = "general";
   let priority: SupportInboxPriority = "P4";
   let urgent = false;
-  let quarantined = false;
 
-  if (matchesAny(PROMPT_INJECTION_PATTERNS, combined)) {
+  if (promptInjection) {
     signalCode = "prompt_injection";
     priority = "P1";
     urgent = true;
-    quarantined = true;
-  } else if (matchesAny(PHISHING_PATTERNS, combined)) {
+  } else if (phishing) {
     signalCode = "phishing";
     priority = "P1";
     urgent = true;
-    quarantined = true;
   } else if (matchesAny(LEGAL_PRIVACY_PATTERNS, combined)) {
     signalCode = "legal_privacy";
     priority = "P1";
@@ -565,11 +573,10 @@ export function classifySupportInboxMessage(input: {
     signalCode = "outage";
     priority = "P1";
     urgent = true;
-  } else if (matchesAny(SENSITIVE_CREDENTIAL_PATTERNS, combined)) {
+  } else if (sensitiveCredentials) {
     signalCode = "sensitive_credentials";
     priority = "P1";
     urgent = true;
-    quarantined = true;
   } else if (matchesAny(BILLING_REFUND_PATTERNS, combined)) {
     signalCode = "billing_refund";
     priority = "P2";

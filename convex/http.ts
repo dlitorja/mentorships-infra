@@ -4,6 +4,7 @@ import { api } from "./_generated/api";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import {
+  SUPPORT_INBOX_MAX_FILTER_HASHES,
   SUPPORT_INBOX_MAX_INGEST_MESSAGES_PER_REQUEST,
   isSupportInboxPriority,
   isSupportInboxSha256Hex,
@@ -5984,6 +5985,77 @@ http.route({
   path: "/support-inbox/shadow/ingest",
   method: "POST",
   handler: httpSupportInboxShadowIngest,
+});
+
+const httpSupportInboxShadowFilterUnseen = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawHashes = (body as Record<string, unknown>).emailIdHashes;
+  if (
+    !Array.isArray(rawHashes) ||
+    rawHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES ||
+    rawHashes.some(
+      (hash) => typeof hash !== "string" || !isSupportInboxSha256Hex(hash)
+    )
+  ) {
+    return new Response(
+      JSON.stringify({ error: "emailIdHashes must be a bounded hash array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runQuery(
+      internal.supportInboxShadow.filterUnseenSupportInboxEmailIdHashes,
+      { emailIdHashes: rawHashes as string[] }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox filter failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/filter-unseen",
+  method: "POST",
+  handler: httpSupportInboxShadowFilterUnseen,
+});
+
+const httpRunSupportInboxUrgentAlerts = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/urgent/run",
+  method: "POST",
+  handler: httpRunSupportInboxUrgentAlerts,
 });
 
 const httpRunSupportInboxDigest = httpAction(async (ctx, request) => {

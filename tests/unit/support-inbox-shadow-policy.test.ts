@@ -134,6 +134,18 @@ describe("support inbox deterministic classification and sanitization", () => {
     expect(
       classifySupportInboxMessage({
         from: "a@example.test",
+        subject: "Locked out of my account",
+        text: "I am locked out and cannot log in. password: synthetic-secret",
+      })
+    ).toMatchObject({
+      priority: "P1",
+      urgent: true,
+      quarantined: true,
+      signalCode: "account_access",
+    });
+    expect(
+      classifySupportInboxMessage({
+        from: "a@example.test",
         subject: "Plans for a small cohort",
         text: "Can you share pricing and plans?",
       })
@@ -163,7 +175,7 @@ describe("support inbox deterministic classification and sanitization", () => {
     );
     expect(sender).toBe("student@example.test");
     const subject = sanitizeSupportInboxSubject(
-      "<b>Hello</b>\r\n@everyone <@123> https://example.test/reset?token=abc token: SYNTHETIC_TOKEN_VALUE"
+      "<b>Hello</b>\r\n@everyone <@123> https://example.test/reset?token=abc token: SYNTHETIC_TOKEN_VALUE card 4111 1111 1111 1111 charged twice"
     );
     expect(subject).not.toContain("\n");
     expect(subject).not.toContain("\r");
@@ -171,8 +183,14 @@ describe("support inbox deterministic classification and sanitization", () => {
     expect(subject).not.toContain("<@123>");
     expect(subject).not.toContain("https://");
     expect(subject).not.toContain("SYNTHETIC_TOKEN_VALUE");
+    expect(subject).not.toContain("4111 1111 1111 1111");
     expect(subject).toContain("[url]");
     expect(subject).toContain("[mention]");
+    expect(subject).toContain("[number]");
+    const storedLabel = sanitizeSupportInboxSubject(
+      "Card 4111 1111 1111 1111 charged twice"
+    );
+    expect(storedLabel).toBe("Card [number] charged twice");
   });
 });
 

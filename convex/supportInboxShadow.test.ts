@@ -74,7 +74,8 @@ function makeFetchMock() {
 
 async function seedState(
   t: ReturnType<typeof convexTest>,
-  shadowStartedAt: number
+  shadowStartedAt: number,
+  lastDigestWindowEnd?: number
 ): Promise<void> {
   await t.run(async (ctx) => {
     await ctx.db.insert("supportInboxShadowState", {
@@ -82,6 +83,7 @@ async function seedState(
       shadowStartedAt,
       lastReceivedAt: 0,
       lastEmailIdHash: "",
+      ...(lastDigestWindowEnd !== undefined ? { lastDigestWindowEnd } : {}),
       createdAt: shadowStartedAt,
       updatedAt: shadowStartedAt,
     });
@@ -96,6 +98,7 @@ async function seedMessage(
     sender: string;
     subject: string;
     receivedAt: number;
+    firstSeenAt: number;
     priority: "P1" | "P2" | "P3" | "P4";
     urgent: boolean;
     quarantined: boolean;
@@ -111,7 +114,7 @@ async function seedMessage(
       sender: overrides.sender ?? "student@example.test",
       subject: overrides.subject ?? "Help with billing",
       receivedAt: overrides.receivedAt ?? now - 1_000,
-      firstSeenAt: now - 1_000,
+      firstSeenAt: overrides.firstSeenAt ?? now - 1_000,
       priority: overrides.priority ?? "P3",
       urgent: overrides.urgent ?? false,
       quarantined: overrides.quarantined ?? false,
@@ -362,6 +365,101 @@ describe("support inbox shadow state and ingest idempotency", () => {
     expect(serialized).not.toContain("RAW_BODY_MUST_BE_IGNORED");
     expect(serialized).not.toContain("RAW_HTML_MUST_BE_IGNORED");
     expect(stored[0].receivedAt).toBe(2_000);
+
+    expect(
+      (
+        await t.fetch("/support-inbox/shadow/filter-unseen", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailIdHashes: [hex("c")] }),
+        })
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await t.fetch("/support-inbox/shadow/filter-unseen", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ emailIdHashes: ["bad"] }),
+        })
+      ).status
+    ).toBe(400);
+    const filterResponse = await t.fetch(
+      "/support-inbox/shadow/filter-unseen",
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ emailIdHashes: [hex("c"), hex("d")] }),
+      }
+    );
+    expect(filterResponse.status).toBe(200);
+    expect(await filterResponse.json()).toEqual({ unseen: [hex("d")] });
+  });
+
+  test("purge removes expired support-inbox alert copies and day runs while keeping fresh/unrelated rows", async () => {
+    const t = convexTest(schema, modules);
+    const now = Date.now();
+    const old = now - 91 * 24 * 60 * 60 * 1000;
+    await t.run(async (ctx) => {
+      await ctx.db.insert("opsAlerts", {
+        severity: "critical",
+        event: SUPPORT_INBOX_URGENT_EVENT,
+        dedupeKey: "support-inbox:urgent:old",
+        message: "old copy",
+        delivered: true,
+        createdAt: old,
+      });
+      await ctx.db.insert("opsAlerts", {
+        severity: "critical",
+        event: SUPPORT_INBOX_URGENT_EVENT,
+        dedupeKey: "support-inbox:urgent:fresh",
+        message: "fresh copy",
+        delivered: true,
+        createdAt: now,
+      });
+      await ctx.db.insert("opsAlerts", {
+        severity: "warning",
+        event: "unrelated.event",
+        dedupeKey: "unrelated",
+        message: "keep me",
+        delivered: true,
+        createdAt: old,
+      });
+      await ctx.db.insert("supportInboxAlertRuns", {
+        key: "support-inbox:muse-digest:old",
+        kind: "muse_digest",
+        status: "delivered",
+        attempts: 1,
+        createdAt: old,
+        updatedAt: old,
+      });
+      await ctx.db.insert("supportInboxAlertRuns", {
+        key: "support-inbox:muse-digest:fresh",
+        kind: "muse_digest",
+        status: "delivered",
+        attempts: 1,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    const result = await t.mutation(
+      internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
+      {}
+    );
+    expect(result).toMatchObject({ deleted: 2, deletedAlerts: 1, deletedRuns: 1 });
+    const alerts = await t.run(async (ctx) =>
+      ctx.db.query("opsAlerts").collect()
+    );
+    expect(alerts.map((row) => row.event).sort()).toEqual([
+      "support_inbox.urgent",
+      "unrelated.event",
+    ]);
+    const runs = await t.run(async (ctx) =>
+      ctx.db.query("supportInboxAlertRuns").collect()
+    );
+    expect(runs.map((row) => row.key)).toEqual([
+      "support-inbox:muse-digest:fresh",
+    ]);
   });
 });
 
@@ -392,10 +490,47 @@ describe("support inbox gated digest + urgent Discord + Muse seam", () => {
       await t.run(async (ctx) => ctx.db.query("supportInboxAlertRuns").collect())
     ).toHaveLength(0);
 
+    const urgentAction = await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    );
+    expect(urgentAction).toMatchObject({
+      skipped: true,
+      reason: "disabled",
+      urgent: { attempted: 0, sent: 0 },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      await t.query(internal.supportInboxShadow.getSupportInboxShadowState, {})
+    ).toBeNull();
+
     const authHeaders = {
       "Content-Type": "application/json",
       Authorization: "Bearer test-http-key-q55",
     };
+    expect(
+      (
+        await t.fetch("/support-inbox/urgent/run", {
+          method: "POST",
+          body: JSON.stringify({ now: 1 }),
+        })
+      ).status
+    ).toBe(401);
+    const urgentResponse = await t.fetch("/support-inbox/urgent/run", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ now: 1, shadowStartedAt: 1 }),
+    });
+    expect(urgentResponse.status).toBe(200);
+    expect(await urgentResponse.json()).toMatchObject({
+      skipped: true,
+      reason: "disabled",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      await t.query(internal.supportInboxShadow.getSupportInboxShadowState, {})
+    ).toBeNull();
+
     expect(
       (
         await t.fetch("/support-inbox/digest/run", {
@@ -676,5 +811,211 @@ describe("support inbox gated digest + urgent Discord + Muse seam", () => {
     expect(
       await t.run(async (ctx) => ctx.db.query("opsAlerts").collect())
     ).toHaveLength(10);
+  });
+
+  test("standalone urgent action holds during shadow then sends promptly after 7d with dedupe", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      urgent: "true",
+      discord: "https://discord.example/webhook",
+    });
+    const { fetchMock } = makeFetchMock();
+    const now = Date.now();
+    await seedState(t, now - SUPPORT_INBOX_SHADOW_MS + 60_000);
+    await seedMessage(t, {
+      emailIdHash: hex("a"),
+      groupKey: hex("c"),
+      sender: "outage@example.test",
+      subject: "Checkout is down for every customer",
+      receivedAt: now - 1_000,
+      priority: "P1",
+      urgent: true,
+      signalCode: "outage",
+    });
+    const held = (await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    )) as {
+      shadowComplete: boolean;
+      urgent: { heldDuringShadow: number; attempted: number; sent: number };
+    };
+    expect(held.shadowComplete).toBe(false);
+    expect(held.urgent).toMatchObject({
+      heldDuringShadow: 1,
+      attempted: 0,
+      sent: 0,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      await t.run(async (ctx) => ctx.db.query("opsAlerts").collect())
+    ).toHaveLength(0);
+
+    await t.run(async (ctx) => {
+      const state = await ctx.db
+        .query("supportInboxShadowState")
+        .withIndex("by_key", (q) => q.eq("key", "default"))
+        .first();
+      if (!state) throw new Error("state missing");
+      await ctx.db.patch(state._id, {
+        shadowStartedAt: now - SUPPORT_INBOX_SHADOW_MS - 60_000,
+      });
+    });
+    const sent = (await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    )) as {
+      shadowComplete: boolean;
+      urgent: { attempted: number; sent: number; deduped: number };
+    };
+    expect(sent.shadowComplete).toBe(true);
+    expect(sent.urgent).toMatchObject({ attempted: 1, sent: 1, deduped: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const replay = (await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    )) as { urgent: { attempted: number; sent: number; deduped: number } };
+    expect(replay.urgent).toMatchObject({ attempted: 0, deduped: 1, sent: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("late mail ingested after the previous digest cutoff is included in the next digest", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      muse: "true",
+      museWebhook: "https://muse.example/webhook",
+    });
+    const { fetchMock } = makeFetchMock();
+    const base = Date.now();
+    await seedState(t, base - SUPPORT_INBOX_SHADOW_MS - 60_000, base - 24 * 60 * 60 * 1000);
+    await seedMessage(t, {
+      emailIdHash: hex("a"),
+      groupKey: hex("c"),
+      sender: "late@example.test",
+      subject: "Late-arriving invoice question",
+      receivedAt: base - 24 * 60 * 60 * 1000 - 60_000,
+      firstSeenAt: base - 1_000,
+      priority: "P2",
+      urgent: false,
+      signalCode: "billing_refund",
+    });
+    const summary = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(summary.shadowComplete).toBe(true);
+    expect(summary.grouping.totalMessages).toBe(1);
+    expect(summary.grouping.groups[0]?.subject).toBe(
+      "Late-arriving invoice question"
+    );
+    expect(summary.muse).toMatchObject({ attempted: true, delivered: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const state = await t.query(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    expect(state?.lastDigestWindowEnd).toBeGreaterThan(
+      base - 24 * 60 * 60 * 1000
+    );
+  });
+
+  test("failed Muse digest delivery can retry same day while completed day dedupes, and stale claims expire", async () => {
+    const t = convexTest(schema, modules);
+    setDigestEnv({
+      muse: "true",
+      museWebhook: "https://muse.example/webhook",
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const now = Date.now();
+    await seedState(t, now - SUPPORT_INBOX_SHADOW_MS - 60_000);
+    await seedMessage(t, {
+      emailIdHash: hex("a"),
+      groupKey: hex("c"),
+      sender: "student@example.test",
+      subject: "Normal question",
+      receivedAt: now - 1_000,
+      priority: "P3",
+      urgent: false,
+      signalCode: "general",
+    });
+
+    const first = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(first.muse).toMatchObject({
+      attempted: true,
+      delivered: false,
+      undelivered: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const second = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(second.muse).toMatchObject({
+      attempted: true,
+      delivered: true,
+      retried: true,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const runs = await t.run(async (ctx) =>
+      ctx.db.query("supportInboxAlertRuns").collect()
+    );
+    expect(runs[0]).toMatchObject({
+      status: "delivered",
+      attempts: 2,
+    });
+
+    const third = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(third.muse).toMatchObject({
+      attempted: false,
+      deduped: true,
+      delivered: false,
+      inFlight: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Fresh claim is in-flight; stale claim lease can be taken over.
+    const day = "2026-12-21";
+    const claim1 = await t.mutation(
+      internal.supportInboxShadow.claimSupportInboxMuseDigestRun,
+      { now: Date.now(), day }
+    );
+    expect(claim1).toMatchObject({ claimed: true });
+    const claim2 = await t.mutation(
+      internal.supportInboxShadow.claimSupportInboxMuseDigestRun,
+      { now: Date.now(), day }
+    );
+    expect(claim2).toMatchObject({
+      claimed: false,
+      inFlight: true,
+      deduped: false,
+    });
+    await t.run(async (ctx) => {
+      const row = await ctx.db
+        .query("supportInboxAlertRuns")
+        .withIndex("by_key", (q) =>
+          q.eq("key", `support-inbox:muse-digest:${day}`)
+        )
+        .first();
+      if (!row) throw new Error("run missing");
+      await ctx.db.patch(row._id, { updatedAt: Date.now() - 10 * 60 * 1000 });
+    });
+    const claim3 = await t.mutation(
+      internal.supportInboxShadow.claimSupportInboxMuseDigestRun,
+      { now: Date.now(), day }
+    );
+    expect(claim3).toMatchObject({
+      claimed: true,
+      previousStatus: "claimed",
+    });
   });
 });

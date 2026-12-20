@@ -60,7 +60,7 @@ type PollHandler = (args: {
   skipped?: "disabled";
   listed: number;
   detailsFetched: number;
-  skippedByWatermark: number;
+  skippedKnown: number;
   supportMatched: number;
   ignoredNonSupport: number;
   inserted: number;
@@ -123,10 +123,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function configureConvex(overrides: {
-  inserted?: (messages: unknown[]) => number;
-  duplicates?: (messages: unknown[]) => number;
-} = {}): void {
+function configureConvex(
+  overrides: {
+    inserted?: (messages: unknown[]) => number;
+    duplicates?: (messages: unknown[]) => number;
+  } = {},
+  seen: Set<string> = new Set<string>()
+): void {
   convexServerCall.mockImplementation(
     async (path: string, body: Record<string, unknown>) => {
       if (path === "/support-inbox/shadow/ensure") {
@@ -137,8 +140,24 @@ function configureConvex(overrides: {
           lastEmailIdHash: "",
         };
       }
+      if (path === "/support-inbox/shadow/filter-unseen") {
+        const hashes = Array.isArray(body.emailIdHashes)
+          ? (body.emailIdHashes as string[])
+          : [];
+        return { unseen: hashes.filter((hash) => !seen.has(hash)) };
+      }
       if (path === "/support-inbox/shadow/ingest") {
         const messages = Array.isArray(body.messages) ? body.messages : [];
+        for (const message of messages) {
+          if (
+            message &&
+            typeof message === "object" &&
+            typeof (message as { emailIdHash?: unknown }).emailIdHash ===
+              "string"
+          ) {
+            seen.add((message as { emailIdHash: string }).emailIdHash);
+          }
+        }
         return {
           inserted: overrides.inserted
             ? overrides.inserted(messages)
@@ -149,6 +168,9 @@ function configureConvex(overrides: {
           lastReceivedAt: 0,
           lastEmailIdHash: "",
         };
+      }
+      if (path === "/support-inbox/urgent/run") {
+        return { skipped: true, reason: "disabled" };
       }
       if (path === "/support-inbox/digest/run") {
         return { skipped: false, day: "2026-12-20" };
@@ -473,22 +495,39 @@ describe("support inbox shadow poll", () => {
     expect(authCalls).toBe(1);
   });
 
-  it("uses the persisted watermark to skip old mail without detail fetches", async () => {
+  it("skips known email IDs before spending detail fetches using persisted state", async () => {
     process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
-    const watermark = Date.parse("2026-12-20T13:40:00.000Z");
+    const unseenHash = await sha256HexForSupportInbox("resend-syn-001");
+    const knownHashes = new Set<string>();
+    for (const mail of SYNTHETIC_RESEND_MAILS) {
+      if (mail.id !== "resend-syn-001") {
+        knownHashes.add(await sha256HexForSupportInbox(mail.id));
+      }
+    }
     convexServerCall.mockImplementation(
       async (path: string, body: Record<string, unknown>) => {
         if (path === "/support-inbox/shadow/ensure") {
           return {
             created: false,
             shadowStartedAt: 1,
-            lastReceivedAt: watermark,
-            lastEmailIdHash: await sha256HexForSupportInbox("resend-syn-prev"),
+            lastReceivedAt: 0,
+            lastEmailIdHash: "",
+          };
+        }
+        if (path === "/support-inbox/shadow/filter-unseen") {
+          const hashes = Array.isArray(body.emailIdHashes)
+            ? (body.emailIdHashes as string[])
+            : [];
+          return {
+            unseen: hashes.filter((hash) => !knownHashes.has(hash)),
           };
         }
         if (path === "/support-inbox/shadow/ingest") {
           const messages = Array.isArray(body.messages) ? body.messages : [];
           return { inserted: messages.length, duplicates: 0 };
+        }
+        if (path === "/support-inbox/urgent/run") {
+          return { skipped: true, reason: "disabled" };
         }
         throw new Error(`unexpected convex path ${path}`);
       }
@@ -497,18 +536,89 @@ describe("support inbox shadow poll", () => {
     const result = await runPoll({ step: inlineStep() });
     expect(result).toMatchObject({
       listed: 8,
-      skippedByWatermark: 7,
+      skippedKnown: 7,
       detailsFetched: 1,
       supportMatched: 1,
       inserted: 1,
       ignoredNonSupport: 0,
     });
-    expect(calls).toHaveLength(2); // 1 list + 1 detail for the newer message
+    expect(calls).toHaveLength(2); // 1 list + 1 detail for the only unseen message
     expect(calls.every((call) => call.method === "GET")).toBe(true);
+    const filterCall = convexServerCall.mock.calls.find(
+      (call) => call[0] === "/support-inbox/shadow/filter-unseen"
+    );
+    expect(
+      (filterCall?.[1] as { emailIdHashes: string[] }).emailIdHashes
+    ).toHaveLength(8);
     const ingestCall = convexServerCall.mock.calls.find(
       (call) => call[0] === "/support-inbox/shadow/ingest"
     );
-    expect((ingestCall?.[1] as { messages: unknown[] }).messages).toHaveLength(1);
+    const ingested = (ingestCall?.[1] as { messages: Array<{ emailIdHash: string }> })
+      .messages;
+    expect(ingested).toHaveLength(1);
+    expect(ingested[0].emailIdHash).toBe(unseenHash);
+  });
+
+  it("drains older mail across polls when a mailbox exceeds the 50-detail budget", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    const seen = new Set<string>();
+    configureConvex({}, seen);
+    const mails = Array.from({ length: 60 }, (_, index) => buildMail(index));
+    mockResendPages([mails.slice(0, 25), mails.slice(25, 50), mails.slice(50)]);
+
+    const first = await runPoll({ step: inlineStep() });
+    expect(first).toMatchObject({
+      listed: 60,
+      detailsFetched: 50,
+      supportMatched: 50,
+      inserted: 50,
+      capHit: true,
+      pagesScanned: 3,
+    });
+    const second = await runPoll({ step: inlineStep() });
+    expect(second).toMatchObject({
+      listed: 60,
+      detailsFetched: 10,
+      skippedKnown: 50,
+      supportMatched: 10,
+      inserted: 10,
+      duplicates: 0,
+      capHit: false,
+      pagesScanned: 3,
+    });
+    expect(seen.size).toBe(60);
+    const ingestCalls = convexServerCall.mock.calls.filter(
+      (call) => call[0] === "/support-inbox/shadow/ingest"
+    );
+    expect(ingestCalls).toHaveLength(2);
+    expect(
+      (
+        ingestCalls[0][1] as { messages: unknown[] }
+      ).messages.length +
+        (ingestCalls[1][1] as { messages: unknown[] }).messages.length
+    ).toBe(60);
+  });
+
+  it("rejects an invalid Resend response shape without retrying or ingesting", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    configureConvex();
+    let fetchCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        fetchCalls += 1;
+        return jsonResponse({ data: "not-an-array" });
+      })
+    );
+    await expect(runPoll({ step: inlineStep() })).rejects.toThrow(
+      /response schema invalid/
+    );
+    expect(fetchCalls).toBe(1);
+    expect(
+      convexServerCall.mock.calls.some(
+        (call) => call[0] === "/support-inbox/shadow/ingest"
+      )
+    ).toBe(false);
   });
 
   it("fails a mid-pagination error closed without ingesting partial page metadata", async () => {
