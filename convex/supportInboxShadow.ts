@@ -193,9 +193,62 @@ export const filterUnseenSupportInboxEmailIdHashes = internalQuery({
         .query("supportInboxMessages")
         .withIndex("by_emailIdHash", (q) => q.eq("emailIdHash", emailIdHash))
         .first();
-      if (!existing) unseen.push(emailIdHash);
+      if (existing) continue;
+      const ignored = await ctx.db
+        .query("supportInboxIgnoredEmails")
+        .withIndex("by_emailIdHash", (q) => q.eq("emailIdHash", emailIdHash))
+        .first();
+      if (!ignored) unseen.push(emailIdHash);
     }
     return { unseen };
+  },
+});
+
+export type RecordSupportInboxIgnoredEmailsResult = {
+  inserted: number;
+  duplicates: number;
+};
+
+export const recordSupportInboxIgnoredEmails = internalMutation({
+  args: {
+    emailIdHashes: v.array(v.string()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<RecordSupportInboxIgnoredEmailsResult> => {
+    const uniqueHashes = Array.from(new Set(args.emailIdHashes));
+    if (uniqueHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES) {
+      throw new Error("Too many support inbox hashes in one request");
+    }
+    const now = Date.now();
+    let inserted = 0;
+    let duplicates = 0;
+    for (const emailIdHash of uniqueHashes) {
+      if (!isSupportInboxSha256Hex(emailIdHash)) {
+        throw new Error("Invalid support inbox email hash");
+      }
+      const existingIgnored = await ctx.db
+        .query("supportInboxIgnoredEmails")
+        .withIndex("by_emailIdHash", (q) => q.eq("emailIdHash", emailIdHash))
+        .first();
+      const existingSupport = await ctx.db
+        .query("supportInboxMessages")
+        .withIndex("by_emailIdHash", (q) => q.eq("emailIdHash", emailIdHash))
+        .first();
+      if (existingIgnored || existingSupport) {
+        duplicates += 1;
+        continue;
+      }
+      await ctx.db.insert("supportInboxIgnoredEmails", {
+        emailIdHash,
+        firstSeenAt: now,
+        retainUntil: now + SUPPORT_INBOX_METADATA_RETENTION_MS,
+        createdAt: now,
+      });
+      inserted += 1;
+    }
+    return { inserted, duplicates };
   },
 });
 
@@ -361,6 +414,7 @@ export const listSupportInboxMessagesForDigest = internalQuery({
 export type PurgeExpiredSupportInboxMessagesResult = {
   deleted: number;
   deletedMessages: number;
+  deletedIgnored: number;
   deletedAlerts: number;
   deletedRuns: number;
 };
@@ -375,6 +429,13 @@ export const purgeExpiredSupportInboxMessages = internalMutation({
       .withIndex("by_retainUntil", (q) => q.lt("retainUntil", now))
       .take(SUPPORT_INBOX_PURGE_BATCH_SIZE);
     for (const row of expired) {
+      await ctx.db.delete(row._id);
+    }
+    const expiredIgnored = await ctx.db
+      .query("supportInboxIgnoredEmails")
+      .withIndex("by_retainUntil", (q) => q.lt("retainUntil", now))
+      .take(SUPPORT_INBOX_PURGE_BATCH_SIZE);
+    for (const row of expiredIgnored) {
       await ctx.db.delete(row._id);
     }
     const expiredAlerts = await ctx.db
@@ -394,8 +455,13 @@ export const purgeExpiredSupportInboxMessages = internalMutation({
       await ctx.db.delete(row._id);
     }
     return {
-      deleted: expired.length + expiredAlerts.length + expiredRuns.length,
+      deleted:
+        expired.length +
+        expiredIgnored.length +
+        expiredAlerts.length +
+        expiredRuns.length,
       deletedMessages: expired.length,
+      deletedIgnored: expiredIgnored.length,
       deletedAlerts: expiredAlerts.length,
       deletedRuns: expiredRuns.length,
     };

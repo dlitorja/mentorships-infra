@@ -2493,6 +2493,19 @@ export default defineSchema({
     .index("by_retainUntil", ["retainUntil"]),
 
   /**
+   * Tech Queue #55 — hashes of checked non-support messages so unrelated mail
+   * is not detail-fetched on every poll. Stores no sender/subject/body.
+   */
+  supportInboxIgnoredEmails: defineTable({
+    emailIdHash: v.string(),
+    firstSeenAt: v.number(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
    * Tech Queue #55 — atomic day-level claim/delivery ledger for gated daily
    * Muse digest delivery (one row per UTC day; unique `key`).
    */

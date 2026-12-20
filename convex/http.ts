@@ -6039,6 +6039,58 @@ http.route({
   handler: httpSupportInboxShadowFilterUnseen,
 });
 
+const httpSupportInboxShadowMarkIgnored = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawHashes = (body as Record<string, unknown>).emailIdHashes;
+  if (
+    !Array.isArray(rawHashes) ||
+    rawHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES ||
+    rawHashes.some(
+      (hash) => typeof hash !== "string" || !isSupportInboxSha256Hex(hash)
+    )
+  ) {
+    return new Response(
+      JSON.stringify({ error: "emailIdHashes must be a bounded hash array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runMutation(
+      internal.supportInboxShadow.recordSupportInboxIgnoredEmails,
+      { emailIdHashes: rawHashes as string[] }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox ignored-record failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/mark-ignored",
+  method: "POST",
+  handler: httpSupportInboxShadowMarkIgnored,
+});
+
 const httpRunSupportInboxUrgentAlerts = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   // Deliberately ignores any request body/now override so the 7-day shadow

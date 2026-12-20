@@ -394,6 +394,44 @@ describe("support inbox shadow state and ingest idempotency", () => {
     );
     expect(filterResponse.status).toBe(200);
     expect(await filterResponse.json()).toEqual({ unseen: [hex("d")] });
+
+    expect(
+      (
+        await t.fetch("/support-inbox/shadow/mark-ignored", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emailIdHashes: [hex("d")] }),
+        })
+      ).status
+    ).toBe(401);
+    expect(
+      (
+        await t.fetch("/support-inbox/shadow/mark-ignored", {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ emailIdHashes: ["bad"] }),
+        })
+      ).status
+    ).toBe(400);
+    const markIgnored = await t.fetch("/support-inbox/shadow/mark-ignored", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ emailIdHashes: [hex("d")] }),
+    });
+    expect(markIgnored.status).toBe(200);
+    expect(await markIgnored.json()).toEqual({ inserted: 1, duplicates: 0 });
+    const filterAfter = await t.fetch("/support-inbox/shadow/filter-unseen", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ emailIdHashes: [hex("c"), hex("d")] }),
+    });
+    expect(filterAfter.status).toBe(200);
+    expect(await filterAfter.json()).toEqual({ unseen: [] });
+    const ignoredRows = await t.run(async (ctx) =>
+      ctx.db.query("supportInboxIgnoredEmails").collect()
+    );
+    expect(ignoredRows).toHaveLength(1);
+    expect(JSON.stringify(ignoredRows)).not.toContain("RAW_");
   });
 
   test("purge removes expired support-inbox alert copies and day runs while keeping fresh/unrelated rows", async () => {
@@ -441,12 +479,29 @@ describe("support inbox shadow state and ingest idempotency", () => {
         createdAt: now,
         updatedAt: now,
       });
+      await ctx.db.insert("supportInboxIgnoredEmails", {
+        emailIdHash: hex("1"),
+        firstSeenAt: old,
+        retainUntil: old,
+        createdAt: old,
+      });
+      await ctx.db.insert("supportInboxIgnoredEmails", {
+        emailIdHash: hex("2"),
+        firstSeenAt: now,
+        retainUntil: now + 90 * 24 * 60 * 60 * 1000,
+        createdAt: now,
+      });
     });
     const result = await t.mutation(
       internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
       {}
     );
-    expect(result).toMatchObject({ deleted: 2, deletedAlerts: 1, deletedRuns: 1 });
+    expect(result).toMatchObject({
+      deleted: 3,
+      deletedAlerts: 1,
+      deletedRuns: 1,
+      deletedIgnored: 1,
+    });
     const alerts = await t.run(async (ctx) =>
       ctx.db.query("opsAlerts").collect()
     );

@@ -146,6 +146,21 @@ function configureConvex(
           : [];
         return { unseen: hashes.filter((hash) => !seen.has(hash)) };
       }
+      if (path === "/support-inbox/shadow/mark-ignored") {
+        const hashes = Array.isArray(body.emailIdHashes)
+          ? (body.emailIdHashes as string[])
+          : [];
+        let inserted = 0;
+        let duplicates = 0;
+        for (const hash of hashes) {
+          if (seen.has(hash)) duplicates += 1;
+          else {
+            seen.add(hash);
+            inserted += 1;
+          }
+        }
+        return { inserted, duplicates };
+      }
       if (path === "/support-inbox/shadow/ingest") {
         const messages = Array.isArray(body.messages) ? body.messages : [];
         for (const message of messages) {
@@ -304,7 +319,8 @@ describe("support inbox shadow poll", () => {
 
   it("filters support@ only, sanitizes metadata, and makes only read-only GET calls", async () => {
     process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
-    configureConvex();
+    const seen = new Set<string>();
+    configureConvex({}, seen);
     const { fetchMock, calls } = mockResendPages([SYNTHETIC_RESEND_MAILS]);
     const result = await runPoll({ step: inlineStep() });
 
@@ -406,6 +422,31 @@ describe("support inbox shadow poll", () => {
         /^\/emails\/receiving(?:\/[^/]+)?$/
       );
     }
+
+    // Second poll skips both matched support messages and checked non-support IDs.
+    const second = await runPoll({ step: inlineStep() });
+    expect(second).toMatchObject({
+      listed: 8,
+      detailsFetched: 0,
+      skippedKnown: 8,
+      supportMatched: 0,
+      ignoredNonSupport: 0,
+      inserted: 0,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(10); // 1 list only on second poll
+    const markIgnored = convexServerCall.mock.calls.find(
+      (call) => call[0] === "/support-inbox/shadow/mark-ignored"
+    );
+    expect(
+      (
+        markIgnored?.[1] as { emailIdHashes: string[] }
+      ).emailIdHashes.sort()
+    ).toEqual(
+      [
+        await sha256HexForSupportInbox("resend-syn-005"),
+        await sha256HexForSupportInbox("resend-syn-006"),
+      ].sort()
+    );
   });
 
   it("pages 26 synthetic emails across bounded pages and replays idempotently", async () => {

@@ -22,7 +22,10 @@
   step. Before spending the detail budget, the worker asks Convex
   `/support-inbox/shadow/filter-unseen` which hashed IDs are not already
   persisted, so known IDs skip detail fetches and a backlog larger than 50
-  drains across subsequent polls instead of starving older mail. No `to` filter is sent to the list call because forwarded
+  drains across subsequent polls instead of starving older mail. Checked
+  non-support messages are recorded by hash only via
+  `/support-inbox/shadow/mark-ignored` (no sender/subject/body, same 90-day
+  retention), so unrelated mail is not detail-fetched again either. No `to` filter is sent to the list call because forwarded
   mail can rewrite the outer recipient; the local predicate accepts support@
   only:
   - case-insensitive `to` recipient equal to `support@huckleberry.art`, or

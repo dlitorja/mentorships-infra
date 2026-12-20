@@ -65,9 +65,6 @@ const ReceivedEmailDetailSchema = z.object({
   headers: z.unknown().optional(),
 });
 
-type ReceivedEmailSummary = z.infer<typeof ReceivedEmailSummarySchema>;
-type ReceivedEmailDetail = z.infer<typeof ReceivedEmailDetailSchema>;
-
 type SupportInboxIngestMessage = {
   emailIdHash: string;
   groupKey: string;
@@ -285,6 +282,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
           let pageSkippedKnown = 0;
           let pageCapHit = false;
           const pageMetadata: SupportInboxIngestMessage[] = [];
+          const pageIgnoredHashes: string[] = [];
           const hashById = new Map<string, string>();
           const hashes: string[] = [];
 
@@ -338,6 +336,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
             });
             if (!recipient.matched) {
               pageIgnored += 1;
+              pageIgnoredHashes.push(emailIdHash);
               continue;
             }
             const classification = classifySupportInboxMessage({
@@ -365,6 +364,13 @@ export const supportInboxShadowPoll = inngest.createFunction(
               signalCode: classification.signalCode,
             });
             pageSupport += 1;
+          }
+
+          if (pageIgnoredHashes.length > 0) {
+            await convexServerCall<{ inserted: number; duplicates: number }>(
+              "/support-inbox/shadow/mark-ignored",
+              { emailIdHashes: Array.from(new Set(pageIgnoredHashes)) }
+            );
           }
 
           return {
