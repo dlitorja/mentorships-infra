@@ -13,9 +13,12 @@ import {
   classificationFixtures,
   credentialFieldEvent,
   crossCustomerDeclineBurstEvents,
+  distinctOrderDeclineBurstEvents,
   duplicateDeliveryPair,
+  emailInEventTypeEvent,
   liveDataEvent,
   livemodeStringEvent,
+  lowValueMixedCurrencyDuplicateEvents,
   mixedCurrencyEvents,
   oversizedEvent,
   panInMessageEvent,
@@ -136,9 +139,21 @@ describe("checkout failure shadow classifier", () => {
     expect(() => classifyEvent(secretMaterialEvent)).toThrowError(
       expect.objectContaining({ code: "forbidden_secret_material" })
     );
+    expect(() => classifyEvent(emailInEventTypeEvent)).toThrowError(
+      expect.objectContaining({ code: "invalid_event_type" })
+    );
     expect(() =>
       classifyEvent({ ...SYNTHETIC_BASE, dataClass: "live" })
     ).toThrowError(expect.objectContaining({ code: "invalid_data_class" }));
+    for (const currency of ["USDX", "USD/EUR", "US", "", 123]) {
+      expect(() =>
+        classifyEvent({
+          ...SYNTHETIC_BASE,
+          eventId: `evt_bad_currency_${String(currency)}`,
+          amount: { value: 10, currency },
+        })
+      ).toThrowError(expect.objectContaining({ code: "invalid_currency" }));
+    }
 
     const result = runShadowWindow([
       oversizedEvent,
@@ -149,6 +164,7 @@ describe("checkout failure shadow classifier", () => {
       rawPiiMarkerEvent,
       redactedWithRawPiiEvent,
       secretMaterialEvent,
+      emailInEventTypeEvent,
     ]);
     expect(result.envelopes).toEqual([]);
     expect(result.rejected.map((entry) => entry.code)).toEqual([
@@ -160,11 +176,13 @@ describe("checkout failure shadow classifier", () => {
       "raw_pii_forbidden",
       "raw_pii_forbidden",
       "forbidden_secret_material",
+      "invalid_event_type",
     ]);
     const serialized = JSON.stringify(result);
     expect(serialized).not.toContain("4111");
     expect(serialized).not.toContain("synthetic.cred@example.invalid");
     expect(serialized).not.toContain("synthetic-placeholder-token");
+    expect(serialized).not.toContain("buyer@example.invalid");
     expect(serialized).not.toContain("Synthetic Credential Student");
   });
 
@@ -409,7 +427,8 @@ describe("checkout failure shadow classifier", () => {
   it("handles all labeled fixtures end-to-end without live sends", () => {
     const result = runShadowWindow(classificationFixtures.map((entry) => entry.event));
     expect(result.rejected).toEqual([]);
-    expect(result.envelopes.length).toBeGreaterThanOrEqual(classificationFixtures.length);
+    expect(result.stats.classifiedEvents).toBe(classificationFixtures.length);
+    expect(result.envelopes.length).toBeGreaterThan(0);
     expect(result.stats.liveSends).toBe(0);
     expect(result.stats.wroteAnything).toBe(false);
     for (const envelope of result.envelopes) {
@@ -724,7 +743,22 @@ describe("checkout failure shadow classifier", () => {
     expect(burstEnvelope.humanReviewReasons).toContain(
       "cross_customer_decline_burst"
     );
-    expect(burstEnvelope.dedupeKey).toContain(":card:stripe:");
+    expect(burstEnvelope.dedupeKey).toContain(":decline-burst:stripe:card_decline:");
+
+    const distinctBurst = runShadowWindow(distinctOrderDeclineBurstEvents);
+    expect(distinctBurst.envelopes).toHaveLength(1);
+    const distinctEnvelope = distinctBurst.envelopes[0]!;
+    expect(distinctEnvelope.signals.burst).toBe(true);
+    expect(distinctEnvelope.signals.eventCount).toBe(5);
+    expect(distinctEnvelope.signals.distinctCustomerCount).toBe(5);
+    expect(distinctEnvelope.severity).toBe("high");
+    expect(distinctEnvelope.requiresHumanReview).toBe(true);
+    expect(distinctEnvelope.humanReviewReasons).toContain(
+      "cross_customer_decline_burst"
+    );
+    expect(distinctEnvelope.dedupeKey).toContain(
+      ":decline-burst:stripe:card_decline:"
+    );
 
     const mixed = runShadowWindow(mixedCurrencyEvents);
     expect(mixed.envelopes).toHaveLength(1);
@@ -733,6 +767,14 @@ describe("checkout failure shadow classifier", () => {
     expect(mixedEnvelope.revenueAtRisk.currency).toBe("EUR");
     expect(mixedEnvelope.revenueAtRisk.amountMajor).toBe(200);
     expect(mixedEnvelope.requiresHumanReview).toBe(true);
+
+    const mixedLow = runShadowWindow(lowValueMixedCurrencyDuplicateEvents);
+    expect(mixedLow.envelopes).toHaveLength(1);
+    expect(mixedLow.envelopes[0]!.humanReviewReasons).toContain(
+      "mixed_currency_group"
+    );
+    expect(mixedLow.envelopes[0]!.requiresHumanReview).toBe(true);
+    expect(mixedLow.envelopes[0]!.routing).toBe("review_queue");
 
     const thresholded = runShadowWindow(burstOutageEvents, {
       outageBurstThreshold: 5,
@@ -750,5 +792,99 @@ describe("checkout failure shadow classifier", () => {
       fxConversion: false,
       autonomousActions: [],
     });
+  });
+
+  it("applies quiet hours to envelope routing after final severity", () => {
+    const quietLow = {
+      ...SYNTHETIC_BASE,
+      eventId: "evt_env_quiet_low",
+      orderId: "order_env_quiet_low",
+      occurredAt: "2026-12-19T07:00:00.000Z",
+      failure: { code: "card_declined" },
+    };
+    const quietHigh = {
+      ...quietLow,
+      eventId: "evt_env_quiet_high",
+      orderId: "order_env_quiet_high",
+      failure: { code: "api_error", httpStatus: 503 },
+    };
+    const quietEnvelope = runShadowWindow([quietLow]).envelopes[0]!;
+    expect(quietEnvelope.routing).toBe("digest");
+    const daytimeEnvelope = runShadowWindow([
+      { ...quietLow, occurredAt: "2026-12-19T15:00:00.000Z" },
+    ]).envelopes[0]!;
+    expect(daytimeEnvelope.routing).toBe("review_queue");
+    const highEnvelope = runShadowWindow([quietHigh]).envelopes[0]!;
+    expect(highEnvelope.routing).toBe("ops_oncall");
+  });
+
+  it("preserves burst contributions across chained batch state", () => {
+    const first = runShadowWindow([burstOutageEvents[0]!]);
+    expect(first.envelopes).toHaveLength(1);
+    expect(first.envelopes[0]!.severity).toBe("high");
+
+    const second = runShadowWindow([burstOutageEvents[1]!], {
+      priorState: first.nextState,
+    });
+    expect(second.envelopes).toEqual([]);
+    expect(second.suppressed[0]).toMatchObject({
+      reason: "deduped_active_window",
+    });
+
+    const third = runShadowWindow([burstOutageEvents[2]!], {
+      priorState: second.nextState,
+    });
+    expect(third.envelopes).toHaveLength(1);
+    expect(third.envelopes[0]!.severity).toBe("critical");
+    expect(third.envelopes[0]!.signals.eventCount).toBe(3);
+    expect(third.envelopes[0]!.signals.burst).toBe(true);
+    expect(third.envelopes[0]!.humanReviewReasons).toContain(
+      "provider_outage_burst"
+    );
+    expect(third.envelopes[0]!.escalated).toBe(true);
+    expect(third.envelopes[0]!.reopened).toBe(true);
+  });
+
+  it("reports the largest no-order failure amount and rejects malformed event types", () => {
+    const sharedCard = {
+      id: "synthetic_largest_customer",
+      email: "synthetic.largest@example.invalid",
+      name: "Synthetic Largest Student",
+      cardFingerprint: "fp_synthetic_largest_card",
+      cardLast4: "4242",
+    };
+    const small = {
+      ...SYNTHETIC_BASE,
+      eventId: "evt_largest_small",
+      orderId: undefined,
+      occurredAt: "2026-12-19T15:00:00.000Z",
+      amount: { value: 10, currency: "usd" },
+      customer: sharedCard,
+      failure: { code: "card_declined" },
+    };
+    const large = {
+      ...small,
+      eventId: "evt_largest_large",
+      occurredAt: "2026-12-19T15:00:30.000Z",
+      amount: { value: 750, currency: "usd" },
+    };
+    const result = runShadowWindow([small, large]);
+    expect(result.envelopes).toHaveLength(1);
+    const envelope = result.envelopes[0]!;
+    expect(envelope.revenueAtRisk.amountMajor).toBe(750);
+    expect(envelope.revenueAtRisk.amountMinor).toBe(75000);
+    expect(envelope.revenueAtRisk.bucket).toBe("critical");
+    expect(envelope.severity).toBe("high");
+    expect(envelope.requiresHumanReview).toBe(true);
+
+    expect(() =>
+      classifyEvent({
+        ...SYNTHETIC_BASE,
+        eventId: "evt_bad_event_type",
+        eventType: "payment_failed buyer@example.invalid",
+        dataClass: "redacted",
+        customer: undefined,
+      })
+    ).toThrowError(expect.objectContaining({ code: "invalid_event_type" }));
   });
 });

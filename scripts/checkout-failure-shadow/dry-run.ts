@@ -14,7 +14,22 @@ import {
   repeatedCustomerEvents,
 } from "./fixtures";
 
-function envelopeSummary(envelope: ShadowAlertEnvelope) {
+function envelopeSummary(envelope: ShadowAlertEnvelope): {
+  envelopeId: string;
+  dedupeKey: string;
+  category: ShadowAlertEnvelope["category"];
+  severity: ShadowAlertEnvelope["severity"];
+  priority: ShadowAlertEnvelope["priority"];
+  routing: ShadowAlertEnvelope["routing"];
+  requiresHumanReview: boolean;
+  humanReviewReasons: string[];
+  deliveryMode: ShadowAlertEnvelope["deliveryMode"];
+  liveSend: false;
+  liveSends: 0;
+  wroteAnything: false;
+  recommendedAction: ShadowAlertEnvelope["recommendedAction"];
+  allowedAutonomousActions: ShadowAlertEnvelope["allowedAutonomousActions"];
+} {
   return {
     envelopeId: envelope.envelopeId,
     dedupeKey: envelope.dedupeKey,

@@ -42,7 +42,7 @@ Precedence:
 - Base severity: suspected fraud, processor outage, configuration error, webhook failure, dispute = high; refund/unknown = medium; abandoned checkout = info; duplicate retry/decline-family = low. High/critical revenue raises floor to medium/high; attempts ≥2 escalate one step for payment failures and require review.
 - Priority mapping: critical P0, high P1, medium P2, low P3, info P4.
 - Routing: critical/high → `ops_oncall`; human-review medium/low → `review_queue`; info/non-urgent → `digest`. Quiet hours default assumption **UTC 05:00–12:00** (not DST-aware) defer only non-high/non-urgent items to digest; high/critical never deferred.
-- Mandatory human-review triggers: any high/critical severity, revenue critical/high-value ≥500, repeated attempts ≥2, grouped recurring failures, outage burst (≥3 same-provider in 5m bucket), cross-customer decline burst (≥5 distinct customers in 5m bucket), mixed-currency group, refunds, disputes/chargebacks, suspected fraud, config/webhook failures, unknown/low confidence, non-USD high value without FX, unknown currency exponent.
+- Mandatory human-review triggers: any high/critical severity, revenue critical/high-value ≥500, repeated attempts ≥2, grouped recurring failures, outage burst (≥3 same-provider in 5m bucket), cross-customer decline burst (≥5 distinct customers in provider/category/5m bucket across separate orders/cards), mixed-currency group, refunds, disputes/chargebacks, suspected fraud, config/webhook failures, unknown/low confidence, non-USD high value without FX, unknown currency exponent. Quiet-hours routing is applied to final envelope severity/reasons as well as single-event classification; high/critical never defers.
 
 ### Dedupe / grouping / windows
 
@@ -54,16 +54,17 @@ Precedence:
   - same card fingerprint: `cf-shadow:v1:card:<provider>:<cardRef>:<category>:<dayBucket>`
   - same customer: `cf-shadow:v1:customer:<provider>:<customerRef>:<category>:<dayBucket>`
   - fallback: event dedupe key.
-- Proposed windows: 5-minute burst/group window, 30-minute suppression window; unchanged active groups suppressed as `deduped_active_window`; severity escalation or expiry reopens; deterministic sorting by timestamp/ref hash makes envelope output order-independent.
+- Proposed windows: 5-minute burst/group window, 30-minute suppression window; unchanged active groups suppressed as `deduped_active_window`; severity escalation or expiry reopens; deterministic sorting by timestamp/ref hash makes envelope output order-independent. Chained batch state preserves bounded active-window contributions (per group, capped at 200) so multi-call outage bursts escalate on actual cumulative counts; cross-customer decline bursts are grouped across orders/cards by provider/category/5m bucket; no-order revenue fallback uses the largest event amount (major/minor/bucket kept together); mixed-currency review is evaluated after all group reasons are added.
 
 ### Privacy / validation / rejection
 
 - Input must be `dataClass: "synthetic" | "redacted"`; `livemode: true` or `"true"` rejected.
+- Event types are validated to a safe allowlist pattern (`^[a-z0-9_.:-]{1,120}$`); malformed/email-bearing event types are rejected (`invalid_event_type`) so arbitrary text cannot appear in classification/envelope fields.
 - Raw-PII markers (`rawPii`/`containsRawPii`/`raw_pii` true) and raw `customer.email`/`name`/`cardLast4` on `redacted` inputs rejected with `raw_pii_forbidden`. Synthetic fixtures may include fake customer fields only to prove they are dropped/hashed and never emitted.
 - Forbidden credential field names (PAN/card number/CVC/CVV/security code/PIN/password/secret/authorization/API key/access token) rejected.
-- PAN-like 13–19 digit Luhn-valid values rejected; repeated bearer/token/private-key material rejected as `forbidden_secret_material`; payloads >32,000 UTF-8 bytes rejected; malformed/negative/oversized amounts, invalid dates/currencies/shapes rejected with typed `ShadowInputError` codes.
+- PAN-like 13–19 digit Luhn-valid values rejected; repeated bearer/token/private-key material rejected as `forbidden_secret_material`; payloads >32,000 UTF-8 bytes rejected; malformed/negative/oversized amounts, invalid dates/currencies/shapes rejected with typed `ShadowInputError` codes. Currency validation checks the full trimmed string (no silent truncation to three chars).
 - Output contains only hashed refs (`cust_`, `card_`, `ord_`, `evt_`, `grp_`, `env_`), sanitized enum/code signals, numbers, and `droppedFields` field names (never values). No raw email/name/last4/message/metadata/order/customer ids in envelopes or rejected/suppressed records.
-- No persistence/network I/O in classifier/dry-run; future live shadow would require approved sink, hash salt/rotation, retention/deletion schedule, restricted access, and DPA/privacy review.
+- No persistence/network I/O in classifier/dry-run; future live shadow would require approved sink, keyed HMAC refs (not bare SHA-256) with salt/rotation, retention/deletion schedule, restricted access, and DPA/privacy review. **Keyed HMAC + salt/rotation is a hard gate before any live data reads.**
 
 ### Dry-run envelope invariants
 
@@ -86,7 +87,7 @@ Schema `checkout-failure-shadow-alert/v1` asserts:
 - `scripts/checkout-failure-shadow/classifier.ts` — pure deterministic classifier, policy defaults, validation/rejection, dry-run envelope/window state.
 - `scripts/checkout-failure-shadow/fixtures.ts` — synthetic/redacted fixtures and rejection cases (all identifiers/emails/names fabricated).
 - `scripts/checkout-failure-shadow/dry-run.ts` — synthetic dry-run output with `deliveryMode:"dry_run"`, `liveRead:false`, `liveSend:false`, `liveSends:0`, `wroteAnything:false`, `networkCalls:0`, `autoSends:0`.
-- `tests/unit/checkout-failure-shadow.test.ts` — unit coverage for taxonomy/precedence/severity/revenue/priority/routing, human review, quiet hours, dedupe/grouping/windows, privacy/rejection, malformed input, dry-run invariants, determinism.
+- `tests/unit/checkout-failure-shadow.test.ts` — 23 unit tests covering taxonomy/precedence/severity/revenue/priority/routing, human review, quiet hours (event + envelope paths), dedupe/grouping/windows, cross-customer bursts across separate orders/cards, chained batch burst escalation, mixed-currency review, no-order max revenue, privacy/event-type/secret/PAN/oversized/raw-PII/livemode/malformed-input rejection, dry-run invariants, determinism.
 - Commands:
   - `node_modules/.bin/vitest run tests/unit/checkout-failure-shadow.test.ts --config vitest.config.mjs`
   - `node_modules/.bin/tsx scripts/checkout-failure-shadow/dry-run.ts`

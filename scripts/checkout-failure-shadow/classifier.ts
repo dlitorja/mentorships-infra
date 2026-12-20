@@ -145,7 +145,6 @@ const CONFIGURATION_ERROR_CODES = new Set([
   "product_not_configured",
   "invalid_uri",
   "invalid_request",
-  "unprocessable_entity",
   "account_restricted",
 ]);
 
@@ -355,6 +354,11 @@ export type ShadowEvaluationResult = {
   };
 };
 
+export type ShadowGroupContribution = {
+  occurredAtMs: number;
+  classification: Classification;
+};
+
 export type ShadowGroupState = {
   dedupeKey: string;
   firstAtMs: number;
@@ -363,6 +367,8 @@ export type ShadowGroupState = {
   lastSeverity: Severity;
   alertCount: number;
   resolved: boolean;
+  /** Bounded active-window contributions so chained batches keep burst counts. */
+  contributions?: ShadowGroupContribution[];
 };
 
 export type ShadowWindowState = {
@@ -610,6 +616,9 @@ export function normalizeShadowEvent(raw: unknown): NormalizedShadowEvent {
   const eventTypeRaw = truncatedString(record.eventType, 120);
   if (!eventTypeRaw) throw new ShadowInputError("missing_event_type");
   const eventType = eventTypeRaw.toLowerCase();
+  if (!/^[a-z0-9_.:-]{1,120}$/.test(eventType)) {
+    throw new ShadowInputError("invalid_event_type");
+  }
 
   const occurredRaw = truncatedString(record.occurredAt, 64);
   const occurredAtMs = occurredRaw ? Date.parse(occurredRaw) : NaN;
@@ -623,8 +632,12 @@ export function normalizeShadowEvent(raw: unknown): NormalizedShadowEvent {
   }
   const amountObj = amountRecord as Record<string, unknown>;
   const amountMajor = parseAmount(amountObj.value);
-  const currencyRaw = truncatedString(amountObj.currency, 3)?.toUpperCase();
-  if (!currencyRaw || !/^[A-Z]{3}$/.test(currencyRaw)) {
+  const currencyValue = amountObj.currency;
+  if (typeof currencyValue !== "string") {
+    throw new ShadowInputError("invalid_currency");
+  }
+  const currencyRaw = currencyValue.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currencyRaw)) {
     throw new ShadowInputError("invalid_currency");
   }
   const exponentKnown = Object.prototype.hasOwnProperty.call(
@@ -883,6 +896,32 @@ function withinQuietHours(
   return hour >= quiet.startHour || hour < quiet.endHour;
 }
 
+function routingFor(input: {
+  severity: Severity;
+  requiresHumanReview: boolean;
+  occurredAtMs: number;
+  quietHoursUtc: { startHour: number; endHour: number };
+}): Classification["routing"] {
+  let routing: Classification["routing"];
+  if (input.severity === "critical" || input.severity === "high") {
+    routing = "ops_oncall";
+  } else if (input.requiresHumanReview) {
+    routing = "review_queue";
+  } else if (input.severity === "medium" || input.severity === "low") {
+    routing = "review_queue";
+  } else {
+    routing = "digest";
+  }
+  if (
+    routing !== "ops_oncall" &&
+    severityRank(input.severity) < severityRank("high") &&
+    withinQuietHours(input.occurredAtMs, input.quietHoursUtc)
+  ) {
+    routing = "digest";
+  }
+  return routing;
+}
+
 export function classifyEvent(
   raw: unknown,
   options: ShadowPolicyOptions = {}
@@ -918,20 +957,12 @@ export function classifyEvent(
   const requiresHumanReview =
     reviewReasons.length > 0 || severityRank(severity) >= severityRank("high");
 
-  let routing: Classification["routing"];
-  if (severity === "critical" || severity === "high") routing = "ops_oncall";
-  else if (requiresHumanReview) routing = "review_queue";
-  else if (severity === "medium" || severity === "low") routing = "review_queue";
-  else routing = "digest";
-
-  // Quiet hours defer only non-urgent, non-critical items to a digest.
-  if (
-    routing !== "ops_oncall" &&
-    severityRank(severity) < severityRank("high") &&
-    withinQuietHours(event.occurredAtMs, policy.quietHoursUtc)
-  ) {
-    routing = "digest";
-  }
+  const routing = routingFor({
+    severity,
+    requiresHumanReview,
+    occurredAtMs: event.occurredAtMs,
+    quietHoursUtc: policy.quietHoursUtc,
+  });
 
   return {
     classifierVersion: CLASSIFIER_VERSION,
@@ -1049,7 +1080,143 @@ type GroupAccumulator = {
   inputHashes: string[];
   droppedFields: Set<string>;
   currencies: Set<string>;
+  contributions: ShadowGroupContribution[];
 };
+
+const MAX_CONTRIBUTIONS_PER_GROUP = 200;
+const DECLINE_BURST_CATEGORIES = new Set<FailureCategory>([
+  "card_decline",
+  "authentication_required",
+  "insufficient_funds",
+  "unknown",
+]);
+
+function createAccumulator(
+  groupKey: string,
+  bucketSpanMs: number
+): GroupAccumulator {
+  return {
+    groupKey,
+    bucketSpanMs,
+    firstAtMs: Number.POSITIVE_INFINITY,
+    lastAtMs: Number.NEGATIVE_INFINITY,
+    maxSeverity: "info",
+    reasons: new Set(),
+    categories: new Map(),
+    providers: new Map(),
+    signalCodes: new Map(),
+    eventRefs: new Map(),
+    orderRefs: new Map(),
+    customerRefs: new Set(),
+    cardRefs: new Set(),
+    maxAttempt: 0,
+    eventCount: 0,
+    inputHashes: [],
+    droppedFields: new Set(),
+    currencies: new Set(),
+    contributions: [],
+  };
+}
+
+function addContribution(
+  acc: GroupAccumulator,
+  contribution: ShadowGroupContribution
+): void {
+  const c = contribution.classification;
+  acc.firstAtMs = Math.min(acc.firstAtMs, contribution.occurredAtMs);
+  acc.lastAtMs = Math.max(acc.lastAtMs, contribution.occurredAtMs);
+  acc.maxSeverity = maxSeverity(acc.maxSeverity, c.severity);
+  c.humanReviewReasons.forEach((reason) => acc.reasons.add(reason));
+  acc.categories.set(c.category, (acc.categories.get(c.category) ?? 0) + 1);
+  acc.providers.set(c.provider, (acc.providers.get(c.provider) ?? 0) + 1);
+  acc.signalCodes.set(c.signalCode, (acc.signalCodes.get(c.signalCode) ?? 0) + 1);
+  acc.eventRefs.set(c.refs.eventRef, c.occurredAt);
+  if (c.refs.orderRef && !acc.orderRefs.has(c.refs.orderRef)) {
+    acc.orderRefs.set(c.refs.orderRef, {
+      amountMinor: c.revenueAtRisk.amountMinor,
+      amountMajor: c.revenueAtRisk.amountMajor,
+      currency: c.revenueAtRisk.currency,
+      bucket: c.revenueAtRisk.bucket,
+    });
+  }
+  if (c.refs.customerRef) acc.customerRefs.add(c.refs.customerRef);
+  if (c.refs.cardRef) acc.cardRefs.add(c.refs.cardRef);
+  acc.maxAttempt = Math.max(acc.maxAttempt, c.attempt);
+  acc.eventCount += 1;
+  acc.inputHashes.push(c.inputHash);
+  acc.currencies.add(c.revenueAtRisk.currency);
+  c.droppedFields.forEach((field) => acc.droppedFields.add(field));
+  acc.contributions.push(contribution);
+}
+
+function pruneContributions(
+  contributions: ShadowGroupContribution[]
+): ShadowGroupContribution[] {
+  const sorted = [...contributions].sort((a, b) => {
+    if (a.occurredAtMs !== b.occurredAtMs) {
+      return a.occurredAtMs - b.occurredAtMs;
+    }
+    return a.classification.refs.eventRef.localeCompare(
+      b.classification.refs.eventRef
+    );
+  });
+  return sorted.slice(-MAX_CONTRIBUTIONS_PER_GROUP);
+}
+
+function applyCrossCustomerBurstGrouping(
+  classifications: Array<{
+    index: number;
+    occurredAtMs: number;
+    classification: Classification;
+    groupKey: string;
+    bucketSpanMs: number;
+  }>,
+  policy: Required<ShadowPolicyOptions>
+): void {
+  const clusters = new Map<
+    string,
+    {
+      provider: "stripe" | "paypal";
+      category: FailureCategory;
+      bucket: number;
+      entries: typeof classifications;
+      customerRefs: Set<string>;
+    }
+  >();
+  for (const entry of classifications) {
+    const c = entry.classification;
+    if (!DECLINE_BURST_CATEGORIES.has(c.category) || !c.refs.customerRef) {
+      continue;
+    }
+    const bucket = bucketForMs(entry.occurredAtMs, policy.burstWindowMs);
+    const key = `${c.provider}:${c.category}:${bucket}`;
+    let cluster = clusters.get(key);
+    if (!cluster) {
+      cluster = {
+        provider: c.provider,
+        category: c.category,
+        bucket,
+        entries: [],
+        customerRefs: new Set(),
+      };
+      clusters.set(key, cluster);
+    }
+    cluster.entries.push(entry);
+    cluster.customerRefs.add(c.refs.customerRef);
+  }
+  for (const cluster of clusters.values()) {
+    if (
+      cluster.customerRefs.size >= policy.declineBurstThreshold &&
+      cluster.entries.length >= policy.declineBurstThreshold
+    ) {
+      const burstKey = `cf-shadow:v1:decline-burst:${cluster.provider}:${cluster.category}:${cluster.bucket}`;
+      for (const entry of cluster.entries) {
+        entry.groupKey = burstKey;
+        entry.bucketSpanMs = policy.burstWindowMs;
+      }
+    }
+  }
+}
 
 function formatSummary(
   category: FailureCategory,
@@ -1089,11 +1256,8 @@ export function runShadowWindow(
   }> = [];
 
   inputs.forEach((input, index) => {
-    let normalizedRef: string | null = null;
     try {
-      // Normalize once up-front so duplicate checks use only hashed refs.
       const event = normalizeShadowEvent(input);
-      normalizedRef = event.eventRef;
       const classification = classifyEvent(input, options);
       if (seenSet.has(event.eventRef)) {
         suppressed.push({
@@ -1123,71 +1287,38 @@ export function runShadowWindow(
       const safeHash = sha256(
         `${index}:${code}:${typeof input === "object" && input !== null ? Object.keys(input as object).sort().join(",") : typeof input}`
       );
-      rejected.push({
-        index,
-        code,
-        inputHash: safeHash,
-      });
-      void normalizedRef;
+      rejected.push({ index, code, inputHash: safeHash });
     }
   });
 
   // Deterministic order independent of caller input order.
   classifications.sort((a, b) => {
     if (a.occurredAtMs !== b.occurredAtMs) return a.occurredAtMs - b.occurredAtMs;
-    return a.classification.refs.eventRef.localeCompare(b.classification.refs.eventRef);
+    return a.classification.refs.eventRef.localeCompare(
+      b.classification.refs.eventRef
+    );
   });
+
+  // Aggregate cross-customer decline bursts across provider/category/time
+  // independent of per-order/card/customer dedupe grouping.
+  applyCrossCustomerBurstGrouping(classifications, policy);
 
   const accumulators = new Map<string, GroupAccumulator>();
   for (const entry of classifications) {
-    const c = entry.classification;
     let acc = accumulators.get(entry.groupKey);
     if (!acc) {
-      acc = {
-        groupKey: entry.groupKey,
-        bucketSpanMs: entry.bucketSpanMs,
-        firstAtMs: entry.occurredAtMs,
-        lastAtMs: entry.occurredAtMs,
-        maxSeverity: c.severity,
-        reasons: new Set(c.humanReviewReasons),
-        categories: new Map(),
-        providers: new Map(),
-        signalCodes: new Map(),
-        eventRefs: new Map(),
-        orderRefs: new Map(),
-        customerRefs: new Set(),
-        cardRefs: new Set(),
-        maxAttempt: c.attempt,
-        eventCount: 0,
-        inputHashes: [],
-        droppedFields: new Set(),
-        currencies: new Set(),
-      };
+      acc = createAccumulator(entry.groupKey, entry.bucketSpanMs);
+      const priorContributions =
+        groupsState[entry.groupKey]?.contributions ?? [];
+      for (const contribution of priorContributions) {
+        addContribution(acc, contribution);
+      }
       accumulators.set(entry.groupKey, acc);
     }
-    acc.firstAtMs = Math.min(acc.firstAtMs, entry.occurredAtMs);
-    acc.lastAtMs = Math.max(acc.lastAtMs, entry.occurredAtMs);
-    acc.maxSeverity = maxSeverity(acc.maxSeverity, c.severity);
-    c.humanReviewReasons.forEach((reason) => acc!.reasons.add(reason));
-    acc.categories.set(c.category, (acc.categories.get(c.category) ?? 0) + 1);
-    acc.providers.set(c.provider, (acc.providers.get(c.provider) ?? 0) + 1);
-    acc.signalCodes.set(c.signalCode, (acc.signalCodes.get(c.signalCode) ?? 0) + 1);
-    acc.eventRefs.set(c.refs.eventRef, c.occurredAt);
-    if (c.refs.orderRef && !acc.orderRefs.has(c.refs.orderRef)) {
-      acc.orderRefs.set(c.refs.orderRef, {
-        amountMinor: c.revenueAtRisk.amountMinor,
-        amountMajor: c.revenueAtRisk.amountMajor,
-        currency: c.revenueAtRisk.currency,
-        bucket: c.revenueAtRisk.bucket,
-      });
-    }
-    if (c.refs.customerRef) acc.customerRefs.add(c.refs.customerRef);
-    if (c.refs.cardRef) acc.cardRefs.add(c.refs.cardRef);
-    acc.maxAttempt = Math.max(acc.maxAttempt, c.attempt);
-    acc.eventCount += 1;
-    acc.inputHashes.push(c.inputHash);
-    acc.currencies.add(c.revenueAtRisk.currency);
-    c.droppedFields.forEach((field) => acc!.droppedFields.add(field));
+    addContribution(acc, {
+      occurredAtMs: entry.occurredAtMs,
+      classification: entry.classification,
+    });
   }
 
   const envelopes: ShadowAlertEnvelope[] = [];
@@ -1214,18 +1345,12 @@ export function runShadowWindow(
 
     let severity = acc.maxSeverity;
     let burst = false;
-
-    // Burst logic: provider outages and cross-customer decline clusters.
     const withinBurstWindow =
       acc.lastAtMs - acc.firstAtMs <= policy.burstWindowMs;
     const isOutage = category === "processor_outage";
     const outageThreshold = policy.outageBurstThreshold;
     const declineThreshold = policy.declineBurstThreshold;
-    if (
-      isOutage &&
-      withinBurstWindow &&
-      acc.eventCount >= outageThreshold
-    ) {
+    if (isOutage && withinBurstWindow && acc.eventCount >= outageThreshold) {
       burst = true;
       severity = maxSeverity(severity, "critical");
       acc.reasons.add("provider_outage_burst");
@@ -1256,17 +1381,7 @@ export function runShadowWindow(
       acc.reasons.add("recurring_failure_group");
     }
 
-    const requiresHumanReview =
-      acc.reasons.size > 0 || severityRank(severity) >= severityRank("high");
-    const priority = priorityFor(severity);
-    const routing: ShadowAlertEnvelope["routing"] =
-      severity === "critical" || severity === "high"
-        ? "ops_oncall"
-        : requiresHumanReview || severity === "medium" || severity === "low"
-          ? "review_queue"
-          : "digest";
-
-    // Unique-order revenue sum; if no orderRef, count each event's amount once.
+    // Unique-order revenue sum; if no orderRef, use the largest event amount.
     const uniqueOrders = [...acc.orderRefs.values()];
     let revenueMajor: number;
     let revenueMinor: number;
@@ -1277,11 +1392,13 @@ export function runShadowWindow(
       // Never add different currencies; keep the largest single-event risk
       // and force review.
       acc.reasons.add("mixed_currency_group");
-      const groupClassifications = classifications
-        .filter((entry) => entry.groupKey === acc.groupKey)
-        .map((entry) => entry.classification);
+      const groupClassifications = acc.contributions.map(
+        (contribution) => contribution.classification
+      );
       const largest = groupClassifications.reduce((best, cur) =>
-        cur.revenueAtRisk.amountMajor > best.revenueAtRisk.amountMajor ? cur : best
+        cur.revenueAtRisk.amountMajor > best.revenueAtRisk.amountMajor
+          ? cur
+          : best
       );
       revenueMajor = largest.revenueAtRisk.amountMajor;
       revenueMinor = largest.revenueAtRisk.amountMinor;
@@ -1289,39 +1406,75 @@ export function runShadowWindow(
       amountBucket = largest.revenueAtRisk.bucket;
     } else if (uniqueOrders.length > 0) {
       currency = uniqueOrders[0]!.currency;
-      revenueMajor = uniqueOrders.reduce((sum, order) => sum + order.amountMajor, 0);
-      revenueMinor = uniqueOrders.reduce((sum, order) => sum + order.amountMinor, 0);
+      revenueMajor = uniqueOrders.reduce(
+        (sum, order) => sum + order.amountMajor,
+        0
+      );
+      revenueMinor = uniqueOrders.reduce(
+        (sum, order) => sum + order.amountMinor,
+        0
+      );
       amountBucket = revenueBucketFor(revenueMajor, currency);
     } else {
-      // No orderRef: fall back to the highest event classification amount.
-      const representative = classifications.find(
-        (entry) => entry.groupKey === acc.groupKey && entry.classification.category === category
-      )!.classification;
+      const groupCategoryClassifications = acc.contributions
+        .map((contribution) => contribution.classification)
+        .filter((classification) => classification.category === category);
+      const representative = groupCategoryClassifications.reduce((best, cur) =>
+        cur.revenueAtRisk.amountMajor > best.revenueAtRisk.amountMajor
+          ? cur
+          : best
+      );
       revenueMajor = representative.revenueAtRisk.amountMajor;
       revenueMinor = representative.revenueAtRisk.amountMinor;
       currency = representative.revenueAtRisk.currency;
       amountBucket = representative.revenueAtRisk.bucket;
     }
 
-    if (amountBucket === "critical" && severityRank(severity) < severityRank("high")) {
+    if (
+      amountBucket === "critical" &&
+      severityRank(severity) < severityRank("high")
+    ) {
       severity = "high";
       acc.reasons.add("revenue_bucket:critical");
     }
+
+    const requiresHumanReview =
+      acc.reasons.size > 0 || severityRank(severity) >= severityRank("high");
+    const priority = priorityFor(severity);
+    const routing = routingFor({
+      severity,
+      requiresHumanReview,
+      occurredAtMs: acc.lastAtMs,
+      quietHoursUtc: policy.quietHoursUtc,
+    });
 
     const dedupeKey = acc.groupKey;
     const existing = groupsState[dedupeKey];
     const priorAlertAt = existing?.lastAlertAtMs ?? null;
     const withinSuppression =
       priorAlertAt !== null &&
-      acc.firstAtMs - priorAlertAt < policy.suppressWindowMs &&
+      acc.lastAtMs - priorAlertAt < policy.suppressWindowMs &&
       !existing?.resolved;
-    const escalated = existing ? severityRank(severity) > severityRank(existing.lastSeverity) : false;
+    const escalated = existing
+      ? severityRank(severity) > severityRank(existing.lastSeverity)
+      : false;
+    const nextContributions = pruneContributions(acc.contributions);
 
     if (
       withinSuppression &&
       !escalated &&
       severityRank(severity) <= severityRank(existing!.lastSeverity)
     ) {
+      groupsState[dedupeKey] = {
+        dedupeKey,
+        firstAtMs: existing?.firstAtMs ?? acc.firstAtMs,
+        lastAtMs: Math.max(existing?.lastAtMs ?? acc.lastAtMs, acc.lastAtMs),
+        lastAlertAtMs: existing!.lastAlertAtMs,
+        lastSeverity: existing!.lastSeverity,
+        alertCount: existing!.alertCount,
+        resolved: false,
+        contributions: nextContributions,
+      };
       suppressed.push({
         index: -1,
         eventRef: acc.eventRefs.keys().next().value ?? acc.groupKey,
@@ -1331,9 +1484,9 @@ export function runShadowWindow(
       continue;
     }
 
-    const reopened = existing !== undefined && (withinSuppression ? escalated : true);
+    const reopened =
+      existing !== undefined && (withinSuppression ? escalated : true);
     const nowMs = acc.lastAtMs;
-
     const previousState = existing;
     groupsState[dedupeKey] = {
       dedupeKey,
@@ -1343,6 +1496,7 @@ export function runShadowWindow(
       lastSeverity: severity,
       alertCount: (previousState?.alertCount ?? 0) + 1,
       resolved: false,
+      contributions: nextContributions,
     };
 
     const eventRefs = [...acc.eventRefs.keys()].sort();
@@ -1352,6 +1506,16 @@ export function runShadowWindow(
     const reasons = [...acc.reasons].sort();
     const inputHashes = [...acc.inputHashes].sort();
     const droppedFields = [...acc.droppedFields].sort();
+    const sortedContributions = [...acc.contributions].sort((a, b) => {
+      if (a.occurredAtMs !== b.occurredAtMs) {
+        return a.occurredAtMs - b.occurredAtMs;
+      }
+      return a.classification.refs.eventRef.localeCompare(
+        b.classification.refs.eventRef
+      );
+    });
+    const eventType =
+      sortedContributions[0]?.classification.eventType ?? "unknown";
 
     envelopes.push({
       schema: ALERT_SCHEMA,
@@ -1400,7 +1564,7 @@ export function runShadowWindow(
       signals: {
         provider,
         signalCode,
-        eventType: classifications.find((e) => e.groupKey === acc.groupKey)!.classification.eventType,
+        eventType,
         eventCount: acc.eventCount,
         distinctCustomerCount: acc.customerRefs.size,
         maxAttempt: acc.maxAttempt,

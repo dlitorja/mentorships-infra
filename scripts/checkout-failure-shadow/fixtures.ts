@@ -366,15 +366,14 @@ export const classificationFixtures: Array<{
       amount: { value: 129, currency: "usd" },
       failure: {
         code: "UNPROCESSABLE_ENTITY",
-        issue: "INSTRUMENT_DECLINED",
         httpStatus: 422,
       },
     }),
     expected: {
-      category: "card_decline",
+      category: "unknown",
       severity: "medium",
       revenueBucket: "high",
-      requiresHumanReview: false,
+      requiresHumanReview: true,
     },
   },
   {
@@ -589,3 +588,51 @@ export const mixedCurrencyEvents: Record<string, unknown>[] = [
     failure: { code: "card_declined" },
   }),
 ];
+
+export const lowValueMixedCurrencyDuplicateEvents: Record<string, unknown>[] = [
+  syntheticEvent("evt_mixed_dupe_usd", "stripe", "payment_intent.payment_failed", {
+    occurredAt: "2026-12-19T15:00:00.000Z",
+    orderId: "synthetic_shared_low_mixed_order",
+    amount: { value: 10, currency: "usd" },
+    failure: { code: "duplicate_request" },
+  }),
+  syntheticEvent("evt_mixed_dupe_eur", "stripe", "payment_intent.payment_failed", {
+    occurredAt: "2026-12-19T15:00:10.000Z",
+    orderId: "synthetic_shared_low_mixed_order",
+    amount: { value: 20, currency: "eur" },
+    failure: { code: "duplicate_request" },
+  }),
+];
+
+export const distinctOrderDeclineBurstEvents: Record<string, unknown>[] = [
+  1, 2, 3, 4, 5,
+].map((index) =>
+  syntheticEvent(
+    `evt_distinct_decline_${index}`,
+    "stripe",
+    "payment_intent.payment_failed",
+    {
+      occurredAt: `2026-12-19T15:01:0${index}.000Z`,
+      orderId: `synthetic_distinct_order_${index}`,
+      customer: {
+        id: `synthetic_distinct_customer_${index}`,
+        email: `synthetic.distinct.${index}@example.invalid`,
+        name: `Synthetic Distinct Student ${index}`,
+        cardFingerprint: `fp_synthetic_distinct_card_${index}`,
+        cardLast4: "4242",
+      },
+      failure: { code: "card_declined", declineCode: "do_not_honor" },
+    }
+  )
+);
+
+export const emailInEventTypeEvent: Record<string, unknown> = syntheticEvent(
+  "evt_email_event_type",
+  "stripe",
+  "payment_failed buyer@example.invalid",
+  {
+    dataClass: "redacted",
+    customer: undefined,
+    failure: { code: "card_declined" },
+  }
+);
