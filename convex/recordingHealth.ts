@@ -42,9 +42,7 @@ const DAY_CONTEXT_TAKE_LIMIT = 200;
 const PURGE_BATCH_DEFAULT = 200;
 const PURGE_BATCH_MAX = 500;
 const CANDIDATE_PAGE_SIZE = 100;
-const CANDIDATE_MAX_PAGES = 50;
 const HISTORY_PAGE_SIZE = 200;
-const HISTORY_MAX_PAGES = 20;
 const MAX_STORED_CHECKS = 50;
 const EXPIRY_HANDLING =
   "Indexed by_recordingExpiresAt range recordingExpiresAt >= now; expired-past and missing-expiry rows are excluded from selection. No media access during selection.";
@@ -95,14 +93,19 @@ export type RecordingHealthCandidateExclusions = {
   outsideBackfillWindow: number;
 };
 
-export type RecordingHealthCandidateResponse = {
+/**
+ * One indexed page per query execution (Convex permits a single `.paginate()`
+ * call per query). Trigger callers loop pages using `continueCursor`.
+ */
+export type RecordingHealthCandidatePageResponse = {
   generatedAt: number;
   backfillDays: number;
   backfillWindowMs: number;
   candidates: RecordingHealthCandidate[];
   excluded: RecordingHealthCandidateExclusions;
-  truncated: boolean;
   expiryHandling: string;
+  continueCursor: string | null;
+  isDone: boolean;
 };
 
 export type RecordingHealthSessionMetadata = {
@@ -115,7 +118,7 @@ export type RecordingHealthSessionMetadata = {
   recordingDailyCleanupUpdatedAt?: number;
 };
 
-export type RecordingHealthDayContextResponse = {
+export type RecordingHealthDayContextPageResponse = {
   generatedAt: number;
   day: string;
   dayStart: number;
@@ -123,7 +126,8 @@ export type RecordingHealthDayContextResponse = {
   dailyCheckCount: number;
   checkedIdempotencyKeys: string[];
   previouslyCheckedKeyHashes: string[];
-  historyTruncated: boolean;
+  continueCursor: string | null;
+  isDone: boolean;
 };
 
 export type RecordingHealthStoredResultView = {
@@ -185,8 +189,14 @@ function recordingReadyAt(session: {
  * will report the retention failure honestly).
  */
 export const listEligibleRecordingHealthCandidates = internalQuery({
-  args: { now: v.optional(v.number()) },
-  handler: async (ctx, args): Promise<RecordingHealthCandidateResponse> => {
+  args: {
+    now: v.optional(v.number()),
+    cursor: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<RecordingHealthCandidatePageResponse> => {
     const now = normalizeNow(args.now);
     const since = now - RECORDING_HEALTH_BACKFILL_WINDOW_MS;
 
@@ -201,89 +211,76 @@ export const listEligibleRecordingHealthCandidates = internalQuery({
       outsideBackfillWindow: 0,
     };
     const candidates: RecordingHealthCandidate[] = [];
-    let cursor: string | null = null;
-    let truncated = false;
 
-    for (let pageIndex = 0; pageIndex < CANDIDATE_MAX_PAGES; pageIndex += 1) {
-      const page = await ctx.db
-        .query("sessions")
-        .withIndex("by_recordingExpiresAt", (q) =>
-          q.gte("recordingExpiresAt", now)
-        )
-        .paginate({ cursor, numItems: CANDIDATE_PAGE_SIZE });
+    // One `.paginate()` call per query execution; callers loop pages via cursor.
+    const page = await ctx.db
+      .query("sessions")
+      .withIndex("by_recordingExpiresAt", (q) =>
+        q.gte("recordingExpiresAt", now)
+      )
+      .paginate({ cursor: args.cursor ?? null, numItems: CANDIDATE_PAGE_SIZE });
 
-      for (const session of page.page) {
-        excluded.scannedRows += 1;
-        if (session.deletedAt !== undefined) {
-          excluded.deleted += 1;
-          continue;
-        }
-        if (session.recordingTransferStatus !== "ready") {
-          excluded.transferNotReady += 1;
-          continue;
-        }
-        const recordingKey = session.recordingUrl;
-        if (
-          typeof recordingKey !== "string" ||
-          !recordingKey.startsWith("recordings/") ||
-          !recordingKey.toLowerCase().endsWith(".mp4")
-        ) {
-          excluded.missingOrInvalidKey += 1;
-          continue;
-        }
-        if (session.recordingDailyCleanupStatus !== "done") {
-          excluded.cleanupNotDone += 1;
-          continue;
-        }
-        const duration = session.recordingDurationSeconds;
-        if (!finitePositive(duration)) {
-          excluded.missingOrNonPositiveDuration += 1;
-          continue;
-        }
-        if (session.hasRecordingArtifact !== true) {
-          excluded.missingArtifact += 1;
-          continue;
-        }
-        const readyAt = recordingReadyAt(session);
-        if (!Number.isFinite(readyAt) || readyAt < since || readyAt > now) {
-          excluded.outsideBackfillWindow += 1;
-          continue;
-        }
-
-        const sessionIdText = String(session._id);
-        const [keyHashHex, sessionHashHex] = await Promise.all([
-          sha256Hex(recordingKey),
-          sha256Hex(sessionIdText),
-        ]);
-
-        candidates.push({
-          sessionId: sessionIdText,
-          sessionIdRef: `sha256:${sessionHashHex.slice(0, 16)}`,
-          recordingKeyHash: `sha256:${keyHashHex}`,
-          readyAt,
-          recordingDurationSeconds: duration,
-          recordingExpiresAt:
-            typeof session.recordingExpiresAt === "number" &&
-            Number.isFinite(session.recordingExpiresAt)
-              ? session.recordingExpiresAt
-              : null,
-          recordingTransferUpdatedAt:
-            typeof session.recordingTransferUpdatedAt === "number" &&
-            Number.isFinite(session.recordingTransferUpdatedAt)
-              ? session.recordingTransferUpdatedAt
-              : null,
-        });
+    for (const session of page.page) {
+      excluded.scannedRows += 1;
+      if (session.deletedAt !== undefined) {
+        excluded.deleted += 1;
+        continue;
+      }
+      if (session.recordingTransferStatus !== "ready") {
+        excluded.transferNotReady += 1;
+        continue;
+      }
+      const recordingKey = session.recordingUrl;
+      if (
+        typeof recordingKey !== "string" ||
+        !recordingKey.startsWith("recordings/") ||
+        !recordingKey.toLowerCase().endsWith(".mp4")
+      ) {
+        excluded.missingOrInvalidKey += 1;
+        continue;
+      }
+      if (session.recordingDailyCleanupStatus !== "done") {
+        excluded.cleanupNotDone += 1;
+        continue;
+      }
+      const duration = session.recordingDurationSeconds;
+      if (!finitePositive(duration)) {
+        excluded.missingOrNonPositiveDuration += 1;
+        continue;
+      }
+      if (session.hasRecordingArtifact !== true) {
+        excluded.missingArtifact += 1;
+        continue;
+      }
+      const readyAt = recordingReadyAt(session);
+      if (!Number.isFinite(readyAt) || readyAt < since || readyAt > now) {
+        excluded.outsideBackfillWindow += 1;
+        continue;
       }
 
-      if (page.isDone) {
-        cursor = null;
-        break;
-      }
-      if (!page.continueCursor) break;
-      cursor = page.continueCursor;
-      if (pageIndex === CANDIDATE_MAX_PAGES - 1) {
-        truncated = true;
-      }
+      const sessionIdText = String(session._id);
+      const [keyHashHex, sessionHashHex] = await Promise.all([
+        sha256Hex(recordingKey),
+        sha256Hex(sessionIdText),
+      ]);
+
+      candidates.push({
+        sessionId: sessionIdText,
+        sessionIdRef: `sha256:${sessionHashHex.slice(0, 16)}`,
+        recordingKeyHash: `sha256:${keyHashHex}`,
+        readyAt,
+        recordingDurationSeconds: duration,
+        recordingExpiresAt:
+          typeof session.recordingExpiresAt === "number" &&
+          Number.isFinite(session.recordingExpiresAt)
+            ? session.recordingExpiresAt
+            : null,
+        recordingTransferUpdatedAt:
+          typeof session.recordingTransferUpdatedAt === "number" &&
+          Number.isFinite(session.recordingTransferUpdatedAt)
+            ? session.recordingTransferUpdatedAt
+            : null,
+      });
     }
 
     return {
@@ -292,8 +289,9 @@ export const listEligibleRecordingHealthCandidates = internalQuery({
       backfillWindowMs: RECORDING_HEALTH_BACKFILL_WINDOW_MS,
       candidates,
       excluded,
-      truncated,
       expiryHandling: EXPIRY_HANDLING,
+      continueCursor: page.isDone ? null : page.continueCursor,
+      isDone: page.isDone,
     };
   },
 });
@@ -330,11 +328,14 @@ export const getRecordingHealthSessionMetadata = internalQuery({
  * window so catchup puts never-checked recordings ahead of daily repeats.
  */
 export const getRecordingHealthDayContext = internalQuery({
-  args: { now: v.optional(v.number()) },
+  args: {
+    now: v.optional(v.number()),
+    cursor: v.optional(v.string()),
+  },
   handler: async (
     ctx,
     args
-  ): Promise<RecordingHealthDayContextResponse> => {
+  ): Promise<RecordingHealthDayContextPageResponse> => {
     const now = normalizeNow(args.now);
     const dayStart = startOfUtcDayForRecordingHealth(now);
     const rows = await ctx.db
@@ -345,32 +346,16 @@ export const getRecordingHealthDayContext = internalQuery({
       .take(DAY_CONTEXT_TAKE_LIMIT);
 
     const historySince = now - RECORDING_HEALTH_BACKFILL_WINDOW_MS;
+    // Single paginate call per query execution; Trigger caller loops pages.
+    const page = await ctx.db
+      .query("recordingHealthResults")
+      .withIndex("by_recordedAt", (q) =>
+        q.gte("recordedAt", historySince).lte("recordedAt", now)
+      )
+      .paginate({ cursor: args.cursor ?? null, numItems: HISTORY_PAGE_SIZE });
     const historyKeys = new Set<string>();
-    let historyCursor: string | null = null;
-    let historyTruncated = false;
-    for (
-      let pageIndex = 0;
-      pageIndex < HISTORY_MAX_PAGES;
-      pageIndex += 1
-    ) {
-      const page = await ctx.db
-        .query("recordingHealthResults")
-        .withIndex("by_recordedAt", (q) =>
-          q.gte("recordedAt", historySince).lte("recordedAt", now)
-        )
-        .paginate({ cursor: historyCursor, numItems: HISTORY_PAGE_SIZE });
-      for (const row of page.page) {
-        historyKeys.add(row.recordingKeyHash);
-      }
-      if (page.isDone) {
-        historyTruncated = false;
-        break;
-      }
-      if (!page.continueCursor) break;
-      historyCursor = page.continueCursor;
-      if (pageIndex === HISTORY_MAX_PAGES - 1) {
-        historyTruncated = true;
-      }
+    for (const row of page.page) {
+      historyKeys.add(row.recordingKeyHash);
     }
 
     return {
@@ -381,7 +366,8 @@ export const getRecordingHealthDayContext = internalQuery({
       dailyCheckCount: rows.length,
       checkedIdempotencyKeys: rows.map((row) => row.idempotencyKey),
       previouslyCheckedKeyHashes: Array.from(historyKeys),
-      historyTruncated,
+      continueCursor: page.isDone ? null : page.continueCursor,
+      isDone: page.isDone,
     };
   },
 });

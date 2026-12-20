@@ -46,8 +46,9 @@ const CANDIDATE_RESPONSE = {
     missingArtifact: 0,
     outsideBackfillWindow: 0,
   },
-  truncated: false,
   expiryHandling: "indexed future expiry",
+  continueCursor: null,
+  isDone: true,
 };
 
 const DAY_CONTEXT_RESPONSE = {
@@ -58,7 +59,8 @@ const DAY_CONTEXT_RESPONSE = {
   dailyCheckCount: 0,
   checkedIdempotencyKeys: [],
   previouslyCheckedKeyHashes: [`sha256:${"c".repeat(64)}`],
-  historyTruncated: false,
+  continueCursor: null,
+  isDone: true,
 };
 
 describe("recording-health Convex client response validation", () => {
@@ -88,6 +90,72 @@ describe("recording-health Convex client response validation", () => {
     );
   });
 
+  it("loops caller-side cursor pages for candidate and day-context endpoints", async () => {
+    const secondCandidate = {
+      ...CANDIDATE_RESPONSE.candidates[0],
+      sessionId: "synthetic-session-2",
+      sessionIdRef: `sha256:${"d".repeat(16)}`,
+      recordingKeyHash: `sha256:${"e".repeat(64)}`,
+    };
+    const candidateFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...CANDIDATE_RESPONSE,
+          continueCursor: "candidate-cursor-2",
+          isDone: false,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...CANDIDATE_RESPONSE,
+          candidates: [secondCandidate],
+          continueCursor: null,
+          isDone: true,
+        })
+      );
+    const candidates = await fetchRecordingHealthCandidates(
+      { now: 1_800_000_000_000 },
+      { ...OPTIONS, fetchImpl: candidateFetch as unknown as typeof fetch }
+    );
+    expect(candidates.candidates).toHaveLength(2);
+    expect(candidates.truncated).toBe(false);
+    expect(candidateFetch).toHaveBeenCalledTimes(2);
+    expect(String(candidateFetch.mock.calls[1][0])).toContain(
+      "cursor=candidate-cursor-2"
+    );
+
+    const secondHasKey = `sha256:${"f".repeat(64)}`;
+    const contextFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...DAY_CONTEXT_RESPONSE,
+          continueCursor: "history-cursor-2",
+          isDone: false,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          ...DAY_CONTEXT_RESPONSE,
+          previouslyCheckedKeyHashes: [secondHasKey],
+          continueCursor: null,
+          isDone: true,
+        })
+      );
+    const context = await fetchRecordingHealthDayContext(
+      { now: 1_800_000_000_000 },
+      { ...OPTIONS, fetchImpl: contextFetch as unknown as typeof fetch }
+    );
+    expect(context.previouslyCheckedKeyHashes).toHaveLength(2);
+    expect(context.previouslyCheckedKeyHashes).toContain(secondHasKey);
+    expect(context.historyTruncated).toBe(false);
+    expect(contextFetch).toHaveBeenCalledTimes(2);
+    expect(String(contextFetch.mock.calls[1][0])).toContain(
+      "cursor=history-cursor-2"
+    );
+  });
+
   it("rejects malformed candidate/day-context responses instead of trusting casts", async () => {
     const badCandidates = { ...CANDIDATE_RESPONSE, candidates: [{ bad: true }] };
     await expect(
@@ -102,7 +170,7 @@ describe("recording-health Convex client response validation", () => {
       )
     ).rejects.toThrow(/candidate response failed validation/);
 
-    const badContext = { ...DAY_CONTEXT_RESPONSE, historyTruncated: "no" };
+    const badContext = { ...DAY_CONTEXT_RESPONSE, isDone: "no" };
     await expect(
       fetchRecordingHealthDayContext(
         { now: 1_800_000_000_000 },

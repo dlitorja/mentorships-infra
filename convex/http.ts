@@ -4711,7 +4711,8 @@ function isRecordingHealthHttpRecord(
 const httpGetRecordingHealthCandidates = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
 
-  const rawNow = new URL(request.url).searchParams.get("now");
+  const searchParams = new URL(request.url).searchParams;
+  const rawNow = searchParams.get("now");
   let now: number | undefined;
   if (rawNow !== null) {
     now = Number(rawNow);
@@ -4722,9 +4723,13 @@ const httpGetRecordingHealthCandidates = httpAction(async (ctx, request) => {
       );
     }
   }
+  const cursor = searchParams.get("cursor");
   const result = await ctx.runQuery(
     internal.recordingHealth.listEligibleRecordingHealthCandidates,
-    now === undefined ? {} : { now }
+    {
+      ...(now === undefined ? {} : { now }),
+      ...(cursor === null || cursor.length === 0 ? {} : { cursor }),
+    }
   );
   return new Response(JSON.stringify(result), {
     headers: { "Content-Type": "application/json" },
@@ -4740,7 +4745,8 @@ http.route({
 const httpGetRecordingHealthDayContext = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
 
-  const rawNow = new URL(request.url).searchParams.get("now");
+  const searchParams = new URL(request.url).searchParams;
+  const rawNow = searchParams.get("now");
   let now: number | undefined;
   if (rawNow !== null) {
     now = Number(rawNow);
@@ -4751,9 +4757,13 @@ const httpGetRecordingHealthDayContext = httpAction(async (ctx, request) => {
       );
     }
   }
+  const cursor = searchParams.get("cursor");
   const result = await ctx.runQuery(
     internal.recordingHealth.getRecordingHealthDayContext,
-    now === undefined ? {} : { now }
+    {
+      ...(now === undefined ? {} : { now }),
+      ...(cursor === null || cursor.length === 0 ? {} : { cursor }),
+    }
   );
   return new Response(JSON.stringify(result), {
     headers: { "Content-Type": "application/json" },

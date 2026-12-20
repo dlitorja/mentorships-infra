@@ -39,6 +39,13 @@ describe("recording-health Trigger task declaration safety", () => {
     expect(check).toContain("ctx.attempt.number");
     expect(check).toContain("disableLegacyFailureAlert");
     expect(check).toContain("metadataSource === \"read_only_metadata\"");
+    expect(check).toContain("sendFailureAlert: undefined");
+    const retryIndex = check.indexOf("shouldRetryRecordingHealthResult({");
+    const legacyIndex = check.indexOf(
+      "applyRecordingHealthLegacyFailureAlert({"
+    );
+    expect(retryIndex).toBeGreaterThanOrEqual(0);
+    expect(legacyIndex).toBeGreaterThan(retryIndex);
     expect(check).not.toMatch(/RECORDING_HEALTH_ALERT_EMAIL/);
     expect(check).not.toMatch(/api\.resend\.com/);
   });

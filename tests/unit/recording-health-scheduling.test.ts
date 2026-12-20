@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  applyRecordingHealthLegacyFailureAlert,
   buildRecordingHealthIdempotencyKey,
   buildRecordingHealthKeyHash,
   buildRecordingHealthSessionRef,
@@ -255,6 +256,61 @@ describe("recording-health scheduling policy constants", () => {
       randomize: true,
     });
     expect(RECORDING_HEALTH_CHECK_CONCURRENCY).toEqual({ total: 2 });
+  });
+
+  it("applies legacy failure email only to final failures, never passes or intermediate retries", async () => {
+    const candidate = makeCandidate(1);
+    const passSender = vi.fn(async () => "sent" as const);
+    const passResult = await applyRecordingHealthLegacyFailureAlert({
+      result: makePassResult(candidate, NOW),
+      sendFailureAlert: passSender,
+    });
+    expect(passSender).not.toHaveBeenCalled();
+    expect(passResult.alert).toEqual({
+      attempted: false,
+      status: "not_needed",
+    });
+
+    const failSender = vi.fn(async () => "sent" as const);
+    const failResult = await applyRecordingHealthLegacyFailureAlert({
+      result: makeFailResult(
+        candidate,
+        NOW,
+        "max volume -91 dB is at/below -60 dB (silent audio)",
+        "audio_silence"
+      ),
+      sendFailureAlert: failSender,
+    });
+    expect(failSender).toHaveBeenCalledTimes(1);
+    expect(failSender.mock.calls[0][0]).toMatchObject({
+      sessionId: candidate.sessionId,
+      warningCount: 0,
+      failedChecks: [
+        {
+          id: "audio_silence",
+          outcome: "fail",
+          reason: "max volume -91 dB is at/below -60 dB (silent audio)",
+        },
+      ],
+    });
+    expect(failResult.alert).toEqual({ attempted: true, status: "sent" });
+
+    const throwingResult = await applyRecordingHealthLegacyFailureAlert({
+      result: makeFailResult(
+        candidate,
+        NOW,
+        "max volume -91 dB is at/below -60 dB (silent audio)",
+        "audio_silence"
+      ),
+      sendFailureAlert: vi.fn(async () => {
+        throw new Error("provider down");
+      }),
+    });
+    expect(throwingResult.alert).toEqual({
+      attempted: true,
+      status: "failed",
+      error: "provider down",
+    });
   });
 
   it("keeps legacy Resend sender inert on scheduled/orchestrated runs", () => {

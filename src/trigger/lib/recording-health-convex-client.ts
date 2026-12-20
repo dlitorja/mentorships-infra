@@ -45,17 +45,18 @@ const exclusionsSchema = z.object({
   outsideBackfillWindow: z.number(),
 });
 
-const candidateResponseSchema = z.object({
+const candidatePageSchema = z.object({
   generatedAt: z.number(),
   backfillDays: z.number(),
   backfillWindowMs: z.number(),
   candidates: z.array(candidateSchema),
   excluded: exclusionsSchema,
-  truncated: z.boolean(),
   expiryHandling: z.string(),
+  continueCursor: z.string().nullable(),
+  isDone: z.boolean(),
 });
 
-const dayContextSchema = z.object({
+const dayContextPageSchema = z.object({
   generatedAt: z.number(),
   day: z.string(),
   dayStart: z.number(),
@@ -63,7 +64,8 @@ const dayContextSchema = z.object({
   dailyCheckCount: z.number(),
   checkedIdempotencyKeys: z.array(z.string()),
   previouslyCheckedKeyHashes: z.array(z.string()),
-  historyTruncated: z.boolean(),
+  continueCursor: z.string().nullable(),
+  isDone: z.boolean(),
 });
 
 const sessionMetadataSchema = z.object({
@@ -188,38 +190,146 @@ async function requestJson(
   return await response.json();
 }
 
-export async function fetchRecordingHealthCandidates(
-  args: { now: number },
-  options: RecordingHealthConvexOptions = {}
-): Promise<RecordingHealthCandidateResponse> {
-  const query = new URLSearchParams({ now: String(args.now) });
-  const raw = await requestJson(
-    `/recording-health/candidates?${query.toString()}`,
-    { method: "GET" },
-    options
-  );
-  const parsed = candidateResponseSchema.safeParse(raw);
+const MAX_CANDIDATE_PAGES = 50;
+const MAX_DAY_CONTEXT_PAGES = 20;
+
+function parseCandidatePage(raw: unknown): z.infer<typeof candidatePageSchema> {
+  const parsed = candidatePageSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error("Recording health candidate response failed validation");
   }
   return parsed.data;
 }
 
-export async function fetchRecordingHealthDayContext(
-  args: { now: number },
-  options: RecordingHealthConvexOptions = {}
-): Promise<RecordingHealthDayContext> {
-  const query = new URLSearchParams({ now: String(args.now) });
-  const raw = await requestJson(
-    `/recording-health/day-context?${query.toString()}`,
-    { method: "GET" },
-    options
-  );
-  const parsed = dayContextSchema.safeParse(raw);
+function parseDayContextPage(raw: unknown): z.infer<typeof dayContextPageSchema> {
+  const parsed = dayContextPageSchema.safeParse(raw);
   if (!parsed.success) {
     throw new Error("Recording health day-context response failed validation");
   }
   return parsed.data;
+}
+
+export async function fetchRecordingHealthCandidates(
+  args: { now: number },
+  options: RecordingHealthConvexOptions = {}
+): Promise<RecordingHealthCandidateResponse> {
+  const buildQuery = (cursor: string | null): URLSearchParams => {
+    const query = new URLSearchParams({ now: String(args.now) });
+    if (cursor) query.set("cursor", cursor);
+    return query;
+  };
+  const firstPage = parseCandidatePage(
+    await requestJson(
+      `/recording-health/candidates?${buildQuery(null).toString()}`,
+      { method: "GET" },
+      options
+    )
+  );
+  const candidates = [...firstPage.candidates];
+  const excluded = { ...firstPage.excluded };
+  let nextCursor = firstPage.continueCursor;
+  let isDone = firstPage.isDone;
+  let pages = 1;
+  let truncated = false;
+
+  while (!isDone) {
+    if (pages >= MAX_CANDIDATE_PAGES) {
+      truncated = true;
+      break;
+    }
+    if (!nextCursor) {
+      truncated = true;
+      break;
+    }
+    const page = parseCandidatePage(
+      await requestJson(
+        `/recording-health/candidates?${buildQuery(nextCursor).toString()}`,
+        { method: "GET" },
+        options
+      )
+    );
+    candidates.push(...page.candidates);
+    excluded.scannedRows += page.excluded.scannedRows;
+    excluded.deleted += page.excluded.deleted;
+    excluded.transferNotReady += page.excluded.transferNotReady;
+    excluded.missingOrInvalidKey += page.excluded.missingOrInvalidKey;
+    excluded.cleanupNotDone += page.excluded.cleanupNotDone;
+    excluded.missingOrNonPositiveDuration +=
+      page.excluded.missingOrNonPositiveDuration;
+    excluded.missingArtifact += page.excluded.missingArtifact;
+    excluded.outsideBackfillWindow += page.excluded.outsideBackfillWindow;
+    nextCursor = page.continueCursor;
+    isDone = page.isDone;
+    pages += 1;
+  }
+
+  return {
+    generatedAt: firstPage.generatedAt,
+    backfillDays: firstPage.backfillDays,
+    backfillWindowMs: firstPage.backfillWindowMs,
+    candidates,
+    excluded,
+    truncated,
+    expiryHandling: firstPage.expiryHandling,
+  };
+}
+
+export async function fetchRecordingHealthDayContext(
+  args: { now: number },
+  options: RecordingHealthConvexOptions = {}
+): Promise<RecordingHealthDayContext> {
+  const buildQuery = (cursor: string | null): URLSearchParams => {
+    const query = new URLSearchParams({ now: String(args.now) });
+    if (cursor) query.set("cursor", cursor);
+    return query;
+  };
+  const firstPage = parseDayContextPage(
+    await requestJson(
+      `/recording-health/day-context?${buildQuery(null).toString()}`,
+      { method: "GET" },
+      options
+    )
+  );
+  const historyKeys = new Set(firstPage.previouslyCheckedKeyHashes);
+  let nextCursor = firstPage.continueCursor;
+  let isDone = firstPage.isDone;
+  let pages = 1;
+  let historyTruncated = false;
+
+  while (!isDone) {
+    if (pages >= MAX_DAY_CONTEXT_PAGES) {
+      historyTruncated = true;
+      break;
+    }
+    if (!nextCursor) {
+      historyTruncated = true;
+      break;
+    }
+    const page = parseDayContextPage(
+      await requestJson(
+        `/recording-health/day-context?${buildQuery(nextCursor).toString()}`,
+        { method: "GET" },
+        options
+      )
+    );
+    for (const keyHash of page.previouslyCheckedKeyHashes) {
+      historyKeys.add(keyHash);
+    }
+    nextCursor = page.continueCursor;
+    isDone = page.isDone;
+    pages += 1;
+  }
+
+  return {
+    generatedAt: firstPage.generatedAt,
+    day: firstPage.day,
+    dayStart: firstPage.dayStart,
+    dayEnd: firstPage.dayEnd,
+    dailyCheckCount: firstPage.dailyCheckCount,
+    checkedIdempotencyKeys: firstPage.checkedIdempotencyKeys,
+    previouslyCheckedKeyHashes: Array.from(historyKeys),
+    historyTruncated,
+  };
 }
 
 export type RecordingHealthSessionMetadataResponse = {

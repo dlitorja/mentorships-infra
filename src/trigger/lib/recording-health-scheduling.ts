@@ -21,8 +21,10 @@
 
 import { createHash } from "node:crypto";
 import type {
+  HealthAlertResult,
   HealthCheckResult,
   HealthLogger,
+  RecordingHealthFailureAlert,
   RecordingHealthResult,
   RecordingHealthStatus,
 } from "./recording-health";
@@ -465,6 +467,44 @@ export function shouldRetryRecordingHealthResult(input: {
   }
   if (input.attemptNumber >= input.maxAttempts) return false;
   return input.result.checks.some(isInfrastructureFailureCheck);
+}
+
+/**
+ * Legacy env-gated Resend failure email (manual task only; scheduled path
+ * disables it). Run only after retry decisions finish so temporary failures
+ * never send intermediate/premature emails, and a later passing attempt never
+ * emails at all.
+ */
+export async function applyRecordingHealthLegacyFailureAlert(input: {
+  result: RecordingHealthResult;
+  sendFailureAlert: (
+    alert: RecordingHealthFailureAlert
+  ) => Promise<HealthAlertResult>;
+}): Promise<RecordingHealthResult> {
+  if (input.result.status !== "fail" || input.result.failures.length === 0) {
+    return input.result;
+  }
+  try {
+    const status = await input.sendFailureAlert({
+      sessionId: input.result.sessionId,
+      failedChecks: input.result.failures.map((check) => ({ ...check })),
+      warningCount: input.result.warnings.length,
+      checkedAt: input.result.checkedAt,
+    });
+    return {
+      ...input.result,
+      alert: { attempted: true, status },
+    };
+  } catch (error) {
+    return {
+      ...input.result,
+      alert: {
+        attempted: true,
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
 }
 
 export function failureSignatureForRecordingHealth(result: {

@@ -8,6 +8,7 @@ import { fetchRecordingHealthSessionMetadata } from "./lib/recording-health-conv
 import {
   RECORDING_HEALTH_CHECK_CONCURRENCY,
   RECORDING_HEALTH_CHECK_RETRY,
+  applyRecordingHealthLegacyFailureAlert,
   shouldRetryRecordingHealthResult,
   shouldUseLegacyFailureAlertSender,
   type RecordingHealthMetadataSource,
@@ -89,7 +90,7 @@ export const recordingHealthCheck = task({
       recordingDailyCleanupUpdatedAt = fetched.recordingDailyCleanupUpdatedAt;
     }
 
-    const result = await runRecordingHealthCheck(
+    let result = await runRecordingHealthCheck(
       {
         sessionId: payload.sessionId,
         recordingUrl,
@@ -101,9 +102,8 @@ export const recordingHealthCheck = task({
         now: payload.now ?? Date.now(),
       },
       createRecordingHealthRuntimeDeps({
-        sendFailureAlert: shouldUseLegacyFailureAlertSender(payload)
-          ? createEnvGatedFailureAlertSender()
-          : undefined,
+        // Legacy email sender is invoked only after retry decisions below.
+        sendFailureAlert: undefined,
         log: logger,
       })
     );
@@ -130,6 +130,12 @@ export const recordingHealthCheck = task({
       throw new Error(
         "Recording health check transient infrastructure failure; retrying"
       );
+    }
+    if (shouldUseLegacyFailureAlertSender(payload)) {
+      result = await applyRecordingHealthLegacyFailureAlert({
+        result,
+        sendFailureAlert: createEnvGatedFailureAlertSender(),
+      });
     }
     logger.info("Recording health check finished", {
       sessionId: payload.sessionId,

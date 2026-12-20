@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
 import schema from "./schema";
-import type { RecordingHealthCandidateResponse } from "./recordingHealth";
+import type { RecordingHealthCandidatePageResponse } from "./recordingHealth";
 import type { Id } from "./_generated/dataModel";
 import {
   RECORDING_HEALTH_DISCORD_HARD_FAILURES_ENABLED_FLAG,
@@ -273,11 +273,12 @@ describe("recording-health candidate query (read-only, 30d backfill, no hide/not
     const result = (await t.query(
       internal.recordingHealth.listEligibleRecordingHealthCandidates,
       { now: NOW }
-    )) as RecordingHealthCandidateResponse;
+    )) as RecordingHealthCandidatePageResponse;
 
     expect(result.generatedAt).toBe(NOW);
     expect(result.backfillDays).toBe(30);
-    expect(result.truncated).toBe(false);
+    expect(result.isDone).toBe(true);
+    expect(result.continueCursor).toBeNull();
     expect(result.expiryHandling).toContain("recordingExpiresAt >= now");
     expect(result.candidates).toHaveLength(2);
     expect(result.excluded).toEqual({
@@ -374,7 +375,8 @@ describe("recording-health candidate query (read-only, 30d backfill, no hide/not
       { now: NOW }
     );
     expect(context.previouslyCheckedKeyHashes).toContain(hash);
-    expect(context.historyTruncated).toBe(false);
+    expect(context.isDone).toBe(true);
+    expect(context.continueCursor).toBeNull();
     expect(context.dailyCheckCount).toBe(1);
   });
 });
