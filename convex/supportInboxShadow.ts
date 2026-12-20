@@ -531,6 +531,45 @@ export const purgeExpiredSupportInboxMessages = internalMutation({
 
 const DELIVERY_CLAIM_MS = 60 * 1000;
 
+export type RecentSupportInboxUrgentAlertRow = {
+  entityId: string;
+  dedupeKey: string;
+  delivered: boolean;
+  deliveryClaimedAt: number | null;
+  createdAt: number;
+  resolved: boolean;
+};
+
+export const getRecentSupportInboxUrgentAlerts = internalQuery({
+  args: {
+    since: v.number(),
+    until: v.number(),
+  },
+  handler: async (
+    ctx,
+    args
+  ): Promise<RecentSupportInboxUrgentAlertRow[]> => {
+    const rows = await ctx.db
+      .query("opsAlerts")
+      .withIndex("by_event_createdAt", (q) =>
+        q
+          .eq("event", SUPPORT_INBOX_URGENT_EVENT)
+          .gte("createdAt", args.since)
+          .lte("createdAt", args.until)
+      )
+      .order("desc")
+      .take(500);
+    return rows.map((row) => ({
+      entityId: row.entityId ?? "",
+      dedupeKey: row.dedupeKey,
+      delivered: row.delivered,
+      deliveryClaimedAt: row.deliveryClaimedAt ?? null,
+      createdAt: row.createdAt,
+      resolved: row.resolvedAt !== undefined,
+    }));
+  },
+});
+
 export type ReserveSupportInboxUrgentAlertResponse = {
   recorded: boolean;
   deduped: boolean;
@@ -964,10 +1003,47 @@ async function deliverSupportInboxUrgentGroups(
     summary.noWebhook = input.urgentGroups.length;
     return summary;
   }
+  const recentAlerts = await ctx.runQuery(
+    internal.supportInboxShadow.getRecentSupportInboxUrgentAlerts,
+    {
+      since: input.now - SUPPORT_INBOX_URGENT_COOLDOWN_MS,
+      until: input.now,
+    }
+  );
+  const recentByEntity = new Map<string, RecentSupportInboxUrgentAlertRow>();
+  for (const row of recentAlerts) {
+    if (
+      row.createdAt > input.now - SUPPORT_INBOX_URGENT_COOLDOWN_MS &&
+      row.entityId.length > 0 &&
+      !recentByEntity.has(row.entityId)
+    ) {
+      recentByEntity.set(row.entityId, row);
+    }
+  }
+  const pendingGroups: SupportInboxDigestGroup[] = [];
   for (const group of input.urgentGroups) {
-    // Per-run allowance counts only pending alerts after reservation handles
-    // delivered/cooldown/in-flight exclusions, so later groups cannot starve.
+    const recent = recentByEntity.get(group.groupKey);
+    if (recent && !recent.resolved) {
+      if (recent.delivered) {
+        summary.deduped += 1;
+        continue;
+      }
+      if (
+        typeof recent.deliveryClaimedAt === "number" &&
+        input.now - recent.deliveryClaimedAt < DELIVERY_CLAIM_MS
+      ) {
+        summary.deduped += 1;
+        continue;
+      }
+    }
+    pendingGroups.push(group);
+  }
+  for (let index = 0; index < pendingGroups.length; index += 1) {
+    // Per-run allowance counts only pending attempts (delivered/cooldown/
+    // in-flight groups were filtered before this loop), so later groups drain
+    // on subsequent polls without starvation.
     if (summary.attempted >= SUPPORT_INBOX_URGENT_MAX_PER_RUN) break;
+    const group = pendingGroups[index];
     const dedupeKey = `${SUPPORT_INBOX_URGENT_DEDUPE_PREFIX}${group.groupKey}`;
     const message = buildSupportInboxUrgentAlertMessage({
       group,
@@ -999,8 +1075,8 @@ async function deliverSupportInboxUrgentGroups(
       }
     );
     if (reservation.capped) {
-      summary.capped += 1;
-      continue;
+      summary.capped += pendingGroups.length - index;
+      break;
     }
     if (!reservation.recorded || !reservation.alertId) {
       summary.deduped += 1;
