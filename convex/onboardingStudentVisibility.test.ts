@@ -153,6 +153,50 @@ async function expectStudentSeesWorkspaceAndInstructor(
   expect(dashboard.items[0].instructor?.name).toBe(args.instructorName);
 }
 
+async function seedPlaceholderStudentArtifacts(
+  t: TestConvex,
+  args: {
+    instructorId: Id<"instructors">;
+    placeholderId: string;
+    email: string;
+    now: number;
+    label: string;
+  }
+): Promise<{
+  workspaceId: Id<"workspaces">;
+  seatReservationId: Id<"seatReservations">;
+  sessionPackId: Id<"sessionPacks">;
+}> {
+  return await t.run(async (ctx) => {
+    const sessionPackId = await ctx.db.insert("sessionPacks", {
+      userId: args.placeholderId,
+      instructorId: args.instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: args.now,
+      status: "active",
+    });
+    const seatReservationId = await ctx.db.insert("seatReservations", {
+      instructorId: args.instructorId,
+      userId: args.placeholderId,
+      sessionPackId,
+      seatExpiresAt: args.now + 90 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    const workspaceId = await ctx.db.insert("workspaces", {
+      name: `${args.email} × Test Instructor (${args.label})`,
+      ownerId: args.placeholderId,
+      instructorId: args.instructorId,
+      isPublic: false,
+      seatReservationId,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+      type: "mentorship",
+    });
+    return { workspaceId, seatReservationId, sessionPackId };
+  });
+}
+
 test("existing plus-addressed student gets a reviewed onboarding workspace and assigned instructor immediately", async () => {
   const t = convexTest(schema, modules);
   const instructorId = await seedTestInstructor(t);
@@ -821,4 +865,349 @@ test("linking stays scoped to the email and unrelated students/instructors are n
       ownerId: OTHER_STUDENT_CLERK_ID,
     })
   ).toEqual([]);
+});
+
+test("claiming a newer same-email onboarding does not transfer another account's placeholder artifacts", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedTestInstructor(t);
+  const otherAccountClerkId = "user_step90_other_same_email_account";
+  await seedUser(t, {
+    userId: otherAccountClerkId,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  await seedUser(t, {
+    userId: STUDENT_CLERK_ID,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  const now = Date.now();
+  const placeholderId = `email:${TEST_STUDENT_EMAIL}`;
+
+  const otherArtifacts = await seedPlaceholderStudentArtifacts(t, {
+    instructorId,
+    placeholderId,
+    email: TEST_STUDENT_EMAIL,
+    now,
+    label: "older-other-account",
+  });
+  const targetArtifacts = await seedPlaceholderStudentArtifacts(t, {
+    instructorId,
+    placeholderId,
+    email: TEST_STUDENT_EMAIL,
+    now,
+    label: "newer-target-account",
+  });
+
+  const seeded = await t.run(async (ctx) => {
+    // Older onboarding already assigned to another Clerk account. It records
+    // only the workspace id; the linked seat/pack chain must stay protected too.
+    const otherOnboardingId = await ctx.db.insert("adminOnboardings", {
+      email: TEST_STUDENT_EMAIL,
+      flowVersion: 1,
+      source: "manual",
+      submittedByUserId: ADMIN_CLERK_ID,
+      status: "completed",
+      attemptCount: 1,
+      lastAttemptAt: now - 1_000,
+      completedAt: now - 1_000,
+      perInstructor: [
+        {
+          instructorId,
+          workspaceId: otherArtifacts.workspaceId,
+          isRenewal: false,
+          sessionsPerInstructor: 4,
+        },
+      ],
+      isSeparateStudentRecord: false,
+      existingWorkspaceIds: [otherArtifacts.workspaceId],
+      assignedStudentClerkId: otherAccountClerkId,
+      timeline: [{ at: now - 1_000, event: "completed" }],
+      createdAt: now - 1_000,
+    });
+    // Newer unassigned onboarding for the claiming target account.
+    const targetOnboardingId = await ctx.db.insert("adminOnboardings", {
+      email: TEST_STUDENT_EMAIL,
+      flowVersion: 1,
+      source: "manual",
+      submittedByUserId: ADMIN_CLERK_ID,
+      status: "queued",
+      attemptCount: 1,
+      lastAttemptAt: now,
+      perInstructor: [
+        {
+          instructorId,
+          workspaceId: targetArtifacts.workspaceId,
+          seatReservationId: targetArtifacts.seatReservationId,
+          sessionPackId: targetArtifacts.sessionPackId,
+          isRenewal: false,
+          sessionsPerInstructor: 4,
+        },
+      ],
+      isSeparateStudentRecord: false,
+      existingWorkspaceIds: [targetArtifacts.workspaceId],
+      timeline: [{ at: now, event: "queued" }],
+      createdAt: now,
+    });
+    const notificationId = await ctx.db.insert("notifications", {
+      userId: placeholderId,
+      kind: "new_student",
+      title: "Shared placeholder notification",
+      dedupeKey: "step90-shared-placeholder-notification",
+      read: false,
+      createdAt: now,
+    });
+    return { otherOnboardingId, targetOnboardingId, notificationId };
+  });
+
+  const student = t.withIdentity({
+    subject: STUDENT_CLERK_ID,
+    email: TEST_STUDENT_EMAIL,
+  });
+  const claim = await student.mutation(
+    api.adminOnboarding.claimOnboardingByEmailForCurrentUser,
+    {}
+  );
+  expect(claim.claimedOnboardingId).toBe(seeded.targetOnboardingId);
+
+  const readState = async () =>
+    await t.run(async (ctx) => {
+      const [
+        otherOnboarding,
+        targetOnboarding,
+        otherWorkspace,
+        otherPack,
+        otherSeat,
+        targetWorkspace,
+        targetPack,
+        targetSeat,
+        notification,
+      ] = await Promise.all([
+        ctx.db.get(seeded.otherOnboardingId),
+        ctx.db.get(seeded.targetOnboardingId),
+        ctx.db.get(otherArtifacts.workspaceId),
+        ctx.db.get(otherArtifacts.sessionPackId),
+        ctx.db.get(otherArtifacts.seatReservationId),
+        ctx.db.get(targetArtifacts.workspaceId),
+        ctx.db.get(targetArtifacts.sessionPackId),
+        ctx.db.get(targetArtifacts.seatReservationId),
+        ctx.db.get(seeded.notificationId),
+      ]);
+      return {
+        otherOnboarding,
+        targetOnboarding,
+        otherWorkspace,
+        otherPack,
+        otherSeat,
+        targetWorkspace,
+        targetPack,
+        targetSeat,
+        notification,
+      };
+    });
+
+  const afterClaim = await readState();
+  expect(afterClaim.otherOnboarding?.assignedStudentClerkId).toBe(
+    otherAccountClerkId
+  );
+  expect(afterClaim.targetOnboarding?.assignedStudentClerkId).toBe(
+    STUDENT_CLERK_ID
+  );
+  // The other account's explicit workspace and its linked seat/pack chain
+  // remain on the placeholder identity.
+  expect(afterClaim.otherWorkspace?.ownerId).toBe(placeholderId);
+  expect(afterClaim.otherPack?.userId).toBe(placeholderId);
+  expect(afterClaim.otherSeat?.userId).toBe(placeholderId);
+  // The target account's own onboarding artifacts link normally.
+  expect(afterClaim.targetWorkspace?.ownerId).toBe(STUDENT_CLERK_ID);
+  expect(afterClaim.targetPack?.userId).toBe(STUDENT_CLERK_ID);
+  expect(afterClaim.targetSeat?.userId).toBe(STUDENT_CLERK_ID);
+  // Notifications cannot be split per account; leave them on the placeholder
+  // while another account's onboarding shares this email.
+  expect(afterClaim.notification?.userId).toBe(placeholderId);
+
+  await expectStudentSeesWorkspaceAndInstructor(t, {
+    studentClerkId: STUDENT_CLERK_ID,
+    studentEmail: TEST_STUDENT_EMAIL,
+    workspaceId: targetArtifacts.workspaceId,
+    sessionPackId: targetArtifacts.sessionPackId,
+    instructorId,
+    instructorName: "Test Instructor",
+  });
+
+  // Idempotent retry links nothing else and still leaves the other account's
+  // artifacts untouched.
+  const retry = await student.mutation(
+    api.adminOnboarding.claimOnboardingByEmailForCurrentUser,
+    {}
+  );
+  expect(retry.claimedOnboardingId).toBe(seeded.targetOnboardingId);
+  const afterRetry = await readState();
+  expect(afterRetry.otherWorkspace?.ownerId).toBe(placeholderId);
+  expect(afterRetry.otherPack?.userId).toBe(placeholderId);
+  expect(afterRetry.otherSeat?.userId).toBe(placeholderId);
+  expect(afterRetry.targetWorkspace?.ownerId).toBe(STUDENT_CLERK_ID);
+  expect(afterRetry.targetPack?.userId).toBe(STUDENT_CLERK_ID);
+  expect(afterRetry.targetSeat?.userId).toBe(STUDENT_CLERK_ID);
+  expect(afterRetry.notification?.userId).toBe(placeholderId);
+});
+
+test("same-account retry self-heals own placeholder artifacts without moving another account's onboarding", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedTestInstructor(t);
+  const otherAccountClerkId = "user_step90_other_retry_account";
+  await seedUser(t, {
+    userId: otherAccountClerkId,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  await seedUser(t, {
+    userId: STUDENT_CLERK_ID,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  const now = Date.now();
+  const placeholderId = `email:${TEST_STUDENT_EMAIL}`;
+
+  const otherArtifacts = await seedPlaceholderStudentArtifacts(t, {
+    instructorId,
+    placeholderId,
+    email: TEST_STUDENT_EMAIL,
+    now,
+    label: "other-account-retry",
+  });
+  const ownArtifacts = await seedPlaceholderStudentArtifacts(t, {
+    instructorId,
+    placeholderId,
+    email: TEST_STUDENT_EMAIL,
+    now,
+    label: "own-account-retry",
+  });
+
+  const seeded = await t.run(async (ctx) => {
+    const otherOnboardingId = await ctx.db.insert("adminOnboardings", {
+      email: TEST_STUDENT_EMAIL,
+      flowVersion: 1,
+      source: "manual",
+      submittedByUserId: ADMIN_CLERK_ID,
+      status: "completed",
+      attemptCount: 1,
+      lastAttemptAt: now - 1_000,
+      completedAt: now - 1_000,
+      perInstructor: [
+        {
+          instructorId,
+          workspaceId: otherArtifacts.workspaceId,
+          seatReservationId: otherArtifacts.seatReservationId,
+          sessionPackId: otherArtifacts.sessionPackId,
+          isRenewal: false,
+          sessionsPerInstructor: 4,
+        },
+      ],
+      isSeparateStudentRecord: false,
+      existingWorkspaceIds: [otherArtifacts.workspaceId],
+      assignedStudentClerkId: otherAccountClerkId,
+      timeline: [{ at: now - 1_000, event: "completed" }],
+      createdAt: now - 1_000,
+    });
+    // Target account's onboarding is already assigned to them (legacy race
+    // where placeholder artifacts were never linked), so the public claim hits
+    // the same-account retry self-heal path.
+    const ownOnboardingId = await ctx.db.insert("adminOnboardings", {
+      email: TEST_STUDENT_EMAIL,
+      flowVersion: 1,
+      source: "manual",
+      submittedByUserId: ADMIN_CLERK_ID,
+      status: "completed",
+      attemptCount: 1,
+      lastAttemptAt: now,
+      completedAt: now,
+      perInstructor: [
+        {
+          instructorId,
+          workspaceId: ownArtifacts.workspaceId,
+          seatReservationId: ownArtifacts.seatReservationId,
+          sessionPackId: ownArtifacts.sessionPackId,
+          isRenewal: false,
+          sessionsPerInstructor: 4,
+        },
+      ],
+      isSeparateStudentRecord: false,
+      existingWorkspaceIds: [ownArtifacts.workspaceId],
+      assignedStudentClerkId: STUDENT_CLERK_ID,
+      timeline: [{ at: now, event: "completed" }],
+      createdAt: now,
+    });
+    return { otherOnboardingId, ownOnboardingId };
+  });
+
+  const student = t.withIdentity({
+    subject: STUDENT_CLERK_ID,
+    email: TEST_STUDENT_EMAIL,
+  });
+  const first = await student.mutation(
+    api.adminOnboarding.claimOnboardingByEmailForCurrentUser,
+    {}
+  );
+  expect(first.claimedOnboardingId).toBe(seeded.ownOnboardingId);
+
+  const readState = async () =>
+    await t.run(async (ctx) => {
+      const [
+        otherOnboarding,
+        ownOnboarding,
+        otherWorkspace,
+        otherPack,
+        otherSeat,
+        ownWorkspace,
+        ownPack,
+        ownSeat,
+      ] = await Promise.all([
+        ctx.db.get(seeded.otherOnboardingId),
+        ctx.db.get(seeded.ownOnboardingId),
+        ctx.db.get(otherArtifacts.workspaceId),
+        ctx.db.get(otherArtifacts.sessionPackId),
+        ctx.db.get(otherArtifacts.seatReservationId),
+        ctx.db.get(ownArtifacts.workspaceId),
+        ctx.db.get(ownArtifacts.sessionPackId),
+        ctx.db.get(ownArtifacts.seatReservationId),
+      ]);
+      return {
+        otherOnboarding,
+        ownOnboarding,
+        otherWorkspace,
+        otherPack,
+        otherSeat,
+        ownWorkspace,
+        ownPack,
+        ownSeat,
+      };
+    });
+
+  const afterFirst = await readState();
+  expect(afterFirst.otherOnboarding?.assignedStudentClerkId).toBe(
+    otherAccountClerkId
+  );
+  expect(afterFirst.ownOnboarding?.assignedStudentClerkId).toBe(
+    STUDENT_CLERK_ID
+  );
+  expect(afterFirst.otherWorkspace?.ownerId).toBe(placeholderId);
+  expect(afterFirst.otherPack?.userId).toBe(placeholderId);
+  expect(afterFirst.otherSeat?.userId).toBe(placeholderId);
+  expect(afterFirst.ownWorkspace?.ownerId).toBe(STUDENT_CLERK_ID);
+  expect(afterFirst.ownPack?.userId).toBe(STUDENT_CLERK_ID);
+  expect(afterFirst.ownSeat?.userId).toBe(STUDENT_CLERK_ID);
+
+  const second = await student.mutation(
+    api.adminOnboarding.claimOnboardingByEmailForCurrentUser,
+    {}
+  );
+  expect(second.claimedOnboardingId).toBe(seeded.ownOnboardingId);
+  const afterSecond = await readState();
+  expect(afterSecond.otherWorkspace?.ownerId).toBe(placeholderId);
+  expect(afterSecond.otherPack?.userId).toBe(placeholderId);
+  expect(afterSecond.otherSeat?.userId).toBe(placeholderId);
+  expect(afterSecond.ownWorkspace?.ownerId).toBe(STUDENT_CLERK_ID);
+  expect(afterSecond.ownPack?.userId).toBe(STUDENT_CLERK_ID);
+  expect(afterSecond.ownSeat?.userId).toBe(STUDENT_CLERK_ID);
 });
