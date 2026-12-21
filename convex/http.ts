@@ -3,6 +3,13 @@ import { httpAction } from "./_generated/server";
 import { api } from "./_generated/api";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import {
+  SUPPORT_INBOX_MAX_FILTER_HASHES,
+  SUPPORT_INBOX_MAX_INGEST_MESSAGES_PER_REQUEST,
+  isSupportInboxPriority,
+  isSupportInboxSha256Hex,
+  isSupportInboxSignalCode,
+} from "./lib/supportInboxPolicy";
 
 const CONVEX_HTTP_KEY = process.env.CONVEX_HTTP_KEY;
 
@@ -4691,6 +4698,281 @@ http.route({
   handler: httpFinalizeRecordingRetentionNotification,
 });
 
+/**
+ * Tech Queue #52 — internal recording-health scheduling/result endpoints used
+ * by the new orchestration Trigger tasks. Auth is the same `CONVEX_HTTP_KEY`
+ * bearer check as the recording-retention routes (internal callers only).
+ *
+ *   GET  /recording-health/candidates       read-only eligible metadata + hashes
+ *   GET  /recording-health/day-context      daily cap/idempotency context
+ *   POST /recording-health/session-metadata raw metadata to child check in memory
+ *   POST /recording-health/results          sanitized result insert (180d retention)
+ *   POST /recording-health/digest/run       ops-only digest + gated Discord path
+ */
+function isRecordingHealthHttpRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const httpGetRecordingHealthCandidates = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+
+  const searchParams = new URL(request.url).searchParams;
+  const rawNow = searchParams.get("now");
+  let now: number | undefined;
+  if (rawNow !== null) {
+    now = Number(rawNow);
+    if (!Number.isFinite(now) || now <= 0) {
+      return new Response(
+        JSON.stringify({ error: "now must be a positive finite timestamp" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+  }
+  const cursor = searchParams.get("cursor");
+  const result = await ctx.runQuery(
+    internal.recordingHealth.listEligibleRecordingHealthCandidates,
+    {
+      ...(now === undefined ? {} : { now }),
+      ...(cursor === null || cursor.length === 0 ? {} : { cursor }),
+    }
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/recording-health/candidates",
+  method: "GET",
+  handler: httpGetRecordingHealthCandidates,
+});
+
+const httpGetRecordingHealthDayContext = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+
+  const searchParams = new URL(request.url).searchParams;
+  const rawNow = searchParams.get("now");
+  let now: number | undefined;
+  if (rawNow !== null) {
+    now = Number(rawNow);
+    if (!Number.isFinite(now) || now <= 0) {
+      return new Response(
+        JSON.stringify({ error: "now must be a positive finite timestamp" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+  }
+  const cursor = searchParams.get("cursor");
+  const result = await ctx.runQuery(
+    internal.recordingHealth.getRecordingHealthDayContext,
+    {
+      ...(now === undefined ? {} : { now }),
+      ...(cursor === null || cursor.length === 0 ? {} : { cursor }),
+    }
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/recording-health/day-context",
+  method: "GET",
+  handler: httpGetRecordingHealthDayContext,
+});
+
+const httpGetRecordingHealthSessionMetadata = httpAction(
+  async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (
+      !isRecordingHealthHttpRecord(body) ||
+      typeof body.sessionId !== "string" ||
+      body.sessionId.trim().length === 0
+    ) {
+      return new Response(
+        JSON.stringify({ error: "Missing required field: sessionId" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    try {
+      const result = await ctx.runQuery(
+        internal.recordingHealth.getRecordingHealthSessionMetadata,
+        { sessionId: body.sessionId as Id<"sessions"> }
+      );
+      if (!result) {
+        return new Response(JSON.stringify({ error: "Session not found" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify(result), {
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const validationError =
+        /ArgumentValidationError|Validator error|Expected ID|not a valid ID|Invalid.*sessionId/i.test(
+          message
+        );
+      return new Response(
+        JSON.stringify({
+          error: validationError
+            ? "Invalid sessionId"
+            : "Session metadata lookup failed",
+        }),
+        {
+          status: validationError ? 400 : 500,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+  }
+);
+
+http.route({
+  path: "/recording-health/session-metadata",
+  method: "POST",
+  handler: httpGetRecordingHealthSessionMetadata,
+});
+
+const httpInsertRecordingHealthResult = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (
+    !isRecordingHealthHttpRecord(body) ||
+    typeof body.sessionIdRef !== "string" ||
+    typeof body.recordingKeyHash !== "string" ||
+    (body.sweepPath !== "new" && body.sweepPath !== "catchup") ||
+    typeof body.idempotencyKey !== "string" ||
+    (body.status !== "pass" &&
+      body.status !== "warn" &&
+      body.status !== "fail") ||
+    !Array.isArray(body.checks) ||
+    body.checks.length === 0 ||
+    body.checks.length > 50 ||
+    typeof body.checkedAt !== "number" ||
+    typeof body.infrastructureFailure !== "boolean" ||
+    (body.deploymentVersion !== undefined &&
+      typeof body.deploymentVersion !== "string")
+  ) {
+    return new Response(
+      JSON.stringify({ error: "Invalid recording health result payload" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  const checks: Array<{
+    id: string;
+    outcome: "pass" | "warn" | "fail";
+    reason: string;
+  }> = [];
+  for (const check of body.checks) {
+    if (
+      !isRecordingHealthHttpRecord(check) ||
+      typeof check.id !== "string" ||
+      (check.outcome !== "pass" &&
+        check.outcome !== "warn" &&
+        check.outcome !== "fail") ||
+      typeof check.reason !== "string"
+    ) {
+      return new Response(
+        JSON.stringify({ error: "Invalid recording health check payload" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    checks.push({
+      id: check.id,
+      outcome: check.outcome,
+      reason: check.reason,
+    });
+  }
+
+  try {
+    const result = await ctx.runMutation(
+      internal.recordingHealth.insertRecordingHealthResult,
+      {
+        sessionIdRef: body.sessionIdRef,
+        recordingKeyHash: body.recordingKeyHash,
+        sweepPath: body.sweepPath,
+        idempotencyKey: body.idempotencyKey,
+        status: body.status,
+        checks,
+        checkedAt: body.checkedAt,
+        infrastructureFailure: body.infrastructureFailure,
+        ...(body.deploymentVersion !== undefined
+          ? { deploymentVersion: body.deploymentVersion }
+          : {}),
+      }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const validationError =
+      /^(Invalid sanitized|Result status does not match|collision|Idempotency key collision|Too many sanitized checks|At least one sanitized check|checkedAt must)/.test(
+        message
+      );
+    return new Response(
+      JSON.stringify({
+        error: validationError
+          ? "Invalid recording health result payload"
+          : "Recording health result persistence failed",
+      }),
+      {
+        status: validationError ? 400 : 500,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  }
+});
+
+http.route({
+  path: "/recording-health/results",
+  method: "POST",
+  handler: httpInsertRecordingHealthResult,
+});
+
+const httpRunRecordingHealthDigest = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.recordingHealthDigest.runRecordingHealthDigest,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/recording-health/digest/run",
+  method: "POST",
+  handler: httpRunRecordingHealthDigest,
+});
+
 // ----------------------------------------------------------------------------
 // PR 7: digest send + inventory-change-log import.
 //
@@ -5575,6 +5857,276 @@ http.route({
   path: "/health/email-config",
   method: "POST",
   handler: httpEmailConfigHealth,
+});
+
+/**
+ * Tech Queue #55 — support-inbox alerting shadow internal endpoints.
+ *
+ * Bearer-auth (`CONVEX_HTTP_KEY`) because the poll and daily digest run in
+ * server-side Inngest workers. `ensure` and `digest/run` deliberately ignore
+ * any request body/clock override so `shadowStartedAt` and the 7-day gate can
+ * never be backdated or bypassed. `ingest` accepts only sanitized metadata;
+ * raw bodies, HTML, attachments, links, and credentials are not part of the
+ * payload and are rejected/ignored.
+ */
+const httpSupportInboxShadowEnsure = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const result = await ctx.runMutation(
+    internal.supportInboxShadow.ensureSupportInboxShadowState,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/shadow/ensure",
+  method: "POST",
+  handler: httpSupportInboxShadowEnsure,
+});
+
+const httpSupportInboxShadowIngest = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawMessages = (body as Record<string, unknown>).messages;
+  if (
+    !Array.isArray(rawMessages) ||
+    rawMessages.length > SUPPORT_INBOX_MAX_INGEST_MESSAGES_PER_REQUEST
+  ) {
+    return new Response(
+      JSON.stringify({ error: "messages must be a bounded array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  const messages: Array<{
+    emailIdHash: string;
+    groupKey: string;
+    sender: string;
+    subject: string;
+    receivedAt: number;
+    priority: "P1" | "P2" | "P3" | "P4";
+    urgent: boolean;
+    quarantined: boolean;
+    signalCode: string;
+  }> = [];
+  for (const raw of rawMessages) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return new Response(JSON.stringify({ error: "Invalid message entry" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const entry = raw as Record<string, unknown>;
+    if (
+      typeof entry.emailIdHash !== "string" ||
+      !isSupportInboxSha256Hex(entry.emailIdHash) ||
+      typeof entry.groupKey !== "string" ||
+      !isSupportInboxSha256Hex(entry.groupKey) ||
+      typeof entry.sender !== "string" ||
+      typeof entry.subject !== "string" ||
+      typeof entry.receivedAt !== "number" ||
+      !Number.isFinite(entry.receivedAt) ||
+      entry.receivedAt <= 0 ||
+      !isSupportInboxPriority(entry.priority) ||
+      typeof entry.urgent !== "boolean" ||
+      typeof entry.quarantined !== "boolean" ||
+      typeof entry.signalCode !== "string" ||
+      !isSupportInboxSignalCode(entry.signalCode)
+    ) {
+      return new Response(
+        JSON.stringify({ error: "Invalid support inbox message metadata" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    messages.push({
+      emailIdHash: entry.emailIdHash,
+      groupKey: entry.groupKey,
+      sender: entry.sender,
+      subject: entry.subject,
+      receivedAt: entry.receivedAt,
+      priority: entry.priority,
+      urgent: entry.urgent,
+      quarantined: entry.quarantined,
+      signalCode: entry.signalCode,
+    });
+  }
+  try {
+    const result = await ctx.runMutation(
+      internal.supportInboxShadow.ingestSupportInboxMessages,
+      { messages }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox ingest failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/ingest",
+  method: "POST",
+  handler: httpSupportInboxShadowIngest,
+});
+
+const httpSupportInboxShadowFilterUnseen = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawHashes = (body as Record<string, unknown>).emailIdHashes;
+  if (
+    !Array.isArray(rawHashes) ||
+    rawHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES ||
+    rawHashes.some(
+      (hash) => typeof hash !== "string" || !isSupportInboxSha256Hex(hash)
+    )
+  ) {
+    return new Response(
+      JSON.stringify({ error: "emailIdHashes must be a bounded hash array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runQuery(
+      internal.supportInboxShadow.filterUnseenSupportInboxEmailIdHashes,
+      { emailIdHashes: rawHashes as string[] }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox filter failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/filter-unseen",
+  method: "POST",
+  handler: httpSupportInboxShadowFilterUnseen,
+});
+
+const httpSupportInboxShadowMarkIgnored = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawHashes = (body as Record<string, unknown>).emailIdHashes;
+  if (
+    !Array.isArray(rawHashes) ||
+    rawHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES ||
+    rawHashes.some(
+      (hash) => typeof hash !== "string" || !isSupportInboxSha256Hex(hash)
+    )
+  ) {
+    return new Response(
+      JSON.stringify({ error: "emailIdHashes must be a bounded hash array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runMutation(
+      internal.supportInboxShadow.recordSupportInboxIgnoredEmails,
+      { emailIdHashes: rawHashes as string[] }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox ignored-record failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/mark-ignored",
+  method: "POST",
+  handler: httpSupportInboxShadowMarkIgnored,
+});
+
+const httpRunSupportInboxUrgentAlerts = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/urgent/run",
+  method: "POST",
+  handler: httpRunSupportInboxUrgentAlerts,
+});
+
+const httpRunSupportInboxDigest = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.supportInboxShadow.runSupportInboxDigest,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/digest/run",
+  method: "POST",
+  handler: httpRunSupportInboxDigest,
 });
 
 export default http;

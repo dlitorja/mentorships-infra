@@ -20,10 +20,8 @@ import {
 } from "@/lib/queries/convex/use-instructors";
 import { shuffleArray } from "@/lib/utils";
 import {
-  KAJABI_ONE_ON_ONE_CHECKOUT_URLS,
   formatInstructorPrice,
   getKajabiOneOnOneBillingInterval,
-  getPurchaseButtonLabel,
   selectPublicOneOnOneProduct,
 } from "@/lib/instructor-offers";
 
@@ -150,31 +148,6 @@ export function InstructorCarousel(): React.JSX.Element | null {
                     ) : null;
                   })()}
                   <div className="mt-4 flex flex-wrap items-center gap-2">
-                    {instructor.available !== false &&
-                      instructor.useKajabiCheckout === true &&
-                      !instructor.isCompletelySoldOut &&
-                      (instructor.oneOnOneInventory ?? 0) > 0 &&
-                      KAJABI_ONE_ON_ONE_CHECKOUT_URLS[instructor.slug ?? ""] &&
-                      (() => {
-                        const interval = getKajabiOneOnOneBillingInterval(
-                          instructor.slug ?? ""
-                        );
-                        return (
-                          <Button
-                            asChild
-                            size="sm"
-                            className="bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold"
-                          >
-                            <Link
-                              href={KAJABI_ONE_ON_ONE_CHECKOUT_URLS[instructor.slug ?? ""]}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              {getPurchaseButtonLabel(interval)}
-                            </Link>
-                          </Button>
-                        );
-                      })()}
                     <Button
                       asChild
                       variant="outline"
