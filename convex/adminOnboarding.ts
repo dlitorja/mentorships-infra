@@ -149,6 +149,32 @@ async function linkPlaceholderStudentRecordsToUser(
     return { sessionPacks: 0, seatReservations: 0, workspaces: 0, notificationsMoved: 0 };
   }
 
+  // Separate-student-record onboardings deliberately keep their artifacts on
+  // the placeholder identity even when a real account shares the email (e.g.
+  // a split record for another learner using the same contact address).
+  // Never relink those artifacts to the real account during self-heal.
+  const onboardingRows = await ctx.db
+    .query("adminOnboardings")
+    .withIndex("by_email", (q) => q.eq("email", normalizedEmail))
+    .collect();
+  const separateRows = onboardingRows.filter(
+    (row) => row.isSeparateStudentRecord
+  );
+  const hasSeparateOnboarding = separateRows.length > 0;
+  const protectedWorkspaceIds = new Set<Id<"workspaces">>();
+  const protectedSeatIds = new Set<Id<"seatReservations">>();
+  const protectedPackIds = new Set<Id<"sessionPacks">>();
+  for (const row of separateRows) {
+    for (const workspaceId of row.existingWorkspaceIds) {
+      protectedWorkspaceIds.add(workspaceId);
+    }
+    for (const pair of row.perInstructor) {
+      if (pair.workspaceId) protectedWorkspaceIds.add(pair.workspaceId);
+      if (pair.seatReservationId) protectedSeatIds.add(pair.seatReservationId);
+      if (pair.sessionPackId) protectedPackIds.add(pair.sessionPackId);
+    }
+  }
+
   const rawEmail = email.trim();
   const placeholderIds = [
     ...new Set([
@@ -168,6 +194,7 @@ async function linkPlaceholderStudentRecordsToUser(
       .withIndex("by_userId", (q) => q.eq("userId", placeholder))
       .collect();
     for (const pack of packs) {
+      if (protectedPackIds.has(pack._id)) continue;
       await ctx.db.patch(pack._id, { userId: target });
       sessionPacks++;
     }
@@ -177,6 +204,12 @@ async function linkPlaceholderStudentRecordsToUser(
       .withIndex("by_userId", (q) => q.eq("userId", placeholder))
       .collect();
     for (const seat of seats) {
+      if (
+        protectedSeatIds.has(seat._id) ||
+        protectedPackIds.has(seat.sessionPackId)
+      ) {
+        continue;
+      }
       await ctx.db.patch(seat._id, { userId: target });
       seatReservations++;
     }
@@ -186,11 +219,27 @@ async function linkPlaceholderStudentRecordsToUser(
       .withIndex("by_ownerId", (q) => q.eq("ownerId", placeholder))
       .collect();
     for (const workspace of placeholderWorkspaces) {
+      if (
+        protectedWorkspaceIds.has(workspace._id) ||
+        (workspace.seatReservationId &&
+          protectedSeatIds.has(workspace.seatReservationId))
+      ) {
+        continue;
+      }
       await ctx.db.patch(workspace._id, { ownerId: target });
       workspaces++;
     }
 
-    notificationsMoved += await migrateNotificationsForUser(ctx, placeholder, target);
+    // Notifications are keyed only by placeholder userId, so they cannot be
+    // split between separate and normal records. Leave them untouched when a
+    // separate student record exists for this email.
+    if (!hasSeparateOnboarding) {
+      notificationsMoved += await migrateNotificationsForUser(
+        ctx,
+        placeholder,
+        target
+      );
+    }
   }
 
   return { sessionPacks, seatReservations, workspaces, notificationsMoved };
