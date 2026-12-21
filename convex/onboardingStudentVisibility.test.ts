@@ -678,6 +678,35 @@ test("preview and commit agree on renewal when creating a separate student recor
   expect(state.newWorkspace?.ownerId).toBe(`email:${TEST_STUDENT_EMAIL}`);
   expect(state.existingWorkspace?.ownerId).toBe(STUDENT_CLERK_ID);
   expect(state.existingSeat?.userId).toBe(STUDENT_CLERK_ID);
+
+  // Self-heal claim by the real account must not move the separate student
+  // record's placeholder-owned pack/seat/workspace into the real account.
+  await t
+    .withIdentity({ subject: STUDENT_CLERK_ID, email: TEST_STUDENT_EMAIL })
+    .mutation(api.adminOnboarding.claimOnboardingByEmailForCurrentUser, {});
+  const afterClaim = await t.run(async (ctx) => {
+    const [separateWorkspace, separatePack, separateSeat, realWorkspaces] =
+      await Promise.all([
+        ctx.db.get(commit.perInstructor[0].workspaceId as Id<"workspaces">),
+        ctx.db.get(commit.perInstructor[0].sessionPackId as Id<"sessionPacks">),
+        ctx.db.get(
+          commit.perInstructor[0].seatReservationId as Id<"seatReservations">
+        ),
+        ctx.db
+          .query("workspaces")
+          .withIndex("by_ownerId", (q) => q.eq("ownerId", STUDENT_CLERK_ID))
+          .collect(),
+      ]);
+    return { separateWorkspace, separatePack, separateSeat, realWorkspaces };
+  });
+  expect(afterClaim.separateWorkspace?.ownerId).toBe(
+    `email:${TEST_STUDENT_EMAIL}`
+  );
+  expect(afterClaim.separatePack?.userId).toBe(`email:${TEST_STUDENT_EMAIL}`);
+  expect(afterClaim.separateSeat?.userId).toBe(`email:${TEST_STUDENT_EMAIL}`);
+  expect(afterClaim.realWorkspaces.map((workspace) => workspace._id)).toEqual([
+    existing.workspaceId,
+  ]);
 });
 
 test("linking stays scoped to the email and unrelated students/instructors are not leaked", async () => {
