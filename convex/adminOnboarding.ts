@@ -64,8 +64,9 @@ function normalizeEmail(email: string): string {
  *
  * Normalization matches the rest of onboarding (trim + lowercase); `+` tags
  * are preserved verbatim and never stripped. Both the normalized and raw
- * spellings are checked via the `by_email` index (no table scan, even for a
- * brand-new email where neither lookup matches).
+ * spellings are checked via the `by_email` index. If neither matches, a
+ * bounded fallback scan catches legacy unnormalized mixed-case rows that
+ * predate writer normalization; new writers store lowercase emails.
  */
 async function findExistingStudentUser(
   ctx: QueryCtx | MutationCtx,
@@ -96,9 +97,22 @@ async function findExistingStudentUser(
 
   // Exclude synthetic placeholder rows (separate-student-record/guest
   // identities keyed `email:<address>`) — they are not a real Clerk account.
-  const realAccountRows = candidates.filter(
+  let realAccountRows = candidates.filter(
     (row) => typeof row.userId === "string" && !row.userId.startsWith("email:")
   );
+
+  // Legacy mixed-case rows are rare but real (older repair/backfill paths
+  // stored the Clerk email verbatim). Bound the fallback so a brand-new email
+  // cannot trigger an unbounded table scan or hit read limits as users grow.
+  if (realAccountRows.length === 0) {
+    const legacyUsers = await ctx.db.query("users").take(1000);
+    realAccountRows = legacyUsers.filter(
+      (row) =>
+        typeof row.userId === "string" &&
+        !row.userId.startsWith("email:") &&
+        normalizeEmail(row.email) === normalizedEmail
+    );
+  }
 
   return (
     realAccountRows.find((row) => row.userId.startsWith("user_")) ??
@@ -230,11 +244,6 @@ async function detectRenewal(
   const candidates: Array<string | null | undefined> = [`email:${normalizedEmail}`];
   if (knownStudentUserId) {
     candidates.push(knownStudentUserId);
-  } else {
-    const userRow = await findExistingStudentUser(ctx, normalizedEmail);
-    if (userRow?.userId) {
-      candidates.push(userRow.userId);
-    }
   }
 
   for (const userId of candidates) {
@@ -378,13 +387,21 @@ export const previewAdminOnboarding = query({
 
     const perInstructor: PerInstructorPreview[] = [];
     const warnings: string[] = [];
+    // Resolve the real student once per preview instead of repeating the
+    // lookup for every instructor pair.
+    const existingUser = await findExistingStudentUser(ctx, email);
 
     for (const input of args.instructors) {
       const instructor = await ctx.db.get(input.instructorId);
       if (!isInstructorActive(instructor)) {
         throw new Error(`Instructor ${input.instructorId} not found or inactive`);
       }
-      const renewal = await detectRenewal(ctx, email, input.instructorId);
+      const renewal = await detectRenewal(
+        ctx,
+        email,
+        input.instructorId,
+        existingUser?.userId
+      );
       const activeCount = await getActiveStudentCount(ctx, input.instructorId);
       const max = instructor?.maxActiveStudents;
       const atCapacity = typeof max === "number" && activeCount >= max;
@@ -413,8 +430,6 @@ export const previewAdminOnboarding = query({
         );
       }
     }
-
-    const existingUser = await findExistingStudentUser(ctx, email);
 
     let existingStudent: {
       userId: string;

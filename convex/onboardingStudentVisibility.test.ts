@@ -267,7 +267,7 @@ test("existing plus-addressed student gets a reviewed onboarding workspace and a
   });
 });
 
-test("placeholder user row does not shadow an existing real student account", async () => {
+test("legacy mixed-case student row is matched while placeholder user row is ignored", async () => {
   const t = convexTest(schema, modules);
   const instructorId = await seedTestInstructor(t);
   await seedUser(t, {
@@ -277,7 +277,7 @@ test("placeholder user row does not shadow an existing real student account", as
   });
   await seedUser(t, {
     userId: STUDENT_CLERK_ID,
-    email: TEST_STUDENT_EMAIL,
+    email: "Emliao+TestStudent122026@Gmail.com", // legacy unnormalized row
     role: "student",
   });
 
