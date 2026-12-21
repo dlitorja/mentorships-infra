@@ -152,19 +152,42 @@ async function linkPlaceholderStudentRecordsToUser(
   // Separate-student-record onboardings deliberately keep their artifacts on
   // the placeholder identity even when a real account shares the email (e.g.
   // a split record for another learner using the same contact address).
-  // Never relink those artifacts to the real account during self-heal.
-  const onboardingRows = await ctx.db
-    .query("adminOnboardings")
-    .withIndex("by_email", (q) => q.eq("email", normalizedEmail))
-    .collect();
-  const separateRows = onboardingRows.filter(
-    (row) => row.isSeparateStudentRecord
+  // Likewise, an onboarding row already assigned to a DIFFERENT Clerk account
+  // owns its artifacts even while they still sit on the shared placeholder id
+  // (for example an older same-email onboarding belonging to Alice). Never
+  // relink those artifacts to the claiming/self-healing account.
+  const rawEmail = email.trim();
+  const emailSpellings = [
+    ...new Set([
+      normalizedEmail,
+      ...(rawEmail && rawEmail !== normalizedEmail ? [rawEmail] : []),
+    ]),
+  ];
+  const onboardingRows: Doc<"adminOnboardings">[] = [];
+  const seenOnboardingIds = new Set<Id<"adminOnboardings">>();
+  for (const value of emailSpellings) {
+    const rows = await ctx.db
+      .query("adminOnboardings")
+      .withIndex("by_email", (q) => q.eq("email", value))
+      .collect();
+    for (const row of rows) {
+      if (seenOnboardingIds.has(row._id)) continue;
+      seenOnboardingIds.add(row._id);
+      onboardingRows.push(row);
+    }
+  }
+  const protectedRows = onboardingRows.filter(
+    (row) =>
+      row.isSeparateStudentRecord ||
+      (typeof row.assignedStudentClerkId === "string" &&
+        row.assignedStudentClerkId.length > 0 &&
+        row.assignedStudentClerkId !== target)
   );
-  const hasSeparateOnboarding = separateRows.length > 0;
+  const hasProtectedOnboarding = protectedRows.length > 0;
   const protectedWorkspaceIds = new Set<Id<"workspaces">>();
   const protectedSeatIds = new Set<Id<"seatReservations">>();
   const protectedPackIds = new Set<Id<"sessionPacks">>();
-  for (const row of separateRows) {
+  for (const row of protectedRows) {
     for (const workspaceId of row.existingWorkspaceIds) {
       protectedWorkspaceIds.add(workspaceId);
     }
@@ -175,7 +198,59 @@ async function linkPlaceholderStudentRecordsToUser(
     }
   }
 
-  const rawEmail = email.trim();
+  // Follow workspace <-> seatReservation <-> sessionPack links so protecting
+  // one artifact from another account's onboarding also protects its linked
+  // chain, even if the onboarding row only recorded a subset of the ids.
+  const expandedWorkspaceIds = new Set<Id<"workspaces">>();
+  const expandedSeatIds = new Set<Id<"seatReservations">>();
+  const expandedPackIds = new Set<Id<"sessionPacks">>();
+  let expandedAny = true;
+  while (expandedAny) {
+    expandedAny = false;
+    for (const workspaceId of protectedWorkspaceIds) {
+      if (expandedWorkspaceIds.has(workspaceId)) continue;
+      expandedWorkspaceIds.add(workspaceId);
+      expandedAny = true;
+      const workspace = await ctx.db.get(workspaceId);
+      if (
+        workspace?.seatReservationId &&
+        !protectedSeatIds.has(workspace.seatReservationId)
+      ) {
+        protectedSeatIds.add(workspace.seatReservationId);
+      }
+    }
+    for (const seatId of protectedSeatIds) {
+      if (expandedSeatIds.has(seatId)) continue;
+      expandedSeatIds.add(seatId);
+      expandedAny = true;
+      const seat = await ctx.db.get(seatId);
+      if (seat?.sessionPackId && !protectedPackIds.has(seat.sessionPackId)) {
+        protectedPackIds.add(seat.sessionPackId);
+      }
+      const linkedWorkspaces = await ctx.db
+        .query("workspaces")
+        .withIndex("by_seatReservationId", (q) =>
+          q.eq("seatReservationId", seatId)
+        )
+        .collect();
+      for (const workspace of linkedWorkspaces) {
+        protectedWorkspaceIds.add(workspace._id);
+      }
+    }
+    for (const packId of protectedPackIds) {
+      if (expandedPackIds.has(packId)) continue;
+      expandedPackIds.add(packId);
+      expandedAny = true;
+      const linkedSeats = await ctx.db
+        .query("seatReservations")
+        .withIndex("by_sessionPackId", (q) => q.eq("sessionPackId", packId))
+        .collect();
+      for (const seat of linkedSeats) {
+        protectedSeatIds.add(seat._id);
+      }
+    }
+  }
+
   const placeholderIds = [
     ...new Set([
       `email:${normalizedEmail}`,
@@ -231,9 +306,10 @@ async function linkPlaceholderStudentRecordsToUser(
     }
 
     // Notifications are keyed only by placeholder userId, so they cannot be
-    // split between separate and normal records. Leave them untouched when a
-    // separate student record exists for this email.
-    if (!hasSeparateOnboarding) {
+    // split between separate/other-account records and target records. Leave
+    // them untouched whenever a protected or other-account onboarding row
+    // exists for this email.
+    if (!hasProtectedOnboarding) {
       notificationsMoved += await migrateNotificationsForUser(
         ctx,
         placeholder,
