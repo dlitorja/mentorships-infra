@@ -128,6 +128,17 @@ test("users.createUser is internal-only (F1 regression guard)", () => {
   expect(registered.isPublic).toBeUndefined();
 });
 
+test("users.createUser normalizes a mixed-case email before storing it", async () => {
+  const t = convexTest(schema, modules);
+  const id = await t.mutation(internal.users.createUser, {
+    userId: "user_step90_mixedcase",
+    email: "  Emliao+TestStudent122026@Gmail.com  ",
+    role: "student",
+  });
+  const row = await t.run(async (ctx) => await ctx.db.get(id));
+  expect(row?.email).toBe("emliao+teststudent122026@gmail.com");
+});
+
 test("users.getAllInstructors: flags deleted rows for pickers but keeps names", async () => {
   // This query doubles as the display-name source for Admin → Files, so it
   // must keep retired accounts (files can still point at them). `isDeleted`
