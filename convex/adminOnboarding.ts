@@ -270,7 +270,8 @@ async function getProtectedOnboardingArtifacts(
 async function linkPlaceholderStudentRecordsToUser(
   ctx: MutationCtx,
   email: string,
-  targetUserId: string
+  targetUserId: string,
+  precomputedProtectedArtifacts?: ProtectedOnboardingArtifacts
 ): Promise<{
   sessionPacks: number;
   seatReservations: number;
@@ -293,7 +294,9 @@ async function linkPlaceholderStudentRecordsToUser(
     protectedWorkspaceIds,
     protectedSeatIds,
     protectedPackIds,
-  } = await getProtectedOnboardingArtifacts(ctx, email, target);
+  } =
+    precomputedProtectedArtifacts ??
+    (await getProtectedOnboardingArtifacts(ctx, email, target));
 
   const placeholderIds = [
     ...new Set([
@@ -403,22 +406,19 @@ async function detectRenewal(
   ctx: QueryCtx,
   email: string,
   instructorId: Id<"instructors">,
-  knownStudentUserId?: string
+  knownStudentUserId: string | undefined,
+  protectedArtifacts: ProtectedOnboardingArtifacts
 ): Promise<{
   isRenewal: boolean;
   existingSeatId?: Id<"seatReservations">;
   existingWorkspaceId?: Id<"workspaces">;
 }> {
   const normalizedEmail = normalizeEmail(email);
-  const target =
-    knownStudentUserId && knownStudentUserId.trim().length > 0
-      ? knownStudentUserId.trim()
-      : `email:${normalizedEmail}`;
   const {
     protectedWorkspaceIds,
     protectedSeatIds,
     protectedPackIds,
-  } = await getProtectedOnboardingArtifacts(ctx, email, target);
+  } = protectedArtifacts;
   const candidates: Array<string | null | undefined> = [`email:${normalizedEmail}`];
   if (knownStudentUserId) {
     candidates.push(knownStudentUserId);
@@ -586,6 +586,13 @@ export const previewAdminOnboarding = query({
     const renewalStudentUserId = args.isSeparateStudentRecord
       ? undefined
       : existingUser?.userId;
+    // Resolve protected ownership once per preview; detectRenewal reuses it
+    // for every selected instructor instead of re-reading onboarding history.
+    const protectedArtifacts = await getProtectedOnboardingArtifacts(
+      ctx,
+      args.email,
+      renewalStudentUserId ?? `email:${email}`
+    );
 
     for (const input of args.instructors) {
       const instructor = await ctx.db.get(input.instructorId);
@@ -596,7 +603,8 @@ export const previewAdminOnboarding = query({
         ctx,
         args.email,
         input.instructorId,
-        renewalStudentUserId
+        renewalStudentUserId,
+        protectedArtifacts
       );
       const activeCount = await getActiveStudentCount(ctx, input.instructorId);
       const max = instructor?.maxActiveStudents;
@@ -745,6 +753,15 @@ async function performCommit(
   const studentOwnerId = hasRealStudentAccount
     ? resolvedStudentUserId
     : `email:${email}`;
+  const renewalStudentUserId =
+    args.isSeparateStudentRecord || !hasRealStudentAccount
+      ? undefined
+      : resolvedStudentUserId;
+  const protectedArtifacts = await getProtectedOnboardingArtifacts(
+    ctx,
+    args.email,
+    renewalStudentUserId ?? `email:${email}`
+  );
 
   // If this student already had placeholder-owned records (e.g. an earlier
   // guest/onboarding pass) link them before renewal detection so renewals
@@ -753,7 +770,8 @@ async function performCommit(
     await linkPlaceholderStudentRecordsToUser(
       ctx,
       args.email,
-      resolvedStudentUserId
+      resolvedStudentUserId,
+      protectedArtifacts
     );
   }
   const now = Date.now();
@@ -831,7 +849,8 @@ async function performCommit(
       ctx,
       args.email,
       input.instructorId,
-      hasRealStudentAccount ? resolvedStudentUserId : undefined
+      renewalStudentUserId,
+      protectedArtifacts
     );
     const instructor = await ctx.db.get(input.instructorId);
     const activeCount = await getActiveStudentCount(ctx, input.instructorId);
