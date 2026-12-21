@@ -10,6 +10,12 @@
  * context supplied by the caller. Raw payload fragments, emails, host values,
  * link values, and free-form error strings are never returned in decisions,
  * ledger error summaries, or alerts.
+ *
+ * Vendor-confirmed webhook constraints (Sagar Anadkat, 2026-12-21): NeetoCal
+ * retries for ~5 hours, delivery is unordered, and payloads have no event id.
+ * This guardrail is ledger-only and never applies booking state from payload
+ * order/age; a future booking mapper must fetch the latest vendor booking
+ * state (GET /bookings/{sid}) instead of trusting webhook ordering or age.
  */
 
 export const NEETOCAL_QUARANTINE_REASON_CODES = [

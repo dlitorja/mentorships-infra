@@ -83,6 +83,9 @@ export default defineSchema({
     // booking; these fields only record the vendor-side mirror.
     neetoTeamMemberId: v.optional(v.string()),
     neetoMeetingSid: v.optional(v.string()),
+    // Count from NeetoCal `available_calendars`: 0 means not connected, >0
+    // means connected. Store only the count (never Google tokens/calendar ids).
+    neetoAvailableCalendarCount: v.optional(v.number()),
     neetoCalendarProvider: v.optional(v.union(
       v.literal("google"),
       v.literal("outlook"),
@@ -499,6 +502,10 @@ export default defineSchema({
   neetocalWebhookEvents: defineTable({
     providerEventId: v.optional(v.string()),
     bodyHash: v.string(),
+    // Canonical JSON SHA-256 (key-order/whitespace independent) for vendor
+    // retries whose body is semantically identical with a different JSON key
+    // order. Vendor has no per-event id; raw-body hash remains primary.
+    payloadFingerprint: v.optional(v.string()),
     type: v.string(),
     bookingSid: v.optional(v.string()),
     receivedAt: v.number(),
@@ -540,6 +547,7 @@ export default defineSchema({
     rawPayloadPurgedAt: v.optional(v.number()),
   })
     .index("by_bodyHash", ["bodyHash"])
+    .index("by_payloadFingerprint", ["payloadFingerprint"])
     .index("by_providerEventId", ["providerEventId"])
     .index("by_bookingSid", ["bookingSid"])
     .index("by_receivedAt", ["receivedAt"])

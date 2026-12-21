@@ -121,10 +121,17 @@ describe("computeProvisioningDiff", () => {
       meeting: {
         templateId: "tpl_1",
         hosts: ["instructor@example.com"],
-        slug: "instructor",
+        slug: "instructor-example-com",
         name: "instructor",
       },
-      linkSettings: {},
+      linkSettings: {
+        duration: 60,
+        after_buffer_time: 15,
+        lead_time: 1440,
+        is_lead_time_in_business_days: false,
+        schedulable_range_type: "number_of_days_into_the_future",
+        number_of_schedulable_days_into_the_future: 30,
+      },
     });
 
     expect(plan.availability).toBeNull();

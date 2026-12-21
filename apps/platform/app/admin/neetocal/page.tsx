@@ -62,6 +62,7 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
             maxBookingAdvanceDays: instructor.maxBookingAdvanceDays,
             neetoTeamMemberId: instructor.neetoTeamMemberId,
             neetoMeetingSid: instructor.neetoMeetingSid,
+            availableCalendarCount: instructor.neetoAvailableCalendarCount,
             neetoCalendarProvider: instructor.neetoCalendarProvider,
             neetoSyncState: instructor.neetoSyncState,
             neetoSyncError: instructor.neetoSyncError,

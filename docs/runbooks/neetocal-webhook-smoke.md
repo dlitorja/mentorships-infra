@@ -4,6 +4,26 @@ Use this after the NeetoCal P1 scaffold is deployed to **staging**. It verifies
 signature handling, idempotency, and the disabled-route behavior without
 creating or editing any session.
 
+## Vendor webhook behavior (2026-12-21)
+
+- NeetoCal retries deliveries for ~5 hours, delivery is **unordered**, and payloads
+  have **no event ID**. The shared booking UUID (`webhook.id`) is never a provider
+  event id.
+- The ledger dedupes by raw-body SHA-256 (`bodyHash`) and canonical
+  `payloadFingerprint` (stable JSON key order/whitespace, optional field + index), so a
+  retry with reordered JSON keys/whitespace is a no-op rather than a new event.
+- Do not trust webhook ordering or payload age. Treat a webhook as a trigger: before
+  applying booking state, fetch the latest vendor booking state
+  (`GET /bookings/{sid}`) and reconcile idempotently against the existing Convex
+  session. Current N2 guardrail remains ledger-only (no session/booking writes).
+- Huckleberry never stores/reads Google OAuth tokens; NeetoCal hosts Google OAuth.
+  Interim calendar connection status: empty `available_calendars` means **not
+  connected**; non-empty means connected. NeetoCal emails the instructor when a
+  connection breaks.
+- Vendor confirmation/rescheduled/cancelled emails must be disabled (Huckleberry/Resend
+  owns booking emails); the Google Calendar student invite cannot be disabled by the
+  vendor — duplicate-invite decision is flagged for Dee/coordinator.
+
 ## Hosts
 
 - **Canonical staging host:** `https://staging.mentorships.huckleberry.art`
@@ -89,6 +109,10 @@ The guardrail never creates sessions or bookings. Confirm:
 - The existing session list/calendar views are unchanged.
 - Admin requeue only returns quarantined/failed rows to `received`; manual map
   requires an existing session ID + reason and is audited (never auto-import).
+- A retry with the same canonical payload but reordered JSON keys is acknowledged as
+  a duplicate (`duplicate: true`) and does not create a second ledger row/alert/session.
+  Vendor delivery is unordered/no event ID; use `GET /bookings/{sid}` latest state before
+  future booking-state reconciliation, never payload order/age.
 
 Use the Convex dashboard or an admin query for the `sessions` check.
 

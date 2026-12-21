@@ -8,6 +8,7 @@ import {
   hasNeetoCalWebhookConfig,
 } from "@/lib/neetocal/config";
 import { verifyNeetoSignature } from "@/lib/neetocal/signature";
+import { computeNeetoCalPayloadFingerprint } from "@/lib/neetocal/webhookFingerprint";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -197,6 +198,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const classified = classify(payload);
   const hash = bodyHash(rawBody);
+  const payloadFingerprint = computeNeetoCalPayloadFingerprint(payload);
 
   try {
     const recorded = await convexServerCall<{
@@ -206,6 +208,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }>("/neetocal/webhook-events/record", {
       providerEventId: classified.providerEventId,
       bodyHash: hash,
+      payloadFingerprint,
       type: classified.type,
       bookingSid: classified.bookingSid,
       receivedAt: Date.now(),

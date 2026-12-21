@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { computeNeetoSignature } from "@/lib/neetocal/signature";
 import { __resetNeetoCalFlagCacheForTests } from "@/lib/neetocal/flags";
+import { computeNeetoCalPayloadFingerprint } from "@/lib/neetocal/webhookFingerprint";
 
 const mockConvexServerCall = vi.fn();
 
@@ -119,6 +120,9 @@ describe("POST /api/webhooks/neetocal (quarantine/mapping guardrails)", () => {
     );
     const recordArgs = mockConvexServerCall.mock.calls[0][1] as Record<string, unknown>;
     expect(recordArgs.providerEventId).toBeUndefined();
+    expect(recordArgs.payloadFingerprint).toBe(
+      computeNeetoCalPayloadFingerprint(JSON.parse(BODY))
+    );
     expect(mockConvexServerCall).toHaveBeenNthCalledWith(
       2,
       "/neetocal/webhook-events/process",
@@ -265,6 +269,32 @@ describe("POST /api/webhooks/neetocal (quarantine/mapping guardrails)", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ duplicate: true, id: "event_1" });
     expect(mockConvexServerCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the same canonical payload fingerprint for reordered JSON retry bodies", async () => {
+    const reorderedBody = JSON.stringify({
+      webhook: {
+        hosts: ["instructor@example.test"],
+        sid: "sid_123",
+        id: "booking-uuid-1",
+        method: "create",
+        source: "neetoCal",
+      },
+    });
+    const first = await POST(request());
+    expect(first.status).toBe(200);
+    mockConvexServerCall.mockClear();
+    const second = await POST(request({ body: reorderedBody }));
+    expect(second.status).toBe(200);
+    const firstFingerprint = (
+      mockConvexServerCall.mock.calls[0][1] as Record<string, unknown>
+    ).payloadFingerprint;
+    expect(firstFingerprint).toBe(
+      computeNeetoCalPayloadFingerprint(JSON.parse(BODY))
+    );
+    expect(firstFingerprint).toBe(
+      computeNeetoCalPayloadFingerprint(JSON.parse(reorderedBody))
+    );
   });
 
   it("marks process failures failed with a sanitized reason and no raw error", async () => {

@@ -1,6 +1,7 @@
 import { getNeetoCalTemplateId } from "./config";
 import { isNeetoCalSyncEnabled } from "./flags";
 import {
+  NEETOCAL_LINK_SETTING_DEFAULTS,
   mapInstructorToAvailabilityPayload,
   mapSchedulingSettingsToLinkSettings,
   type BlockedDateRange,
@@ -38,6 +39,30 @@ export type MeetingFromTemplatePayload = {
   name: string;
 };
 
+export type NeetoCalTemplateDefaults = {
+  duration: number;
+  after_buffer_time: number;
+  lead_time: number;
+  schedulable_range_type: "number_of_days_into_the_future";
+  number_of_schedulable_days_into_the_future: number;
+};
+
+/**
+ * Vendor-confirmed template defaults (Sagar Anadkat, 2026-12-21). Apply the
+ * same values to the meeting template because template_id propagates to new
+ * links.
+ */
+export const NEETOCAL_TEMPLATE_DEFAULTS: NeetoCalTemplateDefaults =
+  Object.freeze({
+    duration: NEETOCAL_LINK_SETTING_DEFAULTS.duration,
+    after_buffer_time: NEETOCAL_LINK_SETTING_DEFAULTS.after_buffer_time,
+    lead_time: NEETOCAL_LINK_SETTING_DEFAULTS.lead_time,
+    schedulable_range_type:
+      NEETOCAL_LINK_SETTING_DEFAULTS.schedulable_range_type,
+    number_of_schedulable_days_into_the_future:
+      NEETOCAL_LINK_SETTING_DEFAULTS.number_of_schedulable_days_into_the_future,
+  });
+
 export type InstructorProvisioningInput = {
   /** Explicitly supplied by an operator once the TBD staging instructor exists. */
   instructorEmail?: string | null;
@@ -53,10 +78,24 @@ export type InstructorProvisioningInput = {
 export type InstructorProvisioningPlan = {
   instructorEmail: string;
   templateId: string;
+  templateDefaults: NeetoCalTemplateDefaults;
   teamMemberInvite: TeamMemberInvitePayload;
   meetingFromTemplate: MeetingFromTemplatePayload;
   availability: NeetoAvailabilityPayload | null;
   linkSettings: NeetoLinkSettingsPayload;
+};
+
+export type NeetoCalExistingProvisioningLookup = {
+  teamMemberEmails?: readonly string[] | null;
+  meetingSlugs?: readonly string[] | null;
+  availabilityEmails?: readonly string[] | null;
+};
+
+export type ProvisioningRetryPlan = {
+  teamMember: "create" | "exists_noop";
+  meeting: "create" | "exists_noop";
+  availability: "create" | "exists_noop" | "not_planned";
+  templateDefaults: "apply_on_template";
 };
 
 function requireExplicitEmail(raw: string | null | undefined): string {
@@ -91,6 +130,38 @@ function slugify(value: string): string {
     .slice(0, 80);
 }
 
+/**
+ * Deterministic, URL-safe instructor slug used to avoid duplicate meetings on
+ * retries. NeetoCal provisioning has no idempotency keys, so the slug must be
+ * stable across attempts (derived from the explicit slug or instructor email).
+ */
+export function buildDeterministicInstructorSlug(args: {
+  email: string;
+  explicitSlug?: string | null;
+  displayName?: string | null;
+}): string {
+  const email = requireExplicitEmail(args.email);
+  const explicit = (args.explicitSlug ?? "").trim();
+  if (explicit) {
+    const slug = slugify(explicit);
+    if (!slug) {
+      throw new NeetoCalProvisioningInputError(
+        "Instructor slug must contain at least one letter or digit"
+      );
+    }
+    return slug;
+  }
+
+  const fromEmail = slugify(email);
+  const slug = fromEmail || slugify(args.displayName ?? "");
+  if (!slug) {
+    throw new NeetoCalProvisioningInputError(
+      "Could not derive a deterministic instructor slug"
+    );
+  }
+  return slug;
+}
+
 export function buildTeamMemberInvitePayload(email: string): TeamMemberInvitePayload {
   return { emails: [requireExplicitEmail(email)] };
 }
@@ -104,7 +175,11 @@ export function buildMeetingFromTemplatePayload(args: {
   const hostEmail = requireExplicitEmail(args.hostEmail);
   const templateId = requireTemplateId(args.templateId);
   const displayName = (args.displayName ?? "").trim() || hostEmail.split("@")[0] || "Instructor";
-  const slug = ((args.slug ?? "").trim() || slugify(displayName) || "instructor").slice(0, 80);
+  const slug = buildDeterministicInstructorSlug({
+    email: hostEmail,
+    explicitSlug: args.slug,
+    displayName,
+  });
 
   return {
     template_id: templateId,
@@ -143,6 +218,7 @@ export function buildInstructorProvisioningPlan(
   return {
     instructorEmail: email,
     templateId,
+    templateDefaults: NEETOCAL_TEMPLATE_DEFAULTS,
     teamMemberInvite: buildTeamMemberInvitePayload(email),
     meetingFromTemplate: buildMeetingFromTemplatePayload({
       hostEmail: email,
@@ -176,6 +252,48 @@ export type ProvisioningScaffoldResult =
       reason: "p1_provisioning_execution_stubbed";
       plan: InstructorProvisioningPlan;
     };
+
+/**
+ * Pure pre-retry duplicate check. NeetoCal provisioning has no idempotency
+ * keys, so a retry must inspect existing team member / meeting slug /
+ * availability records and skip creates that already exist instead of
+ * re-POSTing duplicates.
+ */
+export function buildProvisioningRetryPlan(args: {
+  plan: InstructorProvisioningPlan;
+  existing: NeetoCalExistingProvisioningLookup;
+}): ProvisioningRetryPlan {
+  const teamMemberEmails = new Set(
+    (args.existing.teamMemberEmails ?? [])
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const meetingSlugs = new Set(
+    (args.existing.meetingSlugs ?? [])
+      .map((slug) => slug.trim())
+      .filter(Boolean)
+  );
+  const availabilityEmails = new Set(
+    (args.existing.availabilityEmails ?? [])
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  return {
+    teamMember: teamMemberEmails.has(args.plan.instructorEmail.toLowerCase())
+      ? "exists_noop"
+      : "create",
+    meeting: meetingSlugs.has(args.plan.meetingFromTemplate.slug)
+      ? "exists_noop"
+      : "create",
+    availability: !args.plan.availability
+      ? "not_planned"
+      : availabilityEmails.has(args.plan.instructorEmail.toLowerCase())
+        ? "exists_noop"
+        : "create",
+    templateDefaults: "apply_on_template",
+  };
+}
 
 /**
  * Stubbed P1 execution entry point. Never calls the vendor API, even if the

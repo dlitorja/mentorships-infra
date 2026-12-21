@@ -21,9 +21,12 @@ import {
  * ambiguous, conflicting, malformed, stale, payment, or failed deliveries are
  * quarantined/failed with a stable sanitized reason code.
  *
- * Idempotency is the raw-body hash plus the vendor event id when present. Two
- * concurrent deliveries of the same body cannot both insert: the read and
- * insert run in one Convex transaction.
+ * Idempotency is the raw-body hash, the optional canonical payload fingerprint
+ * (same JSON with different key order/whitespace), plus a vendor event id when
+ * present (NeetoCal wrapper payloads currently have none). Two concurrent
+ * deliveries of the same body cannot both insert: the read and insert run in
+ * one Convex transaction. Vendor delivery is unordered and retried ~5 hours;
+ * this ledger is guardrail-only and never applies payload ordering/age.
  */
 
 const neetocalEventStatus = v.union(
@@ -135,6 +138,7 @@ export const recordWebhookEvent = internalMutation({
   args: {
     providerEventId: v.optional(v.string()),
     bodyHash: v.string(),
+    payloadFingerprint: v.optional(v.string()),
     type: v.string(),
     bookingSid: v.optional(v.string()),
     receivedAt: v.number(),
@@ -170,9 +174,26 @@ export const recordWebhookEvent = internalMutation({
       }
     }
 
+    if (args.payloadFingerprint) {
+      const byFingerprint = await ctx.db
+        .query("neetocalWebhookEvents")
+        .withIndex("by_payloadFingerprint", (q) =>
+          q.eq("payloadFingerprint", args.payloadFingerprint)
+        )
+        .first();
+      if (byFingerprint) {
+        return {
+          duplicate: true as const,
+          id: byFingerprint._id,
+          status: byFingerprint.status,
+        };
+      }
+    }
+
     const id = await ctx.db.insert("neetocalWebhookEvents", {
       providerEventId: args.providerEventId,
       bodyHash: args.bodyHash,
+      payloadFingerprint: args.payloadFingerprint,
       type: args.type,
       bookingSid: args.bookingSid,
       receivedAt: args.receivedAt,
@@ -643,6 +664,7 @@ export const listInstructorSyncStatusForAdmin = query({
         maxBookingAdvanceDays: row.maxBookingAdvanceDays ?? null,
         neetoTeamMemberId: row.neetoTeamMemberId ?? null,
         neetoMeetingSid: row.neetoMeetingSid ?? null,
+        neetoAvailableCalendarCount: row.neetoAvailableCalendarCount ?? null,
         neetoCalendarProvider: row.neetoCalendarProvider ?? null,
         neetoSyncState: row.neetoSyncState ?? null,
         neetoSyncError: row.neetoSyncError ?? null,

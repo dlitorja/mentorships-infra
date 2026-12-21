@@ -42,6 +42,7 @@ describe("NeetoCalSyncStatusCard", () => {
         hasWorkingHours: true,
         neetoTeamMemberId: "tm_fixture_1",
         neetoMeetingSid: "mt_fixture_1",
+        availableCalendars: ["primary_calendar"],
         neetoCalendarProvider: "google",
         neetoSyncState: "failed",
         neetoSyncError: "fixture failure",
