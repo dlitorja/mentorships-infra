@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getNeetoCalTemplateId } from "./config";
 import { isNeetoCalSyncEnabled } from "./flags";
 import {
@@ -152,8 +153,20 @@ export function buildDeterministicInstructorSlug(args: {
     return slug;
   }
 
-  const fromEmail = slugify(email);
-  const slug = fromEmail || slugify(args.displayName ?? "");
+  const normalizedEmail = email.toLowerCase();
+  const fromEmail = slugify(normalizedEmail);
+  if (fromEmail) {
+    // Preserve a unique instructor key: slugify() collapses '.', '+' and '-'
+    // so append a deterministic email hash to avoid cross-instructor slug
+    // collisions (e.g. john.smith@ vs john-smith@).
+    const emailHash = createHash("sha256")
+      .update(normalizedEmail, "utf8")
+      .digest("hex")
+      .slice(0, 8);
+    const base = fromEmail.slice(0, 71).replace(/-+$/g, "") || "instructor";
+    return `${base}-${emailHash}`;
+  }
+  const slug = slugify(args.displayName ?? "");
   if (!slug) {
     throw new NeetoCalProvisioningInputError(
       "Could not derive a deterministic instructor slug"
@@ -201,6 +214,7 @@ export function buildInstructorProvisioningPlan(
   const linkSettings = mapSchedulingSettingsToLinkSettings({
     timeZone: input.timeZone ?? input.schedulingSettings?.timeZone ?? null,
     workingHours: input.workingHours ?? input.schedulingSettings?.workingHours ?? null,
+    duration: input.schedulingSettings?.duration,
     bufferMinutesBetweenSessions:
       input.schedulingSettings?.bufferMinutesBetweenSessions,
     minBookingLeadMinutes: input.schedulingSettings?.minBookingLeadMinutes,

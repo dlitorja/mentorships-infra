@@ -334,6 +334,40 @@ test("guardrail: conflicting_booking_time when reschedule overlaps another sched
   expect((await tableCounts(t)).sessions).toBe(2);
 });
 
+test("guardrail: conflicting_booking_time catches overlap with a different-start scheduled session", async () => {
+  const t = convexTest(schema, modules);
+  const first = await seedExistingSession(t, { bookingSid: "sid_1" });
+  await t.run(async (ctx) => {
+    await ctx.db.insert("sessions", {
+      instructorId: first.instructorId,
+      studentId: "student_overlap",
+      scheduledAt: START + 90 * 60 * 1000,
+      status: "scheduled",
+      recordingConsent: false,
+      neetoBookingSid: "sid_overlap",
+    });
+  });
+
+  const outcome = await recordAndProcess(
+    t,
+    wrapperRaw({
+      method: "update",
+      reschedule_details: {
+        new_start: new Date(START + 60 * 60 * 1000).toISOString(),
+        new_end: new Date(START + 120 * 60 * 1000).toISOString(),
+      },
+    }),
+    { type: "update", bookingSid: "sid_1" }
+  );
+  expect(outcome.processed).toMatchObject({
+    status: "quarantined",
+    processed: false,
+    quarantineReasonCode: "conflicting_booking_time",
+    error: "Conflicting NeetoCal booking time",
+  });
+  expect(outcome.row?.mappingSessionId).toBeUndefined();
+});
+
 test("guardrail: invalid reschedule time range is conflicting_booking_time", async () => {
   const t = convexTest(schema, modules);
   await seedExistingSession(t);

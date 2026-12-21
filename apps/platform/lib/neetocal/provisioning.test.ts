@@ -73,12 +73,14 @@ describe("P1 provisioning scaffold", () => {
 
     expect(plan.templateDefaults).toEqual(NEETOCAL_TEMPLATE_DEFAULTS);
     expect(plan.teamMemberInvite).toEqual({ emails: ["instructor@example.com"] });
-    expect(plan.meetingFromTemplate).toEqual({
+    expect(plan.meetingFromTemplate).toMatchObject({
       template_id: "tpl_1",
       hosts: ["instructor@example.com"],
-      slug: "instructor-example-com",
       name: "Test Instructor",
     });
+    expect(plan.meetingFromTemplate.slug).toMatch(
+      /^instructor-example-com-[0-9a-f]{8}$/
+    );
     expect(plan.availability).toMatchObject({
       email: "instructor@example.com",
       time_zone: "America/Chicago",
@@ -117,10 +119,15 @@ describe("P1 provisioning scaffold", () => {
     });
   });
 
-  it("derives a deterministic slug from the email or an explicit slug", () => {
+  it("derives a deterministic unique slug from the email or an explicit slug", () => {
     expect(
       buildDeterministicInstructorSlug({ email: "Instructor@Example.com" })
-    ).toBe("instructor-example-com");
+    ).toMatch(/^instructor-example-com-[0-9a-f]{8}$/);
+    expect(
+      buildDeterministicInstructorSlug({ email: "instructor@example.com" })
+    ).toBe(
+      buildDeterministicInstructorSlug({ email: "INSTRUCTOR@example.com" })
+    );
     expect(
       buildDeterministicInstructorSlug({
         email: "instructor@example.com",
@@ -132,7 +139,24 @@ describe("P1 provisioning scaffold", () => {
         hostEmail: "instructor@example.com",
         templateId: "tpl_1",
       }).slug
-    ).toBe("instructor-example-com");
+    ).toMatch(/^instructor-example-com-[0-9a-f]{8}$/);
+
+    const dotted = buildDeterministicInstructorSlug({
+      email: "john.smith@example.com",
+    });
+    const hyphenated = buildDeterministicInstructorSlug({
+      email: "john-smith@example.com",
+    });
+    expect(dotted).not.toBe(hyphenated);
+  });
+
+  it("passes explicit scheduling duration into link settings", () => {
+    const plan = buildInstructorProvisioningPlan({
+      instructorEmail: "instructor@example.com",
+      templateId: "tpl_1",
+      schedulingSettings: { duration: 45 },
+    });
+    expect(plan.linkSettings.duration).toBe(45);
   });
 
   it("checks existing provisioning resources before retry because vendor has no idempotency keys", () => {
@@ -148,7 +172,7 @@ describe("P1 provisioning scaffold", () => {
         plan,
         existing: {
           teamMemberEmails: ["INSTRUCTOR@example.com "],
-          meetingSlugs: ["instructor-example-com"],
+          meetingSlugs: [plan.meetingFromTemplate.slug],
           availabilityEmails: ["instructor@example.com"],
         },
       })
@@ -158,6 +182,21 @@ describe("P1 provisioning scaffold", () => {
       availability: "exists_noop",
       templateDefaults: "apply_on_template",
     });
+
+    const otherPlan = buildInstructorProvisioningPlan({
+      instructorEmail: "john-smith@example.com",
+      templateId: "tpl_1",
+    });
+    const firstPlan = buildInstructorProvisioningPlan({
+      instructorEmail: "john.smith@example.com",
+      templateId: "tpl_1",
+    });
+    expect(
+      buildProvisioningRetryPlan({
+        plan: otherPlan,
+        existing: { meetingSlugs: [firstPlan.meetingFromTemplate.slug] },
+      }).meeting
+    ).toBe("create");
 
     expect(buildProvisioningRetryPlan({ plan, existing: {} })).toEqual({
       teamMember: "create",

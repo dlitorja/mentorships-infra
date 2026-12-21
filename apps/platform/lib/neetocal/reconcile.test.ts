@@ -121,7 +121,7 @@ describe("computeProvisioningDiff", () => {
       meeting: {
         templateId: "tpl_1",
         hosts: ["instructor@example.com"],
-        slug: "instructor-example-com",
+        slug: plan.meetingFromTemplate.slug,
         name: "instructor",
       },
       linkSettings: {

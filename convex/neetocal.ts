@@ -52,6 +52,10 @@ const neetocalQuarantineReasonCode = v.union(
 
 const SESSION_SID_WINDOW_LIMIT = 25;
 const CONFLICT_WINDOW_LIMIT = 25;
+// NeetoCal vendor-confirmed default duration (60 minutes). Convex sessions do
+// not store an explicit end/duration yet, so overlap checks assume this
+// default for neighboring scheduled sessions and fail closed on a full window.
+const DEFAULT_SESSION_DURATION_MS = 60 * 60 * 1000;
 
 type MarkWebhookEventResult = {
   updated: boolean;
@@ -390,20 +394,28 @@ export const processWebhookEvent = internalMutation({
         !parsed.invalidTimeRange &&
         parsed.method !== "cancel"
       ) {
+        const proposedStart = parsed.rescheduleStartUtc;
+        const proposedEnd = parsed.rescheduleEndUtc;
+        const windowStart = proposedStart - DEFAULT_SESSION_DURATION_MS;
         const conflictCandidates = await ctx.db
           .query("sessions")
           .withIndex("by_instructorId_status_scheduledAt", (q) =>
             q
               .eq("instructorId", session.instructorId)
               .eq("status", "scheduled")
-              .eq("scheduledAt", parsed.rescheduleStartUtc!)
+              .gte("scheduledAt", windowStart)
+              .lt("scheduledAt", proposedEnd)
           )
           .take(CONFLICT_WINDOW_LIMIT);
         if (conflictCandidates.length === CONFLICT_WINDOW_LIMIT) {
           hasConflictingScheduledSession = true;
         } else {
           hasConflictingScheduledSession = conflictCandidates.some(
-            (other) => other._id !== session._id && !other.deletedAt
+            (other) =>
+              other._id !== session._id &&
+              !other.deletedAt &&
+              proposedStart < other.scheduledAt + DEFAULT_SESSION_DURATION_MS &&
+              other.scheduledAt < proposedEnd
           );
         }
       }
