@@ -13,11 +13,37 @@
  * The 12h duration is absolute UTC milliseconds; display/DST behavior is
  * handled by the caller's timezone formatter (`apps/platform/lib/timezone.ts`).
  * No fee/refund/payment behavior is part of this cutoff.
+ *
+ * NeetoCal vendor answers (Sagar Anadkat, 2026-12-21):
+ * - `cancellation_lead_time` and `rescheduling_lead_time` exist in the
+ *   NeetoCal app/template now; API write support comes later.
+ * - `template_id` propagates template settings to scheduling links.
+ * - After cutoff the student cannot cancel/reschedule in NeetoCal UI; the
+ *   NeetoCal API bypasses cutoff. Huckleberry must therefore enforce the 12h
+ *   cutoff before every cancel/reschedule API call, never relying on the
+ *   vendor.
  */
 
 export const SESSION_CHANGE_CUTOFF_HOURS = 12;
+export const SESSION_CHANGE_CUTOFF_MINUTES = SESSION_CHANGE_CUTOFF_HOURS * 60;
 export const SESSION_CHANGE_CUTOFF_MS =
   SESSION_CHANGE_CUTOFF_HOURS * 60 * 60 * 1000;
+
+/**
+ * Vendor field names for the 12h cutoff in NeetoCal app/template settings.
+ * They are configuration targets for the template (via `template_id`) until
+ * API support lands. Do not add them to `NeetoLinkSettingsPayload` yet.
+ */
+export const NEETOCAL_TEMPLATE_CUTOFF_FIELDS = {
+  cancel: "cancellation_lead_time",
+  reschedule: "rescheduling_lead_time",
+} as const;
+
+export type NeetoCalTemplateCutoffConfig = {
+  template_id: string;
+  cancellation_lead_time: number;
+  rescheduling_lead_time: number;
+};
 
 export const SESSION_CHANGE_CUTOFF_ERROR_CODE = "SESSION_CHANGE_CUTOFF" as const;
 export const SESSION_CHANGE_CUTOFF_MESSAGE =
@@ -47,6 +73,27 @@ export type SessionChangeCutoffBlockedResult = {
   code: typeof SESSION_CHANGE_CUTOFF_ERROR_CODE;
   message: string;
 };
+
+export class SessionChangeCutoffError extends Error {
+  readonly code = SESSION_CHANGE_CUTOFF_ERROR_CODE;
+  readonly data: {
+    code: typeof SESSION_CHANGE_CUTOFF_ERROR_CODE;
+    action: SessionChangeAction;
+    scheduledAt: number;
+    cutoffAt: number;
+  };
+
+  constructor(decision: SessionChangeCutoffDecision) {
+    super(SESSION_CHANGE_CUTOFF_MESSAGE);
+    this.name = "SessionChangeCutoffError";
+    this.data = {
+      code: SESSION_CHANGE_CUTOFF_ERROR_CODE,
+      action: decision.action,
+      scheduledAt: decision.scheduledAt,
+      cutoffAt: decision.cutoffAt,
+    };
+  }
+}
 
 function assertFiniteTimestamp(value: number, label: string): void {
   if (!Number.isFinite(value)) {
@@ -149,6 +196,7 @@ export function isSessionChangeCutoffBlockedResult(
  * routes map either returned blocked results or thrown cutoff errors to 409.
  */
 export function isSessionChangeCutoffError(error: unknown): boolean {
+  if (error instanceof SessionChangeCutoffError) return true;
   if (error === null || typeof error !== "object") return false;
   const withData = error as { data?: { code?: unknown } };
   if (withData.data?.code === SESSION_CHANGE_CUTOFF_ERROR_CODE) return true;
@@ -156,4 +204,48 @@ export function isSessionChangeCutoffError(error: unknown): boolean {
     return error.message.includes(SESSION_CHANGE_CUTOFF_ERROR_CODE);
   }
   return false;
+}
+
+/**
+ * Builds the desired NeetoCal template cutoff configuration for operator/UI
+ * setup (12h = 720 minutes for both cancellation and rescheduling). The
+ * vendor's API does not yet expose these fields, and the API bypasses cutoff,
+ * so this is a template/design target only and never replaces the Huckleberry
+ * server-side gate.
+ */
+export function buildNeetoCalTemplateCutoffConfig(
+  templateId: string | null | undefined,
+  cutoffMinutes: number = SESSION_CHANGE_CUTOFF_MINUTES
+): NeetoCalTemplateCutoffConfig {
+  const id = (templateId ?? "").trim();
+  if (!id) {
+    throw new RangeError(
+      "A NeetoCal template id is required to configure cancellation/rescheduling cutoff fields"
+    );
+  }
+  if (!Number.isFinite(cutoffMinutes) || cutoffMinutes < 0) {
+    throw new RangeError("cutoffMinutes must be a non-negative finite number");
+  }
+  return {
+    template_id: id,
+    cancellation_lead_time: cutoffMinutes,
+    rescheduling_lead_time: cutoffMinutes,
+  };
+}
+
+/**
+ * Mandatory Huckleberry guard to call immediately before any NeetoCal
+ * cancel/reschedule API request. Throws a typed cutoff error inside the 12h
+ * window; vendor API/UI cutoff behavior must never be trusted.
+ */
+export function assertSessionChangeAllowedForNeetoCalApi(args: {
+  scheduledAt: number;
+  now: number;
+  action: SessionChangeAction;
+}): SessionChangeCutoffDecision {
+  const decision = evaluateSessionChangeCutoff(args);
+  if (!decision.allowed) {
+    throw new SessionChangeCutoffError(decision);
+  }
+  return decision;
 }

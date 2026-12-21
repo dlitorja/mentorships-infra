@@ -52,6 +52,14 @@ export type NeetoAvailabilityPayload = {
   overrides?: NeetoAvailabilityOverride[];
 };
 
+/**
+ * Link-settings payload for PATCH /meetings/{sid}. Deliberately excludes
+ * `cancellation_lead_time` / `rescheduling_lead_time`: vendor confirms those
+ * fields exist in the NeetoCal app/template now but API support comes later,
+ * and the NeetoCal API bypasses cutoff regardless. The 12h cutoff is
+ * configured on the template (`template_id`) for UI behavior and enforced by
+ * Huckleberry before any cancel/reschedule API call.
+ */
 export type NeetoLinkSettingsPayload = {
   before_buffer_time?: number;
   after_buffer_time?: number;

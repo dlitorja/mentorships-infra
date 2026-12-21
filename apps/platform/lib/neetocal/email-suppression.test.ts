@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV,
   NEETOCAL_EMAIL_SUPPRESSION_ENV,
+  NEETOCAL_VENDOR_EMAILS_TO_DISABLE,
+  buildNeetoCalVendorNotificationPolicy,
   evaluateNeetoCalEmailSuppression,
   isNeetoCalEmailSuppressionEnabled,
   parseEmailSuppressionAllowlist,
@@ -104,5 +106,34 @@ describe("Huckleberry email suppression fallback", () => {
     expect(shouldSendHuckleberryEmail("real@example.com")).toBe(false);
     vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "false");
     expect(shouldSendHuckleberryEmail("real@example.com")).toBe(true);
+  });
+});
+
+describe("NeetoCal vendor notification assumptions", () => {
+  it("records the vendor emails to disable while Huckleberry/Resend remains email owner", () => {
+    expect(NEETOCAL_VENDOR_EMAILS_TO_DISABLE).toEqual([
+      "confirmation",
+      "rescheduled",
+      "cancelled",
+    ]);
+    const policy = buildNeetoCalVendorNotificationPolicy();
+    expect(policy.huckleberryEmailOwner).toBe("resend");
+    expect(policy.disableVendorEmails).toEqual([
+      "confirmation",
+      "rescheduled",
+      "cancelled",
+    ]);
+    expect(policy.neetoCalApiEnforcesCutoff).toBe(false);
+  });
+
+  it("flags the Google Calendar student invite as not disableable by the vendor", () => {
+    const { googleCalendarStudentInvite } =
+      buildNeetoCalVendorNotificationPolicy();
+    expect(googleCalendarStudentInvite.disableableByVendor).toBe(false);
+    expect(googleCalendarStudentInvite.duplicateInviteRequiresDecision).toBe(true);
+    expect(googleCalendarStudentInvite.decisionOwner).toBe("dee_coordinator");
+    expect(googleCalendarStudentInvite.note).toMatch(
+      /cannot be disabled|duplicate invite/i
+    );
   });
 });

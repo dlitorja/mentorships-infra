@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getLocalDateTime, localDateTimeToUtcMillis } from "@/lib/timezone";
 import {
+  NEETOCAL_TEMPLATE_CUTOFF_FIELDS,
   SESSION_CHANGE_CUTOFF_ERROR_CODE,
   SESSION_CHANGE_CUTOFF_MESSAGE,
+  SESSION_CHANGE_CUTOFF_MINUTES,
   SESSION_CHANGE_CUTOFF_MS,
+  SessionChangeCutoffError,
+  assertSessionChangeAllowedForNeetoCalApi,
+  buildNeetoCalTemplateCutoffConfig,
   buildSessionChangeCutoffBlockedResult,
   evaluateSessionChangeCutoff,
   getSessionChangeCutoffAt,
@@ -188,5 +193,68 @@ describe("session change 12h cutoff", () => {
         action: "cancel",
       })
     ).toThrow(RangeError);
+  });
+});
+
+describe("NeetoCal template cutoff mapping and pre-API enforcement", () => {
+  const scheduled = Date.parse("2026-12-22T16:00:00.000Z");
+  const cutoff = Date.parse("2026-12-22T04:00:00.000Z");
+
+  it("maps the 12h cutoff to NeetoCal template fields keyed by template_id", () => {
+    expect(NEETOCAL_TEMPLATE_CUTOFF_FIELDS).toEqual({
+      cancel: "cancellation_lead_time",
+      reschedule: "rescheduling_lead_time",
+    });
+    expect(SESSION_CHANGE_CUTOFF_MINUTES).toBe(720);
+    expect(buildNeetoCalTemplateCutoffConfig("template_staging")).toEqual({
+      template_id: "template_staging",
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+    });
+  });
+
+  it("rejects a missing template id or invalid cutoff minutes", () => {
+    expect(() => buildNeetoCalTemplateCutoffConfig("  ")).toThrow(/template id/i);
+    expect(() => buildNeetoCalTemplateCutoffConfig("tpl", -1)).toThrow(
+      /cutoffMinutes/i
+    );
+    expect(() =>
+      buildNeetoCalTemplateCutoffConfig("tpl", Number.NaN)
+    ).toThrow(/cutoffMinutes/i);
+  });
+
+  it("requires Huckleberry pre-API cutoff enforcement because NeetoCal API bypasses cutoff", () => {
+    expect(
+      assertSessionChangeAllowedForNeetoCalApi({
+        scheduledAt: scheduled,
+        now: cutoff,
+        action: "cancel",
+      })
+    ).toMatchObject({ allowed: true, action: "cancel", cutoffAt: cutoff });
+
+    for (const action of ["cancel", "reschedule"] as const) {
+      let thrown: unknown;
+      try {
+        assertSessionChangeAllowedForNeetoCalApi({
+          scheduledAt: scheduled,
+          now: cutoff + 1,
+          action,
+        });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(SessionChangeCutoffError);
+      expect(thrown).toMatchObject({
+        code: SESSION_CHANGE_CUTOFF_ERROR_CODE,
+        message: SESSION_CHANGE_CUTOFF_MESSAGE,
+        data: {
+          code: SESSION_CHANGE_CUTOFF_ERROR_CODE,
+          action,
+          scheduledAt: scheduled,
+          cutoffAt: cutoff,
+        },
+      });
+      expect(isSessionChangeCutoffError(thrown)).toBe(true);
+    }
   });
 });

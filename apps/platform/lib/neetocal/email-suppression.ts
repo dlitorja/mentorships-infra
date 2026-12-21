@@ -18,12 +18,62 @@ import {
  * content. Vendor-side calendar invites/reminders cannot be recalled by
  * Huckleberry code: that limitation is documented in the PR/report; this
  * guard protects Huckleberry-controlled notification paths only.
+ *
+ * NeetoCal vendor answers (Sagar Anadkat, 2026-12-21):
+ * - Disable NeetoCal confirmation, rescheduled, and cancelled emails;
+ *   Huckleberry/Resend remains the booking email owner.
+ * - The Google Calendar student invite CANNOT be disabled by the vendor.
+ *   That leaves a possible duplicate invite (Huckleberry confirmation email
+ *   plus Google Calendar invite) explicitly flagged for Dee/coordinator; do
+ *   not claim it can be disabled.
  */
 
 export const NEETOCAL_EMAIL_SUPPRESSION_ENV =
   "NEETOCAL_EMAIL_SUPPRESSION_ENABLED" as const;
 export const NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV =
   "NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST" as const;
+
+export const NEETOCAL_VENDOR_EMAILS_TO_DISABLE = [
+  "confirmation",
+  "rescheduled",
+  "cancelled",
+] as const;
+
+export type NeetoCalVendorEmailType =
+  (typeof NEETOCAL_VENDOR_EMAILS_TO_DISABLE)[number];
+
+export type NeetoCalVendorNotificationPolicy = {
+  huckleberryEmailOwner: "resend";
+  disableVendorEmails: readonly NeetoCalVendorEmailType[];
+  googleCalendarStudentInvite: {
+    disableableByVendor: false;
+    duplicateInviteRequiresDecision: true;
+    decisionOwner: "dee_coordinator";
+    note: string;
+  };
+  neetoCalApiEnforcesCutoff: false;
+};
+
+/**
+ * Declarative vendor-answer policy for NeetoCal notification ownership.
+ * Used by design notes/tests; actual vendor toggles are configured in the
+ * NeetoCal template/workspace UI (no API support assumed here) and no live
+ * vendor call is made by this module.
+ */
+export function buildNeetoCalVendorNotificationPolicy(): NeetoCalVendorNotificationPolicy {
+  return {
+    huckleberryEmailOwner: "resend",
+    disableVendorEmails: NEETOCAL_VENDOR_EMAILS_TO_DISABLE,
+    googleCalendarStudentInvite: {
+      disableableByVendor: false,
+      duplicateInviteRequiresDecision: true,
+      decisionOwner: "dee_coordinator",
+      note:
+        "Google Calendar student invite cannot be disabled by NeetoCal; duplicate invite risk (Huckleberry confirmation email plus Google Calendar invite) requires an explicit Dee/coordinator decision.",
+    },
+    neetoCalApiEnforcesCutoff: false,
+  };
+}
 
 export type EmailSuppressionReason =
   | "flag_off"

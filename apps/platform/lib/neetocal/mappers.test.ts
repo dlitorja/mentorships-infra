@@ -80,19 +80,22 @@ describe("mapBlockedRangesToOverrides", () => {
 
 describe("mapSchedulingSettingsToLinkSettings", () => {
   it("maps buffer, lead time, and advance window", () => {
-    expect(
-      mapSchedulingSettingsToLinkSettings({
-        bufferMinutesBetweenSessions: 15,
-        minBookingLeadMinutes: 240,
-        maxBookingAdvanceDays: 60,
-      })
-    ).toEqual({
+    const payload = mapSchedulingSettingsToLinkSettings({
+      bufferMinutesBetweenSessions: 15,
+      minBookingLeadMinutes: 240,
+      maxBookingAdvanceDays: 60,
+    });
+    expect(payload).toEqual({
       after_buffer_time: 15,
       lead_time: 240,
       is_lead_time_in_business_days: false,
       schedulable_range_type: "number_of_days_into_the_future",
       number_of_schedulable_days_into_the_future: 60,
     });
+    // Vendor confirms API write support for cancellation/rescheduling
+    // lead-time fields comes later; do not invent unsupported link fields.
+    expect(payload).not.toHaveProperty("cancellation_lead_time");
+    expect(payload).not.toHaveProperty("rescheduling_lead_time");
   });
 
   it("omits unset or invalid values instead of guessing", () => {
