@@ -68,8 +68,9 @@ export default async function WorkspacePage() {
         { ownerId: clerkUserId, includeArchived: true },
         { token }
       );
-    } catch {
+    } catch (error) {
       // Best-effort self-heal; preserve the empty picker on failure.
+      console.error("[workspace] self-heal claim failed:", error);
     }
   }
 
