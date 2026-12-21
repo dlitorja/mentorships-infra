@@ -426,10 +426,11 @@ test("admin requeue: only quarantined/failed -> received with audit reason metad
     });
   expect(result).toMatchObject({ requeued: true, id: failedId });
   const row = await t.run(async (ctx) => await ctx.db.get(failedId));
-  expect(row).toMatchObject({
-    status: "received",
-    quarantineReasonCode: "internal_error",
-  });
+  expect(row).toMatchObject({ status: "received" });
+  expect(row?.quarantineReasonCode).toBeUndefined();
+  expect(row?.error).toBeUndefined();
+  expect(row?.mappingSessionId).toBeUndefined();
+  expect(row?.mappedAt).toBeUndefined();
   expect(row?.processedAt).toBeUndefined();
 
   const audit = await t.run(async (ctx) => {

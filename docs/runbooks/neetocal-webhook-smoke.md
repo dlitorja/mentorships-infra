@@ -12,6 +12,9 @@ creating or editing any session.
 - The ledger dedupes by raw-body SHA-256 (`bodyHash`) and canonical
   `payloadFingerprint` (stable JSON key order/whitespace, optional field + index), so a
   retry with reordered JSON keys/whitespace is a no-op rather than a new event.
+  Because there is no vendor event ID, a later legitimate state that repeats an
+  earlier canonical payload is also treated as a duplicate; fetching latest
+  booking state (`GET /bookings/{sid}`) is authoritative for current truth.
 - Do not trust webhook ordering or payload age. Treat a webhook as a trigger: before
   applying booking state, fetch the latest vendor booking state
   (`GET /bookings/{sid}`) and reconcile idempotently against the existing Convex

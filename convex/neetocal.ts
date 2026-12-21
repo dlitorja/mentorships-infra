@@ -127,6 +127,54 @@ type AdminWebhookEventRow = {
   rawPayloadPurgedAt: number | null;
 };
 
+type RecordWebhookEventResult =
+  | {
+      duplicate: true;
+      id: Id<"neetocalWebhookEvents">;
+      status: "received" | "processed" | "quarantined" | "failed";
+    }
+  | {
+      duplicate: false;
+      id: Id<"neetocalWebhookEvents">;
+      status: "received";
+    };
+
+type WebhookHealthResult = {
+  lastEvent: {
+    id: Id<"neetocalWebhookEvents">;
+    type: string;
+    status: "received" | "processed" | "quarantined" | "failed";
+    receivedAt: number;
+    processedAt: number | null;
+  } | null;
+  recentQuarantinedCount: number;
+  recentQuarantinedCapped: boolean;
+};
+
+type AdminInstructorSyncStatusRow = {
+  id: Id<"instructors">;
+  name: string | null;
+  email: string | null;
+  timeZone: string | null;
+  hasWorkingHours: boolean;
+  blockedDateRangeCount: number;
+  bufferMinutesBetweenSessions: number | null;
+  minBookingLeadMinutes: number | null;
+  maxBookingAdvanceDays: number | null;
+  neetoTeamMemberId: string | null;
+  neetoMeetingSid: string | null;
+  neetoAvailableCalendarCount: number | null;
+  neetoCalendarProvider: "google" | "outlook" | "icloud" | "none" | null;
+  neetoSyncState: "pending" | "ready" | "failed" | "disconnected" | null;
+  neetoSyncError: string | null;
+  neetoSyncedAt: number | null;
+};
+
+type AdminInstructorSyncStatusResult = {
+  capped: boolean;
+  instructors: AdminInstructorSyncStatusRow[];
+};
+
 /**
  * Raw vendor payloads can contain student PII (name, email, form answers).
  * Keep them long enough to debug a delivery, then clear the body. The body
@@ -145,7 +193,7 @@ export const recordWebhookEvent = internalMutation({
     signatureValid: v.boolean(),
     rawPayload: v.string(),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<RecordWebhookEventResult> => {
     const byHash = await ctx.db
       .query("neetocalWebhookEvents")
       .withIndex("by_bodyHash", (q) => q.eq("bodyHash", args.bodyHash))
@@ -438,7 +486,10 @@ export const purgeExpiredRawPayloads = internalMutation({
     now: v.optional(v.number()),
     limit: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<{ purged: number; scanned: number; scheduledMore: boolean }> => {
     const now = args.now ?? Date.now();
     const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
 
@@ -488,7 +539,7 @@ export const purgeExpiredRawPayloads = internalMutation({
  */
 export const getWebhookHealth = internalQuery({
   args: {},
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<WebhookHealthResult> => {
     const latest = await ctx.db
       .query("neetocalWebhookEvents")
       .withIndex("by_receivedAt")
@@ -522,7 +573,10 @@ export const getWebhookHealth = internalQuery({
 /** Admin/ops read for a later phase; bounded for scaffold use. */
 export const listRecentWebhookEvents = internalQuery({
   args: { limit: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<Doc<"neetocalWebhookEvents">[]> => {
     const limit = Math.min(Math.max(args.limit ?? 20, 1), 100);
     return await ctx.db
       .query("neetocalWebhookEvents")
@@ -638,7 +692,10 @@ function hasWorkingHoursValue(value: unknown): boolean {
 
 export const listInstructorSyncStatusForAdmin = query({
   args: { limit: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<AdminInstructorSyncStatusResult> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
     await requireAdmin(ctx, identity.subject);
@@ -697,6 +754,11 @@ export const requeueWebhookEventForAdmin = mutation({
     await ctx.db.patch(args.id, {
       status: "received",
       processedAt: undefined,
+      quarantineReasonCode: undefined,
+      error: undefined,
+      mappingSessionId: undefined,
+      mappedBy: undefined,
+      mappedAt: undefined,
     });
 
     await writeAuditLog(ctx, {

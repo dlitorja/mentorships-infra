@@ -90,8 +90,10 @@ provisioning, live vendor calls, token storage, or rollout was performed.
    never a provider event id). Ledger keeps exact raw-body SHA-256 dedupe and adds optional
    canonical `payloadFingerprint` (stable JSON key order/whitespace) with index
    `by_payloadFingerprint`, so a retry with reordered JSON keys is a no-op rather than a new
-   event; identical-body replay remains no-op. **Do not trust webhook event ordering or
-   payload age**: the webhook is a trigger/correlation hint; before applying booking state,
+   event; identical-body replay remains no-op. Because there is no vendor event id, a
+   later legitimate state that repeats an earlier canonical payload is also a no-op; the
+   latest booking state fetch below is authoritative for current truth. **Do not trust
+   webhook event ordering or payload age**: the webhook is a trigger/correlation hint; before applying booking state,
    P4 reconciliation must fetch the latest vendor booking state (`GET /bookings/{sid}`) and
    apply idempotently against the existing Convex session. Current N2 guardrail remains
    ledger-only (no session/booking writes); raw payload 30-day retention/purge unchanged.
