@@ -606,6 +606,80 @@ test("same-account claim self-heals legacy placeholder-owned workspace and is id
   });
 });
 
+test("preview and commit agree on renewal when creating a separate student record", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedTestInstructor(t);
+  await seedUser(t, {
+    userId: STUDENT_CLERK_ID,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  const now = Date.now();
+  const existing = await t.run(async (ctx) => {
+    const packId = await ctx.db.insert("sessionPacks", {
+      userId: STUDENT_CLERK_ID,
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: now,
+      status: "active",
+    });
+    const seatId = await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: STUDENT_CLERK_ID,
+      sessionPackId: packId,
+      seatExpiresAt: now + 90 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    const workspaceId = await ctx.db.insert("workspaces", {
+      name: `${TEST_STUDENT_EMAIL} × Test Instructor`,
+      ownerId: STUDENT_CLERK_ID,
+      instructorId,
+      isPublic: false,
+      seatReservationId: seatId,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+      type: "mentorship",
+    });
+    return { packId, seatId, workspaceId };
+  });
+
+  const admin = t.withIdentity({
+    subject: ADMIN_CLERK_ID,
+    email: "admin-step90@example.com",
+  });
+  const preview = await admin.query(api.adminOnboarding.previewAdminOnboarding, {
+    email: TEST_STUDENT_EMAIL,
+    instructors: [{ instructorId, sessionsPerInstructor: 4 }],
+    isSeparateStudentRecord: true,
+    notes: "Create a separate student record",
+  });
+  expect(preview.perInstructor[0].isRenewal).toBe(false);
+  expect(preview.perInstructor[0].action).toBe("new_workspace");
+
+  const commit = await admin.mutation(api.adminOnboarding.adminOnboardStudent, {
+    email: TEST_STUDENT_EMAIL,
+    instructors: [{ instructorId, sessionsPerInstructor: 4 }],
+    isSeparateStudentRecord: true,
+    notes: "Create a separate student record",
+    source: "manual",
+  });
+  expect(commit.perInstructor[0].isRenewal).toBe(false);
+  expect(commit.perInstructor[0].workspaceId).not.toBe(existing.workspaceId);
+
+  const state = await t.run(async (ctx) => {
+    const [newWorkspace, existingWorkspace, existingSeat] = await Promise.all([
+      ctx.db.get(commit.perInstructor[0].workspaceId as Id<"workspaces">),
+      ctx.db.get(existing.workspaceId),
+      ctx.db.get(existing.seatId),
+    ]);
+    return { newWorkspace, existingWorkspace, existingSeat };
+  });
+  expect(state.newWorkspace?.ownerId).toBe(`email:${TEST_STUDENT_EMAIL}`);
+  expect(state.existingWorkspace?.ownerId).toBe(STUDENT_CLERK_ID);
+  expect(state.existingSeat?.userId).toBe(STUDENT_CLERK_ID);
+});
+
 test("linking stays scoped to the email and unrelated students/instructors are not leaked", async () => {
   const t = convexTest(schema, modules);
   const instructorId = await seedTestInstructor(t);

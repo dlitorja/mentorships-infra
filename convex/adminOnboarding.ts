@@ -390,6 +390,11 @@ export const previewAdminOnboarding = query({
     // Resolve the real student once per preview instead of repeating the
     // lookup for every instructor pair.
     const existingUser = await findExistingStudentUser(ctx, email);
+    // Match performCommit: a separate student record intentionally ignores
+    // the real account during renewal detection.
+    const renewalStudentUserId = args.isSeparateStudentRecord
+      ? undefined
+      : existingUser?.userId;
 
     for (const input of args.instructors) {
       const instructor = await ctx.db.get(input.instructorId);
@@ -400,7 +405,7 @@ export const previewAdminOnboarding = query({
         ctx,
         email,
         input.instructorId,
-        existingUser?.userId
+        renewalStudentUserId
       );
       const activeCount = await getActiveStudentCount(ctx, input.instructorId);
       const max = instructor?.maxActiveStudents;
