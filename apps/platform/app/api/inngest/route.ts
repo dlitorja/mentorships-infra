@@ -17,6 +17,10 @@ import { onboardingQuestionnaireReminders } from "@/inngest/functions/onboarding
 import { onboardingQuestionnaireSubmittedNotification } from "@/inngest/functions/onboarding-questionnaire-submitted-notification";
 import { kajabiInboxSync } from "@/inngest/functions/kajabi-inbox-sync";
 import { onboardingFollowUps } from "@/inngest/functions/onboarding-follow-ups";
+import {
+  supportInboxShadowDigest,
+  supportInboxShadowPoll,
+} from "@/inngest/functions/support-inbox-shadow";
 
 // Export all functions for Inngest to serve
 export const { GET, POST, PUT } = serve({
@@ -43,6 +47,10 @@ export const { GET, POST, PUT } = serve({
     // Kajabi email intake: polls Resend for purchase confirmations and
     // queues them for admin review (no Kajabi webhooks on the current plan).
     kajabiInboxSync,
+    // Tech Queue #55 support inbox alerting shadow: 15m read-only poll +
+    // daily gated digest seam; default-off kill switch before any network.
+    supportInboxShadowPoll,
+    supportInboxShadowDigest,
     // Onboarding follow-ups: 48h/5d student nudges, 7d admin check-in,
     // 3d instructor review reminder.
     onboardingFollowUps,

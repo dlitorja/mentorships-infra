@@ -2433,6 +2433,131 @@ export default defineSchema({
     .index("by_expiresAt", ["expiresAt"]),
 
   /**
+   * Tech Queue #52 — sanitized recording-health results retained 180 days
+   * (purged by `convex/recordingHealth.ts` cron). Only safe hashes/refs,
+   * sanitized check ids/outcomes/reasons, timestamps, retention/deployment
+   * metadata, and idempotency keys are stored here; raw recording keys/URLs,
+   * signed URLs, PII, secrets, and media never enter this table.
+   */
+  recordingHealthResults: defineTable({
+    sessionIdRef: v.string(),
+    recordingKeyHash: v.string(),
+    sweepPath: v.union(v.literal("new"), v.literal("catchup")),
+    idempotencyKey: v.string(),
+    status: v.union(v.literal("pass"), v.literal("warn"), v.literal("fail")),
+    checks: v.array(
+      v.object({
+        id: v.string(),
+        outcome: v.union(v.literal("pass"), v.literal("warn"), v.literal("fail")),
+        reason: v.string(),
+      })
+    ),
+    checkedAt: v.number(),
+    recordedAt: v.number(),
+    retainUntil: v.number(),
+    infrastructureFailure: v.boolean(),
+    deploymentVersion: v.optional(v.string()),
+  })
+    .index("by_idempotencyKey", ["idempotencyKey"])
+    .index("by_recordedAt", ["recordedAt"])
+    .index("by_retainUntil", ["retainUntil"])
+    .index("by_recordingKeyHash", ["recordingKeyHash"])
+    .index("by_sessionIdRef", ["sessionIdRef"]),
+
+  /**
+   * Tech Queue #52 — singleton rollout state. `shadowStartedAt` is persisted
+   * server-side and anchors the 7-day digest-only shadow gate; existing rows
+   * are never backdated and hard-failure Discord delivery remains fail-closed.
+   */
+  recordingHealthRolloutState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — support-inbox alerting shadow singleton state.
+   * `shadowStartedAt` is persisted server-side on first enabled run and is
+   * never accepted from request bodies or backdated. `lastReceivedAt` /
+   * `lastEmailIdHash` form a monotonic watermark alongside immutable
+   * `supportInboxMessages.emailIdHash` dedupe.
+   */
+  supportInboxShadowState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    lastReceivedAt: v.number(),
+    lastEmailIdHash: v.string(),
+    lastDigestWindowEnd: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — minimal sanitized metadata per processed support message.
+   * No bodies, excerpts, HTML, attachments, links, or credentials are stored.
+   * Rows are deduped by `emailIdHash` and bounded by `retainUntil`.
+   */
+  supportInboxMessages: defineTable({
+    emailIdHash: v.string(),
+    groupKey: v.string(),
+    sender: v.string(),
+    subject: v.string(),
+    receivedAt: v.number(),
+    firstSeenAt: v.number(),
+    priority: v.union(
+      v.literal("P1"),
+      v.literal("P2"),
+      v.literal("P3"),
+      v.literal("P4")
+    ),
+    urgent: v.boolean(),
+    quarantined: v.boolean(),
+    signalCode: v.string(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_groupKey", ["groupKey"])
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_firstSeenAt", ["firstSeenAt"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — hashes of checked non-support messages so unrelated mail
+   * is not detail-fetched on every poll. Stores no sender/subject/body.
+   */
+  supportInboxIgnoredEmails: defineTable({
+    emailIdHash: v.string(),
+    firstSeenAt: v.number(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — atomic day-level claim/delivery ledger for gated daily
+   * Muse digest delivery (one row per UTC day; unique `key`).
+   */
+  supportInboxAlertRuns: defineTable({
+    key: v.string(),
+    kind: v.union(v.literal("muse_digest")),
+    status: v.union(
+      v.literal("claimed"),
+      v.literal("delivered"),
+      v.literal("undelivered")
+    ),
+    attempts: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    deliveredAt: v.optional(v.number()),
+    deliveryError: v.optional(v.string()),
+  })
+    .index("by_key", ["key"])
+    .index("by_createdAt", ["createdAt"]),
+
+  /**
    * Operational alerts (W6). A row is written before the alert is delivered so
    * dedupe survives across serverless instances; `delivered` + `deliveryError`
    * make a missing/broken alert channel visible on the Admin dashboard.
@@ -2465,7 +2590,8 @@ export default defineSchema({
   })
     .index("by_dedupeKey", ["dedupeKey"])
     .index("by_event", ["event"])
-    .index("by_createdAt", ["createdAt"]),
+    .index("by_createdAt", ["createdAt"])
+    .index("by_event_createdAt", ["event", "createdAt"]),
 
   /**
    * Stripe failed-payment draft queue. Temporary: this table and its admin
