@@ -51,6 +51,15 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+function isLiveRealStudentUserRow(row: Doc<"users">): boolean {
+  return (
+    typeof row.userId === "string" &&
+    !row.userId.startsWith("email:") &&
+    row.deletedAt === undefined &&
+    row.hardDeletedAt === undefined
+  );
+}
+
 /**
  * Resolve the real Clerk-backed `users` row for a student email.
  *
@@ -64,9 +73,12 @@ function normalizeEmail(email: string): string {
  *
  * Normalization matches the rest of onboarding (trim + lowercase); `+` tags
  * are preserved verbatim and never stripped. Both the normalized and raw
- * spellings are checked via the `by_email` index. If neither matches, a
- * bounded fallback scan catches legacy unnormalized mixed-case rows that
- * predate writer normalization; new writers store lowercase emails.
+ * spellings are checked via the `by_email` index; callers must pass the
+ * original submitted spelling so a legitimately stored mixed-case row can be
+ * found by exact index lookup. If neither matches, a bounded fallback scan
+ * catches legacy unnormalized mixed-case rows that predate writer
+ * normalization; new writers store lowercase emails. Soft-deleted and
+ * hard-deleted rows are never treated as live accounts.
  */
 async function findExistingStudentUser(
   ctx: QueryCtx | MutationCtx,
@@ -96,10 +108,10 @@ async function findExistingStudentUser(
   }
 
   // Exclude synthetic placeholder rows (separate-student-record/guest
-  // identities keyed `email:<address>`) — they are not a real Clerk account.
-  let realAccountRows = candidates.filter(
-    (row) => typeof row.userId === "string" && !row.userId.startsWith("email:")
-  );
+  // identities keyed `email:<address>`) and deleted accounts. A deleted
+  // account keeps its email/Clerk id, so attaching new artifacts to it would
+  // orphan them from any live account.
+  let realAccountRows = candidates.filter(isLiveRealStudentUserRow);
 
   // Legacy mixed-case rows are rare but real (older repair/backfill paths
   // stored the Clerk email verbatim). Bound the fallback so a brand-new email
@@ -108,8 +120,7 @@ async function findExistingStudentUser(
     const legacyUsers = await ctx.db.query("users").take(1000);
     realAccountRows = legacyUsers.filter(
       (row) =>
-        typeof row.userId === "string" &&
-        !row.userId.startsWith("email:") &&
+        isLiveRealStudentUserRow(row) &&
         normalizeEmail(row.email) === normalizedEmail
     );
   }
@@ -124,39 +135,28 @@ async function findExistingStudentUser(
   );
 }
 
+type ProtectedOnboardingArtifacts = {
+  hasProtectedOnboarding: boolean;
+  protectedWorkspaceIds: Set<Id<"workspaces">>;
+  protectedSeatIds: Set<Id<"seatReservations">>;
+  protectedPackIds: Set<Id<"sessionPacks">>;
+};
+
 /**
- * Move placeholder-owned student records (`email:<address>`) to a real Clerk
- * user id. Idempotent: once linked, the placeholder indexes return no rows.
- *
- * This mirrors the `/internal/link-*` endpoints used by the platform Clerk
- * webhook so the same repair also runs from Convex-side webhook/self-heal
- * paths (where the `user.created` event may have been missed or the account
- * already existed before the admin onboarding commit).
+ * Resolve artifacts owned by same-email onboarding rows that must not be
+ * relinked or reused for `targetUserId`: separate-student records and rows
+ * already assigned to a different Clerk account. Expands linked
+ * workspace <-> seatReservation <-> sessionPack chains so every caller
+ * applies the same ownership exclusions.
  */
-async function linkPlaceholderStudentRecordsToUser(
-  ctx: MutationCtx,
+async function getProtectedOnboardingArtifacts(
+  ctx: QueryCtx | MutationCtx,
   email: string,
   targetUserId: string
-): Promise<{
-  sessionPacks: number;
-  seatReservations: number;
-  workspaces: number;
-  notificationsMoved: number;
-}> {
+): Promise<ProtectedOnboardingArtifacts> {
   const normalizedEmail = normalizeEmail(email);
-  const target = targetUserId.trim();
-  if (!normalizedEmail || !target || target.startsWith("email:")) {
-    return { sessionPacks: 0, seatReservations: 0, workspaces: 0, notificationsMoved: 0 };
-  }
-
-  // Separate-student-record onboardings deliberately keep their artifacts on
-  // the placeholder identity even when a real account shares the email (e.g.
-  // a split record for another learner using the same contact address).
-  // Likewise, an onboarding row already assigned to a DIFFERENT Clerk account
-  // owns its artifacts even while they still sit on the shared placeholder id
-  // (for example an older same-email onboarding belonging to Alice). Never
-  // relink those artifacts to the claiming/self-healing account.
   const rawEmail = email.trim();
+  const target = targetUserId.trim();
   const emailSpellings = [
     ...new Set([
       normalizedEmail,
@@ -183,7 +183,6 @@ async function linkPlaceholderStudentRecordsToUser(
         row.assignedStudentClerkId.length > 0 &&
         row.assignedStudentClerkId !== target)
   );
-  const hasProtectedOnboarding = protectedRows.length > 0;
   const protectedWorkspaceIds = new Set<Id<"workspaces">>();
   const protectedSeatIds = new Set<Id<"seatReservations">>();
   const protectedPackIds = new Set<Id<"sessionPacks">>();
@@ -250,6 +249,54 @@ async function linkPlaceholderStudentRecordsToUser(
       }
     }
   }
+
+  return {
+    hasProtectedOnboarding: protectedRows.length > 0,
+    protectedWorkspaceIds,
+    protectedSeatIds,
+    protectedPackIds,
+  };
+}
+
+/**
+ * Move placeholder-owned student records (`email:<address>`) to a real Clerk
+ * user id. Idempotent: once linked, the placeholder indexes return no rows.
+ *
+ * This mirrors the `/internal/link-*` endpoints used by the platform Clerk
+ * webhook so the same repair also runs from Convex-side webhook/self-heal
+ * paths (where the `user.created` event may have been missed or the account
+ * already existed before the admin onboarding commit).
+ */
+async function linkPlaceholderStudentRecordsToUser(
+  ctx: MutationCtx,
+  email: string,
+  targetUserId: string,
+  precomputedProtectedArtifacts?: ProtectedOnboardingArtifacts
+): Promise<{
+  sessionPacks: number;
+  seatReservations: number;
+  workspaces: number;
+  notificationsMoved: number;
+}> {
+  const normalizedEmail = normalizeEmail(email);
+  const target = targetUserId.trim();
+  if (!normalizedEmail || !target || target.startsWith("email:")) {
+    return { sessionPacks: 0, seatReservations: 0, workspaces: 0, notificationsMoved: 0 };
+  }
+
+  // Separate-student-record onboardings and rows assigned to a different
+  // Clerk account own their placeholder artifacts. Use the shared ownership
+  // resolver (with linked workspace/seat/pack chain expansion) so self-heal
+  // and renewal detection apply the exact same exclusions.
+  const rawEmail = email.trim();
+  const {
+    hasProtectedOnboarding,
+    protectedWorkspaceIds,
+    protectedSeatIds,
+    protectedPackIds,
+  } =
+    precomputedProtectedArtifacts ??
+    (await getProtectedOnboardingArtifacts(ctx, email, target));
 
   const placeholderIds = [
     ...new Set([
@@ -359,13 +406,19 @@ async function detectRenewal(
   ctx: QueryCtx,
   email: string,
   instructorId: Id<"instructors">,
-  knownStudentUserId?: string
+  knownStudentUserId: string | undefined,
+  protectedArtifacts: ProtectedOnboardingArtifacts
 ): Promise<{
   isRenewal: boolean;
   existingSeatId?: Id<"seatReservations">;
   existingWorkspaceId?: Id<"workspaces">;
 }> {
   const normalizedEmail = normalizeEmail(email);
+  const {
+    protectedWorkspaceIds,
+    protectedSeatIds,
+    protectedPackIds,
+  } = protectedArtifacts;
   const candidates: Array<string | null | undefined> = [`email:${normalizedEmail}`];
   if (knownStudentUserId) {
     candidates.push(knownStudentUserId);
@@ -377,19 +430,30 @@ async function detectRenewal(
     // the same instructor (e.g. a legacy placeholder renewal moved onto the
     // real account). `.first()` returned the old released row and skipped the
     // account, causing commit to create duplicate active artifacts. Scan the
-    // pair's rows and pick the non-released seat.
+    // pair's rows and pick the non-released seat, excluding seats/packs owned
+    // by protected separate or other-account onboarding rows.
     const seats = await ctx.db
       .query("seatReservations")
       .withIndex("by_userId_instructorId", (q) =>
         q.eq("userId", userId).eq("instructorId", instructorId)
       )
       .collect();
-    const seat = seats.find((candidate) => candidate.status !== "released");
+    const seat = seats.find(
+      (candidate) =>
+        candidate.status !== "released" &&
+        !protectedSeatIds.has(candidate._id) &&
+        !protectedPackIds.has(candidate.sessionPackId)
+    );
     if (!seat) continue;
-    const workspace = await ctx.db
+    const workspaces = await ctx.db
       .query("workspaces")
-      .withIndex("by_seatReservationId", (q) => q.eq("seatReservationId", seat._id))
-      .first();
+      .withIndex("by_seatReservationId", (q) =>
+        q.eq("seatReservationId", seat._id)
+      )
+      .collect();
+    const workspace = workspaces.find(
+      (candidate) => !protectedWorkspaceIds.has(candidate._id)
+    );
     return {
       isRenewal: true,
       existingSeatId: seat._id,
@@ -513,13 +577,22 @@ export const previewAdminOnboarding = query({
     const perInstructor: PerInstructorPreview[] = [];
     const warnings: string[] = [];
     // Resolve the real student once per preview instead of repeating the
-    // lookup for every instructor pair.
-    const existingUser = await findExistingStudentUser(ctx, email);
+    // lookup for every instructor pair. Pass the original submitted spelling
+    // so the raw-email index lookup can find a legitimately stored mixed-case
+    // account that lies outside the bounded fallback window.
+    const existingUser = await findExistingStudentUser(ctx, args.email);
     // Match performCommit: a separate student record intentionally ignores
     // the real account during renewal detection.
     const renewalStudentUserId = args.isSeparateStudentRecord
       ? undefined
       : existingUser?.userId;
+    // Resolve protected ownership once per preview; detectRenewal reuses it
+    // for every selected instructor instead of re-reading onboarding history.
+    const protectedArtifacts = await getProtectedOnboardingArtifacts(
+      ctx,
+      args.email,
+      renewalStudentUserId ?? `email:${email}`
+    );
 
     for (const input of args.instructors) {
       const instructor = await ctx.db.get(input.instructorId);
@@ -528,9 +601,10 @@ export const previewAdminOnboarding = query({
       }
       const renewal = await detectRenewal(
         ctx,
-        email,
+        args.email,
         input.instructorId,
-        renewalStudentUserId
+        renewalStudentUserId,
+        protectedArtifacts
       );
       const activeCount = await getActiveStudentCount(ctx, input.instructorId);
       const max = instructor?.maxActiveStudents;
@@ -671,7 +745,7 @@ async function performCommit(
     args.studentUserId ??
     (args.isSeparateStudentRecord
       ? undefined
-      : (await findExistingStudentUser(ctx, email))?.userId);
+      : (await findExistingStudentUser(ctx, args.email))?.userId);
   const hasRealStudentAccount =
     typeof resolvedStudentUserId === "string" &&
     resolvedStudentUserId.length > 0 &&
@@ -679,12 +753,26 @@ async function performCommit(
   const studentOwnerId = hasRealStudentAccount
     ? resolvedStudentUserId
     : `email:${email}`;
+  const renewalStudentUserId =
+    args.isSeparateStudentRecord || !hasRealStudentAccount
+      ? undefined
+      : resolvedStudentUserId;
+  const protectedArtifacts = await getProtectedOnboardingArtifacts(
+    ctx,
+    args.email,
+    renewalStudentUserId ?? `email:${email}`
+  );
 
   // If this student already had placeholder-owned records (e.g. an earlier
   // guest/onboarding pass) link them before renewal detection so renewals
   // reuse the real account's seat/workspace instead of an orphan placeholder.
   if (!args.isSeparateStudentRecord && hasRealStudentAccount) {
-    await linkPlaceholderStudentRecordsToUser(ctx, email, resolvedStudentUserId);
+    await linkPlaceholderStudentRecordsToUser(
+      ctx,
+      args.email,
+      resolvedStudentUserId,
+      protectedArtifacts
+    );
   }
   const now = Date.now();
 
@@ -759,9 +847,10 @@ async function performCommit(
   for (const input of args.instructors) {
     const renewal = await detectRenewal(
       ctx,
-      email,
+      args.email,
       input.instructorId,
-      hasRealStudentAccount ? resolvedStudentUserId : undefined
+      renewalStudentUserId,
+      protectedArtifacts
     );
     const instructor = await ctx.db.get(input.instructorId);
     const activeCount = await getActiveStudentCount(ctx, input.instructorId);
@@ -1063,8 +1152,7 @@ export const onboardKajabiPurchase = internalMutation({
     const expiresAt =
       args.expiresAt ?? Date.now() + 90 * 24 * 60 * 60 * 1000;
 
-    const normalizedEmail = normalizeEmail(args.email);
-    const existingUser = await findExistingStudentUser(ctx, normalizedEmail);
+    const existingUser = await findExistingStudentUser(ctx, args.email);
     // Attach the purchase to an existing account when one already exists.
     // `user.created` only fires once, so a returning buyer would otherwise
     // get placeholder-owned artifacts that never link to their account.
@@ -1183,8 +1271,10 @@ export const approveKajabiPurchase = mutation({
       throw new Error("expiresAt must be in the future");
     }
 
-    const normalizedEmail = normalizeEmail(purchase.studentEmail);
-    const existingUser = await findExistingStudentUser(ctx, normalizedEmail);
+    const existingUser = await findExistingStudentUser(
+      ctx,
+      purchase.studentEmail
+    );
     const resolvedStudentUserId = existingUser?.userId;
 
     const result = await performCommit(ctx, {
@@ -1766,7 +1856,7 @@ export const lookupExistingStudent = query({
       return { exists: false, name: undefined, onboardingAlias: undefined, priorOnboardingIds: [] };
     }
 
-    const userRow = await findExistingStudentUser(ctx, email);
+    const userRow = await findExistingStudentUser(ctx, args.email);
 
     const priors = await ctx.db
       .query("adminOnboardings")
