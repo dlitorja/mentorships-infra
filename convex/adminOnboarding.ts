@@ -68,7 +68,8 @@ function normalizeEmail(email: string): string {
  */
 async function findExistingStudentUser(
   ctx: QueryCtx | MutationCtx,
-  email: string
+  email: string,
+  options: { allowCaseInsensitiveScan?: boolean } = {}
 ): Promise<Doc<"users"> | null> {
   const normalizedEmail = normalizeEmail(email);
   const rawEmail = email.trim();
@@ -100,11 +101,14 @@ async function findExistingStudentUser(
   );
 
   // Legacy rows may predate lowercase normalization. The indexed lookups above
-  // cover normalized and raw spellings; only when both miss do we pay for a
-  // case-insensitive fallback scan so an existing student is never duplicated.
-  if (realAccountRows.length === 0) {
-    const allUsers = await ctx.db.query("users").collect();
-    realAccountRows = allUsers.filter(
+  // cover normalized and raw spellings; only the explicit admin-commit path
+  // opts into a bounded case-insensitive fallback (never preview/read queries,
+  // where a brand-new email would otherwise trigger a full table scan).
+  if (realAccountRows.length === 0 && options.allowCaseInsensitiveScan) {
+    const legacyUsers = await ctx.db
+      .query("users")
+      .take(1000);
+    realAccountRows = legacyUsers.filter(
       (row) =>
         typeof row.userId === "string" &&
         !row.userId.startsWith("email:") &&
@@ -231,7 +235,8 @@ function isInstructorActive(instructor: Doc<"instructors"> | null): boolean {
 async function detectRenewal(
   ctx: QueryCtx,
   email: string,
-  instructorId: Id<"instructors">
+  instructorId: Id<"instructors">,
+  knownStudentUserId?: string
 ): Promise<{
   isRenewal: boolean;
   existingSeatId?: Id<"seatReservations">;
@@ -239,10 +244,13 @@ async function detectRenewal(
 }> {
   const normalizedEmail = normalizeEmail(email);
   const candidates: Array<string | null | undefined> = [`email:${normalizedEmail}`];
-
-  const userRow = await findExistingStudentUser(ctx, normalizedEmail);
-  if (userRow?.userId) {
-    candidates.push(userRow.userId);
+  if (knownStudentUserId) {
+    candidates.push(knownStudentUserId);
+  } else {
+    const userRow = await findExistingStudentUser(ctx, normalizedEmail);
+    if (userRow?.userId) {
+      candidates.push(userRow.userId);
+    }
   }
 
   for (const userId of candidates) {
@@ -477,6 +485,8 @@ async function performCommit(
     capacityOverrideReason: string | undefined;
     submittedByUserId: string;
     source: Doc<"adminOnboardings">["source"];
+    /** Only the interactive admin form opts into the legacy mixed-case scan. */
+    allowCaseInsensitiveScan?: boolean;
     /**
      * Optional resolved student id. The webhook path resolves an existing
      * `users` row by email and passes its id so packs, seats, and
@@ -528,7 +538,11 @@ async function performCommit(
     args.studentUserId ??
     (args.isSeparateStudentRecord
       ? undefined
-      : (await findExistingStudentUser(ctx, email))?.userId);
+      : (
+          await findExistingStudentUser(ctx, email, {
+            allowCaseInsensitiveScan: args.allowCaseInsensitiveScan,
+          })
+        )?.userId);
   const hasRealStudentAccount =
     typeof resolvedStudentUserId === "string" &&
     resolvedStudentUserId.length > 0 &&
@@ -614,7 +628,12 @@ async function performCommit(
   const existingWorkspaceIds: Id<"workspaces">[] = [];
 
   for (const input of args.instructors) {
-    const renewal = await detectRenewal(ctx, email, input.instructorId);
+    const renewal = await detectRenewal(
+      ctx,
+      email,
+      input.instructorId,
+      hasRealStudentAccount ? resolvedStudentUserId : undefined
+    );
     const instructor = await ctx.db.get(input.instructorId);
     const activeCount = await getActiveStudentCount(ctx, input.instructorId);
     const max = instructor?.maxActiveStudents;
@@ -768,6 +787,7 @@ export const adminOnboardStudent = mutation({
       capacityOverrideReason: args.capacityOverrideReason,
       submittedByUserId: identity.subject,
       source: args.source ?? "kajabi",
+      allowCaseInsensitiveScan: true,
       clerkInvitationIds: args.clerkInvitationIds,
     });
 
