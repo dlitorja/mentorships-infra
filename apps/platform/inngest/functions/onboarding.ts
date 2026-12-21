@@ -13,6 +13,7 @@ import {
   adminOnboardingCompletedEventSchema,
 } from "../types";
 import { inngest } from "../client";
+import { adminOnboardingEmailNeedsSignUp } from "@/lib/admin-onboarding";
 import { workspaceUrlFor } from "@/lib/admin-onboarding/workspace-url";
 import { convexServerCall } from "@/lib/convex-server-call";
 
@@ -710,9 +711,7 @@ export const adminOnboardingFlow = inngest.createFunction(
         return contacts[p.instructorId]?.name || "your instructor";
       });
 
-      const hasClerkInvitation = row.perInstructor.some(function(p: Doc<"adminOnboardings">["perInstructor"][number]) {
-        return !!p.clerkInvitationId;
-      });
+      const needsSignUpUrl = adminOnboardingEmailNeedsSignUp(row);
 
       const templateData = {
         studentName: row.studentName?.trim() || (studentEmail.split("@")[0] ?? ""),
@@ -725,8 +724,9 @@ export const adminOnboardingFlow = inngest.createFunction(
         // Webhook-driven Kajabi onboardings have no Clerk invitation
         // (sign-up is public), so the student email must tell them to
         // create an account. Manual admin onboardings keep using the
-        // Clerk invitation email and omit this step.
-        signUpUrl: hasClerkInvitation ? null : baseUrl + "/sign-up",
+        // Clerk invitation email and omit this step. Existing student
+        // accounts also omit it even without an invitation.
+        signUpUrl: needsSignUpUrl ? baseUrl + "/sign-up" : null,
         isAdminOnboarded: true as boolean,
         isRenewal: allRenewal,
         instructorCount,

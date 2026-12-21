@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ALLOWED_TRANSITIONS,
+  adminOnboardingEmailNeedsSignUp,
   isAllowedTransition,
   isValidEmail,
   normalizeEmail,
@@ -66,6 +67,33 @@ describe("admin-onboarding email utilities", () => {
     expect(isValidEmail("missing@tld")).toBe(false);
     expect(isValidEmail("@example.com")).toBe(false);
     expect(isValidEmail("alice@")).toBe(false);
+  });
+});
+
+describe("adminOnboardingEmailNeedsSignUp", () => {
+  it("omits signup when a Clerk invitation exists", () => {
+    expect(
+      adminOnboardingEmailNeedsSignUp({
+        perInstructor: [{ clerkInvitationId: "inv_step90" }],
+      })
+    ).toBe(false);
+  });
+
+  it("omits signup for an existing student account with no invitation", () => {
+    expect(
+      adminOnboardingEmailNeedsSignUp({
+        perInstructor: [{ clerkInvitationId: undefined }],
+        assignedStudentClerkId: "user_step90_test_student",
+      })
+    ).toBe(false);
+  });
+
+  it("includes signup for a guest with neither invitation nor existing account", () => {
+    expect(
+      adminOnboardingEmailNeedsSignUp({
+        perInstructor: [{}],
+      })
+    ).toBe(true);
   });
 });
 
