@@ -267,12 +267,17 @@ test("existing plus-addressed student gets a reviewed onboarding workspace and a
   });
 });
 
-test("legacy mixed-case existing student row is matched case-insensitively for admin onboarding", async () => {
+test("placeholder user row does not shadow an existing real student account", async () => {
   const t = convexTest(schema, modules);
   const instructorId = await seedTestInstructor(t);
   await seedUser(t, {
+    userId: `email:${TEST_STUDENT_EMAIL}`,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  await seedUser(t, {
     userId: STUDENT_CLERK_ID,
-    email: "Emliao+TestStudent122026@Gmail.com", // legacy unnormalized row
+    email: TEST_STUDENT_EMAIL,
     role: "student",
   });
 
@@ -282,7 +287,7 @@ test("legacy mixed-case existing student row is matched case-insensitively for a
       email: "admin-step90@example.com",
     })
     .mutation(api.adminOnboarding.adminOnboardStudent, {
-      email: "emliao+teststudent122026@gmail.com",
+      email: "  EMLIAO+TestStudent122026@Gmail.com  ",
       instructors: [{ instructorId, sessionsPerInstructor: 4 }],
       source: "manual",
     });
@@ -307,6 +312,113 @@ test("legacy mixed-case existing student row is matched case-insensitively for a
     studentEmail: TEST_STUDENT_EMAIL,
     workspaceId: pair.workspaceId as Id<"workspaces">,
     sessionPackId: pair.sessionPackId as Id<"sessionPacks">,
+    instructorId,
+    instructorName: "Test Instructor",
+  });
+});
+
+test("renewal reuses active placeholder seat when real account also has older released seat", async () => {
+  const t = convexTest(schema, modules);
+  const instructorId = await seedTestInstructor(t);
+  await seedUser(t, {
+    userId: STUDENT_CLERK_ID,
+    email: TEST_STUDENT_EMAIL,
+    role: "student",
+  });
+  const now = Date.now();
+  const placeholderId = `email:${TEST_STUDENT_EMAIL}`;
+  const seeded = await t.run(async (ctx) => {
+    const oldPackId = await ctx.db.insert("sessionPacks", {
+      userId: STUDENT_CLERK_ID,
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 0,
+      purchasedAt: now - 200_000,
+      status: "depleted",
+    });
+    const oldReleasedSeatId = await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: STUDENT_CLERK_ID,
+      sessionPackId: oldPackId,
+      seatExpiresAt: now - 100_000,
+      status: "released",
+    });
+    const activePackId = await ctx.db.insert("sessionPacks", {
+      userId: placeholderId,
+      instructorId,
+      totalSessions: 4,
+      remainingSessions: 4,
+      purchasedAt: now,
+      status: "active",
+    });
+    const activeSeatId = await ctx.db.insert("seatReservations", {
+      instructorId,
+      userId: placeholderId,
+      sessionPackId: activePackId,
+      seatExpiresAt: now + 90 * 24 * 60 * 60 * 1000,
+      status: "active",
+    });
+    const activeWorkspaceId = await ctx.db.insert("workspaces", {
+      name: `${TEST_STUDENT_EMAIL} × Test Instructor`,
+      ownerId: placeholderId,
+      instructorId,
+      isPublic: false,
+      seatReservationId: activeSeatId,
+      studentImageCount: 0,
+      instructorImageCount: 0,
+      type: "mentorship",
+    });
+    return {
+      oldPackId,
+      oldReleasedSeatId,
+      activePackId,
+      activeSeatId,
+      activeWorkspaceId,
+    };
+  });
+
+  const commit = await t
+    .withIdentity({
+      subject: ADMIN_CLERK_ID,
+      email: "admin-step90@example.com",
+    })
+    .mutation(api.adminOnboarding.adminOnboardStudent, {
+      email: TEST_STUDENT_EMAIL,
+      instructors: [{ instructorId, sessionsPerInstructor: 4 }],
+      source: "manual",
+    });
+
+  expect(commit.perInstructor[0].isRenewal).toBe(true);
+  expect(commit.perInstructor[0].seatReservationId).toBe(seeded.activeSeatId);
+  expect(commit.perInstructor[0].workspaceId).toBe(seeded.activeWorkspaceId);
+  expect(commit.perInstructor[0].sessionPackId).toBeUndefined();
+  expect(commit.existingWorkspaceIds).toEqual([seeded.activeWorkspaceId]);
+
+  const state = await t.run(async (ctx) => {
+    const [workspace, activePack, activeSeat, releasedSeat, placeholderWorkspaces] =
+      await Promise.all([
+        ctx.db.get(seeded.activeWorkspaceId),
+        ctx.db.get(seeded.activePackId),
+        ctx.db.get(seeded.activeSeatId),
+        ctx.db.get(seeded.oldReleasedSeatId),
+        ctx.db
+          .query("workspaces")
+          .withIndex("by_ownerId", (q) => q.eq("ownerId", placeholderId))
+          .collect(),
+      ]);
+    return { workspace, activePack, activeSeat, releasedSeat, placeholderWorkspaces };
+  });
+  expect(state.workspace?.ownerId).toBe(STUDENT_CLERK_ID);
+  expect(state.activePack?.userId).toBe(STUDENT_CLERK_ID);
+  expect(state.activeSeat?.userId).toBe(STUDENT_CLERK_ID);
+  expect(state.releasedSeat?.userId).toBe(STUDENT_CLERK_ID);
+  expect(state.placeholderWorkspaces).toHaveLength(0);
+
+  await expectStudentSeesWorkspaceAndInstructor(t, {
+    studentClerkId: STUDENT_CLERK_ID,
+    studentEmail: TEST_STUDENT_EMAIL,
+    workspaceId: seeded.activeWorkspaceId,
+    sessionPackId: seeded.activePackId,
     instructorId,
     instructorName: "Test Instructor",
   });

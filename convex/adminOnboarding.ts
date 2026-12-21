@@ -64,12 +64,12 @@ function normalizeEmail(email: string): string {
  *
  * Normalization matches the rest of onboarding (trim + lowercase); `+` tags
  * are preserved verbatim and never stripped. Both the normalized and raw
- * spellings are checked for legacy mixed-case rows.
+ * spellings are checked via the `by_email` index (no table scan, even for a
+ * brand-new email where neither lookup matches).
  */
 async function findExistingStudentUser(
   ctx: QueryCtx | MutationCtx,
-  email: string,
-  options: { allowCaseInsensitiveScan?: boolean } = {}
+  email: string
 ): Promise<Doc<"users"> | null> {
   const normalizedEmail = normalizeEmail(email);
   const rawEmail = email.trim();
@@ -96,25 +96,9 @@ async function findExistingStudentUser(
 
   // Exclude synthetic placeholder rows (separate-student-record/guest
   // identities keyed `email:<address>`) — they are not a real Clerk account.
-  let realAccountRows = candidates.filter(
+  const realAccountRows = candidates.filter(
     (row) => typeof row.userId === "string" && !row.userId.startsWith("email:")
   );
-
-  // Legacy rows may predate lowercase normalization. The indexed lookups above
-  // cover normalized and raw spellings; only the explicit admin-commit path
-  // opts into a bounded case-insensitive fallback (never preview/read queries,
-  // where a brand-new email would otherwise trigger a full table scan).
-  if (realAccountRows.length === 0 && options.allowCaseInsensitiveScan) {
-    const legacyUsers = await ctx.db
-      .query("users")
-      .take(1000);
-    realAccountRows = legacyUsers.filter(
-      (row) =>
-        typeof row.userId === "string" &&
-        !row.userId.startsWith("email:") &&
-        normalizeEmail(row.email) === normalizedEmail
-    );
-  }
 
   return (
     realAccountRows.find((row) => row.userId.startsWith("user_")) ??
@@ -255,13 +239,19 @@ async function detectRenewal(
 
   for (const userId of candidates) {
     if (!userId) continue;
-    const seat = await ctx.db
+    // A student can have an older released seat AND a newer active seat for
+    // the same instructor (e.g. a legacy placeholder renewal moved onto the
+    // real account). `.first()` returned the old released row and skipped the
+    // account, causing commit to create duplicate active artifacts. Scan the
+    // pair's rows and pick the non-released seat.
+    const seats = await ctx.db
       .query("seatReservations")
       .withIndex("by_userId_instructorId", (q) =>
         q.eq("userId", userId).eq("instructorId", instructorId)
       )
-      .first();
-    if (!seat || seat.status === "released") continue;
+      .collect();
+    const seat = seats.find((candidate) => candidate.status !== "released");
+    if (!seat) continue;
     const workspace = await ctx.db
       .query("workspaces")
       .withIndex("by_seatReservationId", (q) => q.eq("seatReservationId", seat._id))
@@ -485,8 +475,6 @@ async function performCommit(
     capacityOverrideReason: string | undefined;
     submittedByUserId: string;
     source: Doc<"adminOnboardings">["source"];
-    /** Only the interactive admin form opts into the legacy mixed-case scan. */
-    allowCaseInsensitiveScan?: boolean;
     /**
      * Optional resolved student id. The webhook path resolves an existing
      * `users` row by email and passes its id so packs, seats, and
@@ -538,11 +526,7 @@ async function performCommit(
     args.studentUserId ??
     (args.isSeparateStudentRecord
       ? undefined
-      : (
-          await findExistingStudentUser(ctx, email, {
-            allowCaseInsensitiveScan: args.allowCaseInsensitiveScan,
-          })
-        )?.userId);
+      : (await findExistingStudentUser(ctx, email))?.userId);
   const hasRealStudentAccount =
     typeof resolvedStudentUserId === "string" &&
     resolvedStudentUserId.length > 0 &&
@@ -787,7 +771,6 @@ export const adminOnboardStudent = mutation({
       capacityOverrideReason: args.capacityOverrideReason,
       submittedByUserId: identity.subject,
       source: args.source ?? "kajabi",
-      allowCaseInsensitiveScan: true,
       clerkInvitationIds: args.clerkInvitationIds,
     });
 

@@ -2,58 +2,101 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 
+type ClaimResult = {
+  claimedOnboardingId: null;
+  matchedCount: number;
+  skippedCompletedCount: number;
+};
+
 const mocks = vi.hoisted(() => ({
   redirect: vi.fn((url: string): never => {
     throw new Error(`NEXT_REDIRECT:${url}`);
   }),
-  requireAuth: vi.fn(async () => "user_step90_test_student"),
-  getConvexAuthToken: vi.fn(async () => "step90-convex-token"),
-  getServerUserRole: vi.fn(async () => ({ role: "student" as const })),
-  fetchQuery: vi.fn(),
-  fetchMutation: vi.fn(async () => ({
+  requireAuth: vi.fn(async (): Promise<string> => "user_step90_test_student"),
+  getConvexAuthToken: vi.fn(async (): Promise<string> => "step90-convex-token"),
+  getServerUserRole: vi.fn(async (): Promise<{ role: "student" }> => ({
+    role: "student" as const,
+  })),
+  fetchQuery: vi.fn((): Promise<unknown> => Promise.resolve(undefined)),
+  fetchMutation: vi.fn(async (): Promise<ClaimResult> => ({
     claimedOnboardingId: null,
     matchedCount: 0,
     skippedCompletedCount: 0,
   })),
 }));
 
-vi.mock("next/navigation", () => ({
-  redirect: (url: string) => mocks.redirect(url),
-}));
+vi.mock(
+  "next/navigation",
+  (): { redirect: (url: string) => never } => ({
+    redirect: (url: string): never => mocks.redirect(url),
+  })
+);
 
-vi.mock("@/lib/auth", () => ({
-  requireAuth: () => mocks.requireAuth(),
-}));
+vi.mock(
+  "@/lib/auth",
+  (): { requireAuth: () => Promise<string> } => ({
+    requireAuth: (): Promise<string> => mocks.requireAuth(),
+  })
+);
 
-vi.mock("@/lib/auth-helpers", () => ({
-  getConvexAuthToken: () => mocks.getConvexAuthToken(),
-  getServerUserRole: (...args: unknown[]) => mocks.getServerUserRole(...args),
-}));
+vi.mock(
+  "@/lib/auth-helpers",
+  (): {
+    getConvexAuthToken: () => Promise<string>;
+    getServerUserRole: () => Promise<{ role: "student" }>;
+  } => ({
+    getConvexAuthToken: (): Promise<string> => mocks.getConvexAuthToken(),
+    getServerUserRole: (): Promise<{ role: "student" }> =>
+      mocks.getServerUserRole(),
+  })
+);
 
-vi.mock("convex/nextjs", () => ({
-  fetchQuery: (...args: unknown[]) => mocks.fetchQuery(...args),
-  fetchMutation: (...args: unknown[]) => mocks.fetchMutation(...args),
-}));
+vi.mock(
+  "convex/nextjs",
+  (): {
+    fetchQuery: (...args: unknown[]) => Promise<unknown>;
+    fetchMutation: (...args: unknown[]) => Promise<ClaimResult>;
+  } => ({
+    fetchQuery: (...args: unknown[]): Promise<unknown> =>
+      mocks.fetchQuery(...args),
+    fetchMutation: (...args: unknown[]): Promise<ClaimResult> =>
+      mocks.fetchMutation(...args),
+  })
+);
 
-vi.mock("@/components/navigation/protected-layout", () => ({
-  ProtectedLayout: ({ children }: { children: React.ReactNode }) => (
-    <div>{children}</div>
-  ),
-}));
+vi.mock(
+  "@/components/navigation/protected-layout",
+  (): {
+    ProtectedLayout: (props: { children: React.ReactNode }) => React.ReactElement;
+  } => ({
+    ProtectedLayout: ({
+      children,
+    }: {
+      children: React.ReactNode;
+    }): React.ReactElement => <div>{children}</div>,
+  })
+);
 
-vi.mock("@/components/workspace/workspace-client-page", () => ({
-  default: ({
-    workspaces,
-  }: {
-    workspaces: Array<{ _id: string; name?: string }>;
-  }) => (
-    <div>
-      {workspaces.map((workspace) => (
-        <div key={workspace._id}>{workspace.name}</div>
-      ))}
-    </div>
-  ),
-}));
+vi.mock(
+  "@/components/workspace/workspace-client-page",
+  (): {
+    default: (props: {
+      workspaces: Array<{ _id: string; name?: string }>;
+    }) => React.ReactElement;
+  } => ({
+    default: ({
+      workspaces,
+    }: {
+      workspaces: Array<{ _id: string; name?: string }>;
+    }): React.ReactElement => (
+      <div>
+        {workspaces.map((workspace) => (
+          <div key={workspace._id}>{workspace.name}</div>
+        ))}
+      </div>
+    ),
+  })
+);
 
 const { default: WorkspacePage } = await import("./page");
 
@@ -65,16 +108,16 @@ const WORKSPACE = {
 };
 
 describe("student Workspaces page", () => {
-  beforeEach(() => {
+  beforeEach((): void => {
     vi.clearAllMocks();
     process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY = "pk_test_step90";
   });
 
-  afterEach(() => {
+  afterEach((): void => {
     delete process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
   });
 
-  it("redirects a student with one workspace straight into it", async () => {
+  it("redirects a student with one workspace straight into it", async (): Promise<void> => {
     mocks.fetchQuery.mockResolvedValueOnce([WORKSPACE]);
 
     await expect(WorkspacePage()).rejects.toThrow(
@@ -88,7 +131,7 @@ describe("student Workspaces page", () => {
     expect(mocks.fetchMutation).not.toHaveBeenCalled();
   });
 
-  it("self-heals a legacy placeholder-owned workspace before giving up on an empty picker", async () => {
+  it("self-heals a legacy placeholder-owned workspace before giving up on an empty picker", async (): Promise<void> => {
     mocks.fetchQuery
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([WORKSPACE]);
@@ -104,7 +147,7 @@ describe("student Workspaces page", () => {
     expect(mocks.fetchQuery).toHaveBeenCalledTimes(2);
   });
 
-  it("renders every returned workspace when the student has multiple", async () => {
+  it("renders every returned workspace when the student has multiple", async (): Promise<void> => {
     const secondWorkspace = {
       ...WORKSPACE,
       _id: "ws_step90_second",
