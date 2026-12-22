@@ -17,10 +17,17 @@ export function captureClientException(
   properties: Record<string, unknown> = {}
 ): void {
   try {
+    // Browser release values must be read directly so Next.js inlines them.
+    const publicReleaseSha =
+      process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA ??
+      process.env.NEXT_PUBLIC_RELEASE_SHA;
+    const publicAppVersion = process.env.NEXT_PUBLIC_APP_VERSION;
     const correlation = resolveCorrelation({
       requestId: properties.requestId,
       releaseSha: properties.releaseSha,
       appVersion: properties.appVersion ?? properties["$app_version"],
+      publicReleaseSha,
+      publicAppVersion,
     });
     getPostHogClient()?.captureException(error, {
       ...properties,

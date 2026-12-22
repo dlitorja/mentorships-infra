@@ -119,6 +119,9 @@ export function evaluatePostHogResolution(
   ) {
     return { resolve: false, reason: "invalid_recurrence_check" };
   }
+  if (check.windowEnd > check.checkedAt) {
+    return { resolve: false, reason: "invalid_recurrence_check" };
+  }
 
   if (check.checkedAt > input.now) {
     return { resolve: false, reason: "invalid_recurrence_check" };

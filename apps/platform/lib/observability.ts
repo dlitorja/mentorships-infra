@@ -63,6 +63,23 @@ function toJsonValue(value: unknown, depth = 0): JsonValue {
 const MAX_ERROR_PROPERTY_CHARS = 4000;
 
 /**
+ * Browser bundles cannot read server env through an aliased `process.env`
+ * object. Read the public values directly here so Next.js inlines them before
+ * they are passed into the shared correlation helper.
+ */
+function clientPublicReleaseInput(): {
+  publicReleaseSha: string | undefined;
+  publicAppVersion: string | undefined;
+} {
+  return {
+    publicReleaseSha:
+      process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA ??
+      process.env.NEXT_PUBLIC_RELEASE_SHA,
+    publicAppVersion: process.env.NEXT_PUBLIC_APP_VERSION,
+  };
+}
+
+/**
  * Own enumerable properties of an error, minus identity/stack and anything
  * sensitive. Provider SDK errors put the useful part here (`statusCode`,
  * `code`, `result`, `debugId`); dropping them is why a PayPal 422 produced an
@@ -245,6 +262,7 @@ export async function reportError(args: {
       args.appVersion ??
       (args.context as Record<string, unknown> | undefined)?.appVersion ??
       (args.context as Record<string, unknown> | undefined)?.["$app_version"],
+    ...clientPublicReleaseInput(),
   });
 
   const context: Record<string, JsonValue> = {
@@ -299,6 +317,7 @@ export async function reportInfo(args: {
       args.appVersion ??
       (args.context as Record<string, unknown> | undefined)?.appVersion ??
       (args.context as Record<string, unknown> | undefined)?.["$app_version"],
+    ...clientPublicReleaseInput(),
   });
 
   const event: ObservabilityEvent = {

@@ -80,6 +80,11 @@ describe("PostHog resolution recurrence checks", () => {
     ).toEqual({ resolve: false, reason: "invalid_recurrence_check" });
     expect(
       evaluatePostHogResolution(
+        input({ check: { ...baseCheck, windowEnd: 1_000_000 } })
+      )
+    ).toEqual({ resolve: false, reason: "invalid_recurrence_check" });
+    expect(
+      evaluatePostHogResolution(
         input({ check: { ...baseCheck, observedOccurrences: -1 } })
       )
     ).toEqual({ resolve: false, reason: "invalid_recurrence_check" });

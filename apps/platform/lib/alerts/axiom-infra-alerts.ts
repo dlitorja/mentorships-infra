@@ -63,7 +63,7 @@ export const AXIOM_INFRA_MONITOR_DEFINITIONS: readonly AxiomInfraMonitorDefiniti
     description:
       "Broad Axiom log error burst (app/worker/infra logs). Includes shared correlation fields in the group projection; threshold 25 errors in 5m.",
     buildQuery: (dataset) =>
-      `${datasetLiteral(dataset)} | where _time > ago(5m) | where level == "error" or severity_text == "ERROR" or severity_number >= 17 | summarize errors = count() by source, requestId, releaseSha, ['$app_version'] | where errors >= 25`,
+      `${datasetLiteral(dataset)} | where _time > ago(5m) | where level == "error" or severity_text == "ERROR" or severity_number >= 17 | summarize errors = count(), requestIds = make_list(requestId, 5) by source, releaseSha, ['$app_version'] | where errors >= 25`,
     operator: "Above",
     threshold: 25,
     intervalMinutes: 5,
@@ -75,9 +75,9 @@ export const AXIOM_INFRA_MONITOR_DEFINITIONS: readonly AxiomInfraMonitorDefiniti
     datasetKind: "logs",
     type: "Threshold",
     description:
-      "OTLP worker/task errors from Trigger.dev (severity_number >= 17), grouped by task and correlation fields.",
+      "OTLP worker/task errors from Trigger.dev (severity_number >= 17), grouped by task and correlation fields; request IDs are supporting details only.",
     buildQuery: (dataset) =>
-      `${datasetLiteral(dataset)} | where _time > ago(10m) | where severity_number >= 17 | summarize errors = count() by task = tostring(['attributes.custom']['ctx.task.id']), requestId, releaseSha, ['$app_version'] | where errors >= 3`,
+      `${datasetLiteral(dataset)} | where _time > ago(10m) | where severity_number >= 17 | summarize errors = count(), requestIds = make_list(requestId, 5) by task = tostring(['attributes.custom']['ctx.task.id']), releaseSha, ['$app_version'] | where errors >= 3`,
     operator: "Above",
     threshold: 3,
     intervalMinutes: 10,
@@ -90,9 +90,9 @@ export const AXIOM_INFRA_MONITOR_DEFINITIONS: readonly AxiomInfraMonitorDefiniti
     type: "Threshold",
     requiresSchemaConfirmation: true,
     description:
-      "Trace error/5xx burst by service and shared correlation fields. Trace field names require staging schema confirmation before provisioning.",
+      "Trace error/5xx burst by service and shared correlation fields; request IDs are supporting details only. Trace field names require staging schema confirmation before provisioning.",
     buildQuery: (dataset) =>
-      `${datasetLiteral(dataset)} | where _time > ago(10m) | where status_code >= 500 or error == true or level == "error" | summarize errors = count() by service = tostring(['service.name']), requestId, releaseSha, ['$app_version'] | where errors >= 3`,
+      `${datasetLiteral(dataset)} | where _time > ago(10m) | where status_code >= 500 or error == true or level == "error" | summarize errors = count(), requestIds = make_list(requestId, 5) by service = tostring(['service.name']), releaseSha, ['$app_version'] | where errors >= 3`,
     operator: "Above",
     threshold: 3,
     intervalMinutes: 10,

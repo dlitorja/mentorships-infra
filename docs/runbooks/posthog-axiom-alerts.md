@@ -69,6 +69,11 @@ The same fields are attached:
 - **PostHog:** `captureServerException` / `captureClientException` properties
   include `requestId`, `releaseSha`, `$app_version`; the browser client
   registers `releaseSha` and `$app_version` for all events.
+- **Browser build path:** browser modules read `NEXT_PUBLIC_APP_VERSION`,
+  `NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA`, and `NEXT_PUBLIC_RELEASE_SHA` directly
+  (literal `process.env.NEXT_PUBLIC_*` member access) before passing them into
+  the helper, so Next.js inlines them; server paths still prefer
+  `VERCEL_GIT_COMMIT_SHA` / server env sources.
 - **Alerts:** `safeContext` and Axiom infra alert context contain the same
   three fields.
 
@@ -127,9 +132,9 @@ confirmation from the current code/doc path:
 
 | ID | Dataset | Rule | Notes |
 | --- | --- | --- | --- |
-| I1 | logs | `level=="error"` / `severity_number>=17`, errors ≥25 in 5m | groups by `source`, `requestId`, `releaseSha`, `$app_version` |
-| I2 | logs | Trigger OTLP `severity_number>=17`, errors ≥3 in 10m | groups by task + correlation fields |
-| I3 | traces | trace `status_code>=500`/error/`level=="error"`, errors ≥3 in 10m | **trace field schema requires staging confirmation** |
+| I1 | logs | `level=="error"` / `severity_number>=17`, errors ≥25 in 5m | counts across requests; groups by `source`, `releaseSha`, `$app_version`; request IDs are supporting details (`requestIds = make_list(requestId, 5)`) |
+| I2 | logs | Trigger OTLP `severity_number>=17`, errors ≥3 in 10m | counts across requests; groups by task, `releaseSha`, `$app_version`; request IDs are supporting details |
+| I3 | traces | trace `status_code>=500`/error/`level=="error"`, errors ≥3 in 10m | counts across requests; groups by service, `releaseSha`, `$app_version`; **trace field schema requires staging confirmation** |
 
 - `AXIOM_INFRA_ALERTS_ENABLED` defaults off; `resolveAxiomInfraAlertSettings`
   requires safe non-placeholder datasets; `buildAxiomInfraMonitorPayloads`

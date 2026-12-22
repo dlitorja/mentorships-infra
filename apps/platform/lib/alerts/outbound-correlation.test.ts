@@ -25,7 +25,11 @@ const ENV_KEYS = [
   "AXIOM_INGEST_URL",
   "AXIOM_URL",
   "VERCEL_GIT_COMMIT_SHA",
+  "NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA",
+  "NEXT_PUBLIC_RELEASE_SHA",
   "NEXT_PUBLIC_APP_VERSION",
+  "APP_VERSION",
+  "npm_package_version",
   "NODE_ENV",
 ] as const;
 
@@ -74,6 +78,38 @@ describe("outbound correlation fields", () => {
         $app_version: "1.2.3",
       },
     });
+  });
+
+  it("attaches directly-read public release values to browser Axiom events", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    delete process.env.VERCEL_GIT_COMMIT_SHA;
+    delete process.env.APP_VERSION;
+    delete process.env.npm_package_version;
+    delete process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA;
+    process.env.NEXT_PUBLIC_RELEASE_SHA = "public-release-sha";
+    process.env.NEXT_PUBLIC_APP_VERSION = "9.9.9";
+
+    try {
+      await reportError({
+        source: "useVideoCall.test",
+        error: new Error("client failed"),
+        message: "client failed",
+        requestId: "req-browser-public",
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("/api/observability/client");
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      expect(body).toMatchObject({
+        requestId: "req-browser-public",
+        releaseSha: "public-release-sha",
+        $app_version: "9.9.9",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("attaches the same correlation fields to Axiom log events", async () => {

@@ -4,7 +4,7 @@ import {
   dispatchPostHogAlertSignal,
   type PostHogAlertSignal,
 } from "./posthog-alerts";
-import { DigestBatcher } from "./digest";
+import { addDigestItem, DigestBatcher } from "./digest";
 
 const productionBase: PostHogAlertSignal = {
   environment: "production",
@@ -230,5 +230,34 @@ describe("PostHog alert policy", () => {
     expect(second.entries[0].count).toBe(2);
     expect(second.message).toContain("2×");
     expect(batcher.flush()).toHaveLength(1);
+  });
+
+  it("trims padded digest keys before lookup so repeated items share one group", () => {
+    let entries = addDigestItem(
+      [],
+      {
+        groupKey: "  posthog:checkout_error:prod_42:ws_42:issue_42  ",
+        event: "  posthog.digest.checkout_error  ",
+        occurredAt: 1_000,
+      },
+      1_000
+    );
+    entries = addDigestItem(
+      entries,
+      {
+        groupKey: "posthog:checkout_error:prod_42:ws_42:issue_42",
+        event: "posthog.digest.checkout_error",
+        occurredAt: 2_000,
+      },
+      2_000
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      groupKey: "posthog:checkout_error:prod_42:ws_42:issue_42",
+      event: "posthog.digest.checkout_error",
+      count: 2,
+      firstSeenAt: 1_000,
+      lastSeenAt: 2_000,
+    });
   });
 });

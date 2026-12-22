@@ -58,12 +58,21 @@ describe("Axiom infra log/trace alerts", () => {
       "I3",
     ]);
     for (const monitor of result.monitors) {
-      expect(monitor.aplQuery).toContain("requestId");
+      expect(monitor.aplQuery).toContain("requestIds = make_list(requestId, 5)");
       expect(monitor.aplQuery).toContain("releaseSha");
       expect(monitor.aplQuery).toContain("$app_version");
+      expect(monitor.aplQuery).not.toMatch(
+        /summarize errors = count\(\) by [^|]*\brequestId\b/
+      );
       expect(monitor.notifierIds).toEqual(["M4xrzemJqn90Vk72qP"]);
       expect(JSON.stringify(monitor)).not.toMatch(/xa[ta]_|Bearer|token/i);
     }
+    expect(result.monitors[0].aplQuery).toContain(
+      "by source, releaseSha, ['$app_version']"
+    );
+    expect(result.monitors[1].aplQuery).toContain(
+      "releaseSha, ['$app_version'] | where errors >= 3"
+    );
     expect(result.monitors[0].aplQuery).toContain("mentorships-staging");
     expect(result.monitors[2].aplQuery).toContain(
       "mentorships-staging-traces"

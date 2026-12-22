@@ -67,7 +67,16 @@ export function initPostHog(): PostHogClient | null {
       });
     }
 
-    const identity = resolveReleaseIdentity();
+    // Next.js inlines direct public env member access in browser bundles; an
+    // aliased process.env object would leave these as "unknown" client-side.
+    const publicReleaseSha =
+      process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA ??
+      process.env.NEXT_PUBLIC_RELEASE_SHA;
+    const publicAppVersion = process.env.NEXT_PUBLIC_APP_VERSION;
+    const identity = resolveReleaseIdentity({
+      publicReleaseSha,
+      publicAppVersion,
+    });
     const correlation = {
       requestId: "client-session",
       ...identity,

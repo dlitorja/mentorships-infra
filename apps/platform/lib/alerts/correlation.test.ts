@@ -47,6 +47,45 @@ describe("shared PostHog/Axiom correlation", () => {
     expect(context.appVersion).toBe("deadbeef");
   });
 
+  it("uses explicitly read public release values when server env is absent", () => {
+    const identity = resolveReleaseIdentity(
+      { publicReleaseSha: "public-release-sha", publicAppVersion: "9.9.9" },
+      {}
+    );
+    expect(identity).toEqual({
+      releaseSha: "public-release-sha",
+      appVersion: "9.9.9",
+    });
+
+    const props = toPostHogCorrelationProperties(
+      resolveCorrelation(
+        {
+          requestId: "req-public",
+          publicReleaseSha: "public-release-sha",
+          publicAppVersion: "9.9.9",
+        },
+        {}
+      )
+    );
+    expect(props).toEqual({
+      requestId: "req-public",
+      releaseSha: "public-release-sha",
+      $app_version: "9.9.9",
+    });
+  });
+
+  it("keeps server release SHA precedence over public fallback values", () => {
+    expect(
+      resolveReleaseIdentity(
+        { publicReleaseSha: "public-release-sha", publicAppVersion: "9.9.9" },
+        { VERCEL_GIT_COMMIT_SHA: "server-release-sha", APP_VERSION: "1.0.0" }
+      )
+    ).toEqual({
+      releaseSha: "server-release-sha",
+      appVersion: "1.0.0",
+    });
+  });
+
   it("rejects placeholder/invalid correlation values instead of emitting them", () => {
     const identity = resolveReleaseIdentity(
       { appVersion: "[SENSITIVE]", releaseSha: "<sha>" },

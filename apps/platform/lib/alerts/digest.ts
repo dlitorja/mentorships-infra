@@ -27,10 +27,6 @@ const SAFE_TOKEN = /^[A-Za-z0-9_.:-]{1,160}$/;
 const MAX_DIGEST_GROUPS = 50;
 const MAX_DIGEST_CHARS = 1900;
 
-function isSafeToken(value: unknown): value is string {
-  return typeof value === "string" && SAFE_TOKEN.test(value.trim());
-}
-
 function clampTimestamp(value: number, fallback: number): number {
   if (!Number.isFinite(value) || value < 0) return fallback;
   return Math.floor(value);
@@ -42,13 +38,16 @@ export function addDigestItem(
   item: DigestItemInput,
   now: number
 ): DigestEntry[] {
-  if (!isSafeToken(item.groupKey) || !isSafeToken(item.event)) {
+  const groupKey =
+    typeof item.groupKey === "string" ? item.groupKey.trim() : "";
+  const event = typeof item.event === "string" ? item.event.trim() : "";
+  if (!SAFE_TOKEN.test(groupKey) || !SAFE_TOKEN.test(event)) {
     return [...entries];
   }
   const occurredAt = clampTimestamp(item.occurredAt, now);
   const severity = item.severity === "info" ? "info" : "warning";
   const existingIndex = entries.findIndex(
-    (entry) => entry.groupKey === item.groupKey && entry.event === item.event
+    (entry) => entry.groupKey === groupKey && entry.event === event
   );
   if (existingIndex >= 0) {
     const existing = entries[existingIndex];
@@ -62,8 +61,8 @@ export function addDigestItem(
     return next;
   }
   const nextEntry: DigestEntry = {
-    groupKey: item.groupKey.trim(),
-    event: item.event.trim(),
+    groupKey,
+    event,
     count: 1,
     firstSeenAt: occurredAt,
     lastSeenAt: occurredAt,

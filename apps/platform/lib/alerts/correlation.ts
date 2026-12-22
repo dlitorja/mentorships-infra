@@ -25,6 +25,13 @@ export type CorrelationInput = {
   requestId?: unknown;
   releaseSha?: unknown;
   appVersion?: unknown;
+  /**
+   * Values read directly from `process.env.NEXT_PUBLIC_*` in browser call
+   * sites. Next.js only inlines direct member expressions, not an aliased
+   * `env` object, so browser callers must pass these explicitly.
+   */
+  publicReleaseSha?: unknown;
+  publicAppVersion?: unknown;
   headers?: Headers | Record<string, string | string[] | undefined> | null;
 };
 
@@ -74,14 +81,18 @@ export function normalizeRequestId(value: unknown): string | null {
 }
 
 export function resolveReleaseIdentity(
-  input: Pick<CorrelationInput, "releaseSha" | "appVersion"> = {},
+  input: Pick<
+    CorrelationInput,
+    "releaseSha" | "appVersion" | "publicReleaseSha" | "publicAppVersion"
+  > = {},
   env: CorrelationEnv = process.env
 ): { releaseSha: string; appVersion: string } {
   const releaseSha =
     clean(input.releaseSha) ??
     clean(env.VERCEL_GIT_COMMIT_SHA) ??
-    clean(env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA) ??
     clean(env.RELEASE_SHA) ??
+    clean(input.publicReleaseSha) ??
+    clean(env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA) ??
     clean(env.NEXT_PUBLIC_RELEASE_SHA) ??
     "unknown";
 
@@ -89,6 +100,7 @@ export function resolveReleaseIdentity(
     clean(input.appVersion) ??
     clean(env.NEXT_PUBLIC_APP_VERSION) ??
     clean(env.APP_VERSION) ??
+    clean(input.publicAppVersion) ??
     clean(env.npm_package_version) ??
     releaseSha;
 
