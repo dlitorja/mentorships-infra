@@ -53,6 +53,14 @@ export type NeetoAvailabilityPayload = {
   overrides?: NeetoAvailabilityOverride[];
 };
 
+/**
+ * Link-settings payload for PATCH /meetings/{sid}. Deliberately excludes
+ * `cancellation_lead_time` / `rescheduling_lead_time`: vendor confirms those
+ * fields exist in the NeetoCal app/template now but API support comes later,
+ * and the NeetoCal API bypasses cutoff regardless. The 12h cutoff is
+ * configured on the template (`template_id`) for UI behavior and enforced by
+ * Huckleberry before any cancel/reschedule API call.
+ */
 export type NeetoLinkSettingsPayload = {
   duration?: number;
   before_buffer_time?: number;
@@ -75,9 +83,10 @@ export type NeetoLinkSettingsPayload = {
  * of being omitted.
  *
  * cancellation_lead_time / rescheduling_lead_time exist in the NeetoCal app
- * and template now but are not writable through the external API yet; the
- * 12-hour Huckleberry cutoff must be enforced before API calls (owned by the
- * separate cutoff lane).
+ * and template now but are not writable through the external API yet; they
+ * are configured on the template via `buildTemplateCutoffConfiguration` /
+ * `getNeetoCalTemplateCutoffConfig` and the 12-hour Huckleberry cutoff is
+ * enforced before API calls (merged via PR #1340).
  */
 export const NEETOCAL_LINK_SETTING_DEFAULTS = Object.freeze({
   duration: 60,

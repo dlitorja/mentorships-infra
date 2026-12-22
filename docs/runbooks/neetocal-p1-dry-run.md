@@ -84,6 +84,42 @@ Verified in code/docs (fixtures/tests) vs still requiring vendor confirmation:
 | Calendar response | Schema enum `neetoCalendarProvider` (`google`/`outlook`/`icloud`/`none`); plan §2.6 allows inferred connection status if no endpoint; docs note iCloud uses app-specific password + polling and revokes on Apple ID password change | Actual calendar-preferences/connection response shape; connected-provider/busy-calendar fields; multiple calendars per provider; disconnected behavior |
 | Timezone | Mappers pass `time_zone` through unchanged (IANA string), convert `HH:MM` → 12-hour vendor times, expand date-only blocked ranges in UTC; P0 T9 reported PASS by coordinator but not in repo docs | Vendor acceptance of IANA zones (DST + half-hour zones), date-override interpretation timezone, DST-day lead/buffer behavior; add measured T9 evidence to §7 |
 
+### Vendor answers recorded 2026-12-21 (Sagar Anadkat)
+
+These answers are authoritative for the P1/N3 design; no live vendor provisioning or
+API calls are implied by recording them here.
+
+- **Cutoff/template fields:** `cancellation_lead_time` and `rescheduling_lead_time`
+  exist in the NeetoCal app/template now; API support comes later. `template_id`
+  propagates template settings. After cutoff the student cannot cancel/reschedule in
+  the NeetoCal UI, but the **NeetoCal API bypasses cutoff** — Huckleberry must keep
+  enforcing the 12h cutoff before every cancel/reschedule API call. Template target:
+  720 minutes for both fields (`getNeetoCalTemplateCutoffConfig` in `config.ts` /
+  `buildNeetoCalTemplateCutoffConfig` in `session-change-cutoff.ts`).
+- **Vendor emails/invites (accepted 2026-12-22):** Disable NeetoCal confirmation,
+  rescheduled, and cancelled emails; Huckleberry/Resend remains the authoritative booking
+  confirmation owner and its confirmation email **must contain the join link**. The
+  **Google Calendar student invite cannot be disabled** by the vendor; it is unavoidable
+  and **remains only as the calendar hold — not an authoritative confirmation**. Students
+  and instructors rely on the Huckleberry confirmation for the join link and must not
+  treat the Google Calendar invite as authoritative. Policy metadata lives in
+  `apps/platform/lib/neetocal/email-suppression.ts`; no vendor API/email behavior changes
+  or sends are implied. Do not describe the Google invite as disableable.
+- **Google OAuth/calendar connection:** Google OAuth is hosted by NeetoCal, which never
+  returns or stores Google tokens to Huckleberry. A broken calendar connection emails
+  the instructor. An empty `available_calendars` list means **not connected**; calendar
+  preferences are `override_calendars` / `event_add_calendar_ids` and
+  `override_conflict_check_calendars` / `conflict_check_calendar_ids`; busy statuses
+  are `busy` / `oof`.
+- **Webhooks:** Retries span roughly 5 hours, deliveries are unordered, and there is no
+  event ID; fetch the booking's latest state and dedupe the same raw body.
+- **Provisioning:** No idempotency keys — use a deterministic slug and check existing
+  instructor/availability before retrying. Provisioning defaults: duration 60,
+  `after_buffer_time` 15, `lead_time` 1440,
+  `schedulable_range_type: "number_of_days_into_the_future"`,
+  `number_of_schedulable_days_into_the_future` 30, and set the template. No production
+  provisioning/rollout without Dee approval.
+
 ## Google-side readiness checklist (throwaway instructor identity/calendar)
 
 Executable by Dee/admin in the staging NeetoCal workspace only — no accounts

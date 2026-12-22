@@ -23,9 +23,13 @@ creating or editing any session.
   Interim calendar connection status: empty `available_calendars` means **not
   connected**; non-empty means connected. NeetoCal emails the instructor when a
   connection breaks.
-- Vendor confirmation/rescheduled/cancelled emails must be disabled (Huckleberry/Resend
-  owns booking emails); the Google Calendar student invite cannot be disabled by the
-  vendor — duplicate-invite decision is flagged for Dee/coordinator.
+- Vendor confirmation/rescheduled/cancelled emails stay disabled; Huckleberry/Resend is
+  the authoritative booking confirmation owner and its confirmation email must contain the
+  join link. The unavoidable Google Calendar student invite cannot be disabled by the
+  vendor and remains only as the calendar hold — **not authoritative**; students and
+  instructors rely on the Huckleberry confirmation for the join link and must not treat
+  the Google Calendar invite as authoritative (accepted 2026-12-22, Dee). No vendor
+  API/email behavior changes or sends are implied.
 
 ## Hosts
 

@@ -17,6 +17,7 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 import { tasks } from "@trigger.dev/sdk";
 import { reportError } from "@/lib/observability";
 import { withRetries } from "@/lib/utils";
+import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
 
 const createSchema = z.object({
   instructorId: z.string().min(1),
@@ -116,6 +117,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const { instructorId, start, end, timezone, studentEmail, studentName, suppressNotifications } = parsed.data;
+    const calendarAttendeeEmail = sessionEmail ?? studentEmail ?? "";
+    const calendarAttendeeAllowed =
+      Boolean(calendarAttendeeEmail) &&
+      shouldSendHuckleberryEmail(calendarAttendeeEmail);
+    const calendarSendUpdates = calendarAttendeeAllowed ? "all" : "none";
     const startUtc = new Date(start).getTime();
     const endUtc = new Date(end).getTime();
     if (!Number.isFinite(startUtc) || !Number.isFinite(endUtc) || endUtc <= startUtc) {
@@ -229,14 +235,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     try {
       const insert = await calendar.events.insert({
         calendarId: eventCalendarId,
-        sendUpdates: "all",
+        sendUpdates: calendarSendUpdates,
         requestBody: {
           summary: `Session with ${studentName}`,
           description: descriptionLines.join("\n"),
           location: instructor.discordVoiceChannelUrl || undefined,
           start: { dateTime: new Date(startUtc).toISOString(), timeZone: timezone },
           end: { dateTime: new Date(endUtc).toISOString(), timeZone: timezone },
-          attendees: [{ email: sessionEmail ?? studentEmail }],
+          attendees: calendarAttendeeAllowed
+            ? [{ email: calendarAttendeeEmail }]
+            : undefined,
           extendedProperties: { private: { idempotencyKey } },
         },
       });
@@ -272,19 +280,29 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       confirmed = confirmResult.booking;
       didConfirm = true;
       if (!suppressNotifications) {
-        // Trigger notifications task (student + instructor) when not suppressed
-        try {
-          await tasks.trigger("booking-notifications", {
-            studentEmail: confirmed.studentEmail,
-            studentName: confirmed.studentName,
-            instructorEmail: instructor.email || null,
-            instructorName: instructor.name || null,
-            scheduledAtUtc: confirmed.startUtc,
-            studentTimeZone: timezone,
-            instructorTimeZone: instructor.timeZone || null,
-          });
-        } catch (e) {
-          console.error("Failed to trigger booking-notifications task:", e);
+        // Trigger notifications task (student + instructor) when not suppressed.
+        // Huckleberry email suppression fallback is default-off and gates each
+        // recipient before enqueueing/sending; never pass disallowed addresses.
+        const studentEmailAllowed =
+          typeof confirmed.studentEmail === "string" &&
+          shouldSendHuckleberryEmail(confirmed.studentEmail);
+        const instructorEmailAllowed =
+          typeof instructor.email === "string" &&
+          shouldSendHuckleberryEmail(instructor.email);
+        if (studentEmailAllowed || instructorEmailAllowed) {
+          try {
+            await tasks.trigger("booking-notifications", {
+              studentEmail: studentEmailAllowed ? confirmed.studentEmail : "",
+              studentName: confirmed.studentName,
+              instructorEmail: instructorEmailAllowed ? instructor.email : null,
+              instructorName: instructor.name || null,
+              scheduledAtUtc: confirmed.startUtc,
+              studentTimeZone: timezone,
+              instructorTimeZone: instructor.timeZone || null,
+            });
+          } catch (e) {
+            console.error("Failed to trigger booking-notifications task:", e);
+          }
         }
       }
       return NextResponse.json({ success: true, booking: confirmed });
@@ -323,7 +341,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
                 calendar.events.delete({
                   calendarId: eventCalendarId,
                   eventId: eventIdToDelete,
-                  sendUpdates: "all",
+                  sendUpdates: calendarSendUpdates,
                 }),
               3,
               250

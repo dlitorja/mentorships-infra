@@ -10,6 +10,7 @@ import {
   buildMeetingFromTemplatePayload,
   buildProvisioningRetryPlan,
   buildTeamMemberInvitePayload,
+  buildTemplateCutoffConfiguration,
   executeInstructorProvisioningScaffold,
 } from "./provisioning";
 
@@ -52,6 +53,29 @@ describe("P1 provisioning scaffold", () => {
     expect(
       buildMeetingFromTemplatePayload({ hostEmail: "instructor@example.com" })
     ).toMatchObject({ template_id: "tpl_staging" });
+  });
+
+  it("propagates template_id and maps the template 12h cutoff config", () => {
+    expect(
+      buildMeetingFromTemplatePayload({
+        hostEmail: "instructor@example.com",
+        templateId: "tpl_staging",
+        displayName: "Staging Instructor",
+      })
+    ).toEqual({
+      template_id: "tpl_staging",
+      hosts: ["instructor@example.com"],
+      slug: buildDeterministicInstructorSlug({
+        email: "instructor@example.com",
+      }),
+      name: "Staging Instructor",
+    });
+    expect(buildTemplateCutoffConfiguration({ templateId: "tpl_staging" })).toEqual({
+      template_id: "tpl_staging",
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+    });
+    expect(() => buildTemplateCutoffConfiguration({})).toThrow(/template id/i);
   });
 
   it("builds a deterministic provisioning plan with availability overrides", () => {

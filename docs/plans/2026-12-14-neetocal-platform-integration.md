@@ -44,12 +44,20 @@ lifts the freeze for the files listed in §3.
   and retry behavior, webhook retry/ordering/event-id behavior, and vendor email/calendar-invite
   policy. See **§1.2 Vendor answers (2026-12-21)** and the inline updates in §2, §5–§7, §9,
   §11, and §13.
+- **2026-12-22:** Dee accepted the duplicate Google Calendar student invite decision (policy
+  wording/metadata/tests/docs only; no vendor API/email changes or sends): the Google invite
+  is unavoidable and remains only as the calendar hold, **not authoritative**; NeetoCal
+  confirmation/rescheduled/cancelled emails stay disabled; Huckleberry/Resend booking
+  confirmation is authoritative and must contain the join link; students/instructors rely on
+  the Huckleberry confirmation for the join link and must not treat the Google Calendar
+  invite as authoritative. PR #1340 merged to staging (`ca92c6a4`) and PR #1341 updated by
+  normal merge.
 
 ### 1.2 Vendor answers (Sagar Anadkat, 2026-12-21) — authoritative updates
 
 Labels below distinguish **implemented/tested** in PR #1341 (staging-only) from
-**design-only/future** and **flagged decisions** for Dee/coordinator. No production
-provisioning, live vendor calls, token storage, or rollout was performed.
+**design-only/future** and **accepted decisions**. No production provisioning,
+live vendor calls, token storage, or rollout was performed.
 
 1. **Google OAuth / connection status — implemented/tested status logic; design no token
    custody.** Google OAuth is hosted by NeetoCal; NeetoCal never returns or stores Google
@@ -76,7 +84,8 @@ provisioning, live vendor calls, token storage, or rollout was performed.
    the NeetoCal app/template now but are **not yet writable through the external API**.
    NeetoCal UI enforces the cutoff for students, but API calls bypass it, so Huckleberry
    must enforce the 12-hour cutoff **before** any API cancel/reschedule call (cutoff/email
-   implementation is owned by the separate PR #1340 lane; not implemented here).
+   implementation merged via PR #1340 to staging `ca92c6a4`; PR #1341 keeps the provisioning
+   defaults/template/cutoff-config integration coherent on merge).
 4. **Provisioning retries / no idempotency keys — implemented/tested pure helper; no live
    provisioning.** NeetoCal provisioning has no idempotency keys. Use a deterministic,
    URL-safe slug derived from the explicit slug or instructor email
@@ -97,16 +106,19 @@ provisioning, live vendor calls, token storage, or rollout was performed.
    P4 reconciliation must fetch the latest vendor booking state (`GET /bookings/{sid}`) and
    apply idempotently against the existing Convex session. Current N2 guardrail remains
    ledger-only (no session/booking writes); raw payload 30-day retention/purge unchanged.
-6. **Vendor emails / duplicate invite — design-only / FLAGGED DECISION.** Disable NeetoCal
-   confirmation, rescheduled, and cancelled emails; Huckleberry/Resend owns all booking
-   emails. Exact vendor API field names for those three email toggles were not provided;
-   configure/verify in the NeetoCal app/template and do not invent undocumented API fields
-   (Step 77 already observed `is_email_reminders_enabled` does not reliably PATCH). The
-   Google Calendar **student invite cannot be disabled by NeetoCal**, so the student would
-   receive both the Google calendar invite and Huckleberry's confirmation email.
-   **Flagged for Dee/coordinator:** decide whether to accept this duplicate invitation +
-   confirmation email behavior or change the flow; no code/email behavior change is made in
-   this PR (cutoff/email implementation is owned by the separate #1340 lane).
+6. **Vendor emails / duplicate Google Calendar invite — ACCEPTED 2026-12-22 (Dee);
+   wording/policy metadata/tests/docs only; no vendor API/email behavior changes or sends.**
+   Disable NeetoCal confirmation, rescheduled, and cancelled emails; Huckleberry/Resend is
+   the authoritative booking confirmation owner and its confirmation email **must contain
+   the join link**. Exact vendor API field names for those three email toggles were not
+   provided; configure/verify in the NeetoCal app/template and do not invent undocumented
+   API fields (Step 77 already observed `is_email_reminders_enabled` does not reliably
+   PATCH). The Google Calendar **student invite cannot be disabled by NeetoCal**; it is
+   unavoidable and **remains only as the calendar hold**. It is **not** an authoritative
+   confirmation. Students and instructors rely on the Huckleberry/Resend confirmation for
+   the join link and must not treat the Google Calendar invite as authoritative. The
+   accepted policy metadata lives in `apps/platform/lib/neetocal/email-suppression.ts` and
+   its tests; cutoffs/email suppression are implemented in merged PR #1340.
 7. **Production stance.** No production provisioning/rollout without explicit Dee approval;
    PR #1341 remains staging-only, open, and unmerged. No credentials/secrets/tokens retrieved
    or stored; no live vendor/Convex/staging data calls or writes.
@@ -132,13 +144,16 @@ provisioning, live vendor calls, token storage, or rollout was performed.
   `scripts/neetocal-webhook-smoke.mjs` + runbook for the HUC-209 staging checks. No vendor
   calls and no session writes. Checks: 5 Convex admin tests, platform typecheck, platform
   lint (0 errors; pre-existing warnings only).
-- **PR #1341 — N2-A quarantine/mapping guardrails + 2026-12-21 vendor answers:** open
-  staging-only PR (base `staging`, unmerged). Adds deterministic quarantine/mapping
-  guardrails, admin manual map existing-session-only + audit, canonical webhook
-  `payloadFingerprint` dedupe, calendar connection status from `available_calendars`,
-  calendar-preferences/busy helpers, provisioning defaults/template defaults/deterministic
-  slug + retry duplicate-check, and vendor-answer design updates (§1.2). No live vendor
-  provisioning/webhook calls or production rollout.
+- **PR #1341 — N2-A quarantine/mapping guardrails + 2026-12-21 vendor answers + 2026-12-22
+  accepted duplicate-invite policy:** open staging-only PR (base `staging`, unmerged;
+  updated by normal merge with `origin/staging` including PR #1340 `ca92c6a4`). Adds
+  deterministic quarantine/mapping guardrails, admin manual map existing-session-only +
+  audit, canonical webhook `payloadFingerprint` dedupe, calendar connection status from
+  `available_calendars`, calendar-preferences/busy helpers, provisioning
+  defaults/template defaults/deterministic slug + retry duplicate-check (coexisting with
+  #1340 cutoff/email suppression), vendor-answer design updates (§1.2), and the accepted
+  duplicate Google Calendar invite decision metadata/wording/tests (§1.2 #6). No live
+  vendor provisioning/webhook calls/emails or production rollout.
 
 ---
 
@@ -214,11 +229,12 @@ silent drift from B2.
    student with a "pick another time" state.
 6. On 5xx/timeout: keep the Convex session with `calendarSyncStatus: "failed"` and retry.
    This is the safe failure direction — a missing invite, not a phantom session.
-7. NeetoCal sends the calendar invite. Our booking confirmation email is sent by us.
-   NeetoCal confirmation/rescheduled/cancelled emails must be disabled (configuration/verify;
-   exact API field names unconfirmed); the Google Calendar student invite cannot be disabled
-   by the vendor — duplicate invitation vs Huckleberry confirmation email is flagged for
-   Dee/coordinator decision (§1.2 #6).
+7. NeetoCal sends the calendar invite. Our Huckleberry/Resend booking confirmation is
+   authoritative and must contain the join link. NeetoCal confirmation/rescheduled/cancelled
+   emails stay disabled (configuration/verify; exact API field names unconfirmed). The
+   unavoidable Google Calendar student invite remains only as the calendar hold and is not
+   authoritative; students/instructors rely on the Huckleberry confirmation for the join
+   link and must not treat the Google invite as authoritative (accepted 2026-12-22, §1.2 #6).
 
 ### 2.3 Reschedule / cancel
 
@@ -451,7 +467,11 @@ in shadow with fixtures only; live projection needs the account.
 
 - **`/calendar`**: pack card (`3 of 4 remaining`, access review), our slot picker, upcoming
   sessions. Availability now reflects Google + Outlook + iCloud through NeetoCal.
-- Booking confirmation is **ours**; the calendar invite comes from NeetoCal.
+- Huckleberry/Resend booking confirmation is **authoritative and must contain the join
+  link**. The unavoidable Google Calendar student invite remains only as the calendar hold
+  and is **not authoritative**; rely on the Huckleberry confirmation for the join link and
+  do not treat the Google Calendar invite as authoritative. NeetoCal client emails stay
+  disabled (accepted 2026-12-22).
 - If the vendor is down: show "We couldn't load availability — retry" and keep already
   booked sessions visible. Never hide the session list behind the vendor.
 - `/sessions`: list stays; add `N of M` + access review.
@@ -647,7 +667,7 @@ Keep the pack bookable past the date; do not label it expired.
 | R2 | **Webhook payload / correlation id unknown; retries ~5h, unordered, no event ID.** | High | Dedupe raw body hash + canonical `payloadFingerprint`; map by stored `neetoBookingSid`; quarantine unknown; fetch latest booking state (`GET /bookings/{sid}`) before applying state; never trust event order/age; reconcile periodically |
 | R3 | **Slot conflict at the vendor.** Convex accepted, vendor says taken. | Medium | `POST` without `override_availability`; on 409/422 soft-delete session and return 409; UI reopens picker |
 | R4 | **Availability drift.** Our forms and NeetoCal disagree. | Medium | Push on save + nightly reconcile; alert; Convex rules also enforced at booking time |
-| R5 | **Duplicate emails / invites.** Vendor confirmation/rescheduled/cancelled emails and Google student calendar invite. | Medium | Disable NeetoCal confirmation/rescheduled/cancelled emails (verify app/template field names); Huckleberry/Resend keeps our emails; **Google student invite cannot be disabled — flagged Dee/coordinator decision** on duplicate invite + confirmation email; count emails in staging |
+| R5 | **Duplicate emails / invites.** Vendor confirmation/rescheduled/cancelled emails and unavoidable Google student calendar invite. | Medium | NeetoCal confirmation/rescheduled/cancelled emails stay disabled (verify app/template field names); Huckleberry/Resend booking confirmation is authoritative and must contain the join link; **accepted 2026-12-22 (Dee):** Google student invite remains only as the calendar hold, not authoritative; students/instructors rely on Huckleberry confirmation for the join link; count emails in staging |
 | R6 | **Reschedule duplicates the event.** | Medium | Spike T3; use `PATCH /bookings/{sid}`; verify the event moves, not copies |
 | R7 | **Second login for instructors.** | Medium | Provision team members, branded invite, readiness checklist, admin can re-send |
 | R8 | **Public availability route hammering the vendor.** | Medium | 60 s cache, rate-limit, prefer authenticated `/calendar`; checkout preview cached |
@@ -707,10 +727,12 @@ Record T1–T10 in the evaluation doc's §7 Progress Log before P1 writes.
 2. **Completion authority:** should `meeting_ended` auto-complete via the Convex mutation, or
    only prompt the instructor? (Recommendation: prompt first; auto-complete behind a flag.)
 3. **No-show accounting:** default no decrement until an instructor/admin marks it.
-4. **Booking email:** ours remain primary; vendor confirmed (2026-12-21) to disable NeetoCal
-   confirmation/rescheduled/cancelled emails. **Flagged decision:** Google Calendar student
-   invite cannot be disabled by the vendor — decide whether to accept duplicate Google
-   invite + Huckleberry confirmation email or change the flow (§1.2 #6).
+4. **Booking email:** Huckleberry/Resend remains authoritative and its confirmation must
+   contain the join link; NeetoCal confirmation/rescheduled/cancelled emails stay disabled.
+   **Accepted 2026-12-22 (Dee):** the unavoidable Google Calendar student invite remains
+   only as the calendar hold and is not authoritative; students/instructors rely on the
+   Huckleberry confirmation for the join link and must not treat the Google invite as
+   authoritative (§1.2 #6).
 5. **Availability editor:** ours remains the editor (B2); NeetoCal's editor is the B1 escape
    hatch. If an instructor edits there, reconcile/alert rather than silently overwrite.
 6. **Vendor booking limits:** use only as a secondary abuse guard; never as the pack gate.

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { getNeetoCalTemplateId } from "./config";
 import { isNeetoCalSyncEnabled } from "./flags";
+import { buildNeetoCalTemplateCutoffConfig } from "./session-change-cutoff";
 import {
   NEETOCAL_LINK_SETTING_DEFAULTS,
   mapInstructorToAvailabilityPayload,
@@ -51,7 +52,9 @@ export type NeetoCalTemplateDefaults = {
 /**
  * Vendor-confirmed template defaults (Sagar Anadkat, 2026-12-21). Apply the
  * same values to the meeting template because template_id propagates to new
- * links.
+ * links. Pair these with `buildTemplateCutoffConfiguration` for the template's
+ * 12h cancellation/rescheduling lead-time fields; API enforcement remains a
+ * Huckleberry-side cutoff gate before vendor calls.
  */
 export const NEETOCAL_TEMPLATE_DEFAULTS: NeetoCalTemplateDefaults =
   Object.freeze({
@@ -63,6 +66,18 @@ export const NEETOCAL_TEMPLATE_DEFAULTS: NeetoCalTemplateDefaults =
     number_of_schedulable_days_into_the_future:
       NEETOCAL_LINK_SETTING_DEFAULTS.number_of_schedulable_days_into_the_future,
   });
+
+/**
+ * Operator/template configuration target for the NeetoCal 12h free-change
+ * cutoff. `template_id` propagates these template fields to links/meetings.
+ * Not part of the API payload yet (vendor API support comes later; API
+ * bypasses cutoff, so Huckleberry still enforces the gate before API calls).
+ */
+export function buildTemplateCutoffConfiguration(args: {
+  templateId?: string | null;
+}): ReturnType<typeof buildNeetoCalTemplateCutoffConfig> {
+  return buildNeetoCalTemplateCutoffConfig(requireTemplateId(args.templateId));
+}
 
 export type InstructorProvisioningInput = {
   /** Explicitly supplied by an operator once the TBD staging instructor exists. */
@@ -194,6 +209,9 @@ export function buildMeetingFromTemplatePayload(args: {
     displayName,
   });
 
+  // `template_id` is the propagation mechanism for template-owned settings
+  // (including cutoff fields and disabled vendor emails). Do not inline
+  // template-only fields in this create payload while API support is pending.
   return {
     template_id: templateId,
     hosts: [hostEmail],
