@@ -1,5 +1,6 @@
 import { getNeetoCalTemplateId } from "./config";
 import { isNeetoCalSyncEnabled } from "./flags";
+import { buildNeetoCalTemplateCutoffConfig } from "./session-change-cutoff";
 import {
   mapInstructorToAvailabilityPayload,
   mapSchedulingSettingsToLinkSettings,
@@ -37,6 +38,18 @@ export type MeetingFromTemplatePayload = {
   slug: string;
   name: string;
 };
+
+/**
+ * Operator/template configuration target for the NeetoCal 12h free-change
+ * cutoff. `template_id` propagates these template fields to links/meetings.
+ * Not part of the API payload yet (vendor API support comes later; API
+ * bypasses cutoff, so Huckleberry still enforces the gate before API calls).
+ */
+export function buildTemplateCutoffConfiguration(args: {
+  templateId?: string | null;
+}): ReturnType<typeof buildNeetoCalTemplateCutoffConfig> {
+  return buildNeetoCalTemplateCutoffConfig(requireTemplateId(args.templateId));
+}
 
 export type InstructorProvisioningInput = {
   /** Explicitly supplied by an operator once the TBD staging instructor exists. */
@@ -106,6 +119,9 @@ export function buildMeetingFromTemplatePayload(args: {
   const displayName = (args.displayName ?? "").trim() || hostEmail.split("@")[0] || "Instructor";
   const slug = ((args.slug ?? "").trim() || slugify(displayName) || "instructor").slice(0, 80);
 
+  // `template_id` is the propagation mechanism for template-owned settings
+  // (including cutoff fields and disabled vendor emails). Do not inline
+  // template-only fields in this create payload while API support is pending.
   return {
     template_id: templateId,
     hosts: [hostEmail],

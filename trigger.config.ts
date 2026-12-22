@@ -9,6 +9,7 @@ import { normalizeBaseUrl } from "./packages/emails/src/base-url";
 import { resolveAxiomLogExportSettings } from "./src/axiom-log-export";
 import { recordingHealthFfmpegExtensions } from "./src/recording-health-ffmpeg-config";
 import { collectWorkspaceScopedB2Env } from "./src/trigger-scoped-b2-env";
+import { collectNeetoCalEmailSuppressionTriggerEnv } from "./src/trigger-neetocal-email-suppression-env";
 
 /**
  * Trigger.dev run logs (including scheduled task output) are not visible in
@@ -253,6 +254,18 @@ export default defineConfig({
             process.env.WORKSPACE_STORAGE_BUCKET_ENDPOINT
           );
         }
+        // NeetoCal N3-A email/invite suppression fallback. OPT-IN for the same
+        // reason as bucket config: a local .env.local must not overwrite the
+        // Trigger dashboard. Set SYNC_NEETOCAL_EMAIL_SUPPRESSION_TO_TRIGGER=1
+        // to carry both the flag and the exact allowlist to workers, keeping
+        // them in lockstep for staging verification or cleanup.
+        const neetoCalSuppression = collectNeetoCalEmailSuppressionTriggerEnv(
+          process.env
+        );
+        for (const warning of neetoCalSuppression.warnings) {
+          console.warn(warning);
+        }
+        emitted.push(...neetoCalSuppression.entries);
         return emitted;
       }),
     ],
