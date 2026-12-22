@@ -55,7 +55,9 @@ jobs:
       - name: Validate selective guard policy tests
         shell: bash
         run: |
-          python3 scripts/check-fast-forward-guard-policy.py
+          # Helper lives under self-protected .github/scripts so selective
+          # promotions cannot modify the policy-test code.
+          python3 .github/scripts/check-fast-forward-guard-policy.py
 
       - name: Note staging-target PR
         if: github.base_ref == 'staging'

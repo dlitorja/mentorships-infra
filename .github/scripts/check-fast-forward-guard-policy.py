@@ -5,6 +5,10 @@ Step 87/Dee approved allowing convex/schema.ts, convex/_generated/**, and
 docs/runbooks/** through the selective-promotion path while retaining all
 other high-risk path denials and the fail-closed caps/linear/patch-id checks.
 
+The policy helper lives under the self-protected `.github/scripts/` tree
+(covered by CODEOWNERS and the `.github/` path denial) so selective
+promotions cannot modify it.
+
 The script extracts the deny_patterns list and the selective-guard Python
 block from the actual workflow file, so tests fail if the workflow and policy
 drift. It performs no network access and makes no repository changes.
@@ -21,7 +25,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "fast-forward-guard.yml"
 
 EXPECTED_DENY_PATTERNS = [
@@ -360,10 +364,10 @@ def main() -> None:
 
     # 3. Workflow YAML syntax and that the workflow runs this policy test.
     results.append(f"workflow YAML syntax: {validate_yaml_syntax()}")
-    assert "python3 scripts/check-fast-forward-guard-policy.py" in text, (
-        "fast-forward-guard workflow must run check-fast-forward-guard-policy.py"
+    assert "python3 .github/scripts/check-fast-forward-guard-policy.py" in text, (
+        "fast-forward-guard workflow must run .github/scripts/check-fast-forward-guard-policy.py"
     )
-    results.append("workflow runs check-fast-forward-guard-policy.py: PASS")
+    results.append("workflow runs .github/scripts/check-fast-forward-guard-policy.py: PASS")
 
     # 4. Full extracted-workflow fixture tests (real git repos, patch-id match).
     allowed_files = {
