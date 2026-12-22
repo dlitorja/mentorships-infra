@@ -60,9 +60,9 @@ CLERK_SECRET_KEY=sk_live_... (or sk_test_... for preview)
 
 ### Step 3: Verify Clerk Configuration
 
-1. **Check environment variables are loaded**:
-   - Visit your deployment: `https://your-app.vercel.app/api/test`
-   - Should show `clerk.configured: true`
+1. **Check the deployment is healthy**:
+   - Visit `https://your-app.vercel.app/api/health`
+   - Should return HTTP 200 with `status: "healthy"`
 
 2. **Test authentication**:
    - Visit: `https://your-app.vercel.app/sign-in`
@@ -137,7 +137,7 @@ Before deploying, ensure:
 - [ ] Using correct keys (live for production, test for preview)
 - [ ] Application has been redeployed after setting environment variables
 - [ ] Browser console shows no Clerk loading errors
-- [ ] `/api/test` endpoint shows `clerk.configured: true`
+- [ ] `/api/health` returns HTTP 200 with `status: "healthy"`
 
 ## Testing After Deployment
 

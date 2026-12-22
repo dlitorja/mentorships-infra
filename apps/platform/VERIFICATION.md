@@ -6,36 +6,26 @@ Since you've added your Clerk and Supabase keys to `.env.local`, let's verify ev
 
 ### 1. Check Environment Variables
 
-Visit the test page to verify all environment variables are loaded:
+Confirm the required Clerk and Supabase variables are configured in `.env.local`, then start the dev server:
 
 ```bash
 # Start the dev server
 cd apps/web
 pnpm dev
-
-# Then visit:
-http://localhost:3000/test
 ```
 
-This page will show you:
-- ✅ Which environment variables are set
-- ✅ Clerk authentication status
-- ✅ Database user sync status
+### 2. Check Health Endpoint
 
-### 2. Test API Endpoint
-
-Check the API test endpoint:
+Check the platform health endpoint:
 
 ```
-http://localhost:3000/api/test
+http://localhost:3000/api/health
 ```
 
 This returns a JSON response showing:
-- Environment variable status
-- Clerk configuration
-- Supabase configuration
-- Database configuration
-- Current auth status
+- Overall health status
+- Environment and deployment identity
+- Configuration-presence booleans (never secret values)
 
 ### 3. Test Authentication Flow
 
@@ -50,13 +40,6 @@ This returns a JSON response showing:
    - Be redirected to `/dashboard`
    - See your user information
    - User should be automatically synced to Supabase
-
-4. **Check the test page again:**
-   ```
-   http://localhost:3000/test
-   ```
-   - Should show "✅ User synced to Supabase"
-   - Should display your user data from the database
 
 ### 4. Verify Database Sync
 
@@ -73,10 +56,10 @@ After signing in, check Supabase to verify the user was created:
 ## Expected Results
 
 ### ✅ All Good If:
-- Test page shows all environment variables as "✅ Set"
+- `/api/health` returns `status: "healthy"`
 - You can sign up/sign in successfully
 - Dashboard loads after authentication
-- Test page shows "✅ User synced to Supabase"
+- New users sync to Supabase without errors
 - User appears in Supabase `users` table
 
 ### ❌ Issues to Check:
