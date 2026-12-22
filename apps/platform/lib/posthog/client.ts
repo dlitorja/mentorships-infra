@@ -1,4 +1,8 @@
 import posthog from "posthog-js";
+import {
+  resolveReleaseIdentity,
+  toPostHogCorrelationProperties,
+} from "../alerts/correlation";
 
 /**
  * One PostHog browser client for the whole app.
@@ -62,6 +66,17 @@ export function initPostHog(): PostHogClient | null {
         person_profiles: "identified_only",
       });
     }
+
+    const identity = resolveReleaseIdentity();
+    const correlation = {
+      requestId: "client-session",
+      ...identity,
+    };
+    const registered = toPostHogCorrelationProperties(correlation);
+    posthog.register({
+      releaseSha: registered.releaseSha,
+      $app_version: registered["$app_version"],
+    });
 
     postHogGlobal()[GLOBAL_KEY] = posthog;
     return posthog;

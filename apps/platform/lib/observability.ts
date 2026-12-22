@@ -1,3 +1,5 @@
+import { resolveCorrelation } from "./alerts/correlation";
+
 export type ObservabilityLevel = "debug" | "info" | "warn" | "error";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [k: string]: JsonValue };
@@ -7,6 +9,9 @@ type ObservabilityEvent = {
   level: ObservabilityLevel;
   timestamp: string;
   source: string;
+  requestId: string;
+  releaseSha: string;
+  "$app_version": string;
   context?: Record<string, JsonValue>;
 };
 
@@ -159,6 +164,9 @@ async function sendToClientEndpoint(event: ObservabilityEvent): Promise<void> {
       message: event.message,
       level: event.level,
       timestamp: event.timestamp,
+      requestId: event.requestId,
+      releaseSha: event.releaseSha,
+      "$app_version": event["$app_version"],
       context: event.context ?? {},
     }),
     signal: timeoutSignal(3000),
@@ -218,10 +226,26 @@ export async function reportError(args: {
   error: unknown;
   message?: string;
   level?: ObservabilityLevel;
+  requestId?: string;
+  releaseSha?: string;
+  appVersion?: string;
   context?: Record<string, unknown>;
 }): Promise<void> {
   const timestamp = new Date().toISOString();
   const level: ObservabilityLevel = args.level ?? "error";
+
+  const correlation = resolveCorrelation({
+    requestId:
+      args.requestId ??
+      (args.context as Record<string, unknown> | undefined)?.requestId,
+    releaseSha:
+      args.releaseSha ??
+      (args.context as Record<string, unknown> | undefined)?.releaseSha,
+    appVersion:
+      args.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.["$app_version"],
+  });
 
   const context: Record<string, JsonValue> = {
     ...errorToContext(args.error),
@@ -233,6 +257,9 @@ export async function reportError(args: {
     message: args.message ?? "Unhandled error",
     level,
     timestamp,
+    requestId: correlation.requestId,
+    releaseSha: correlation.releaseSha,
+    "$app_version": correlation.appVersion,
     context,
   };
 
@@ -255,15 +282,33 @@ export async function reportInfo(args: {
   source: string;
   message: string;
   level?: "info" | "warn";
+  requestId?: string;
+  releaseSha?: string;
+  appVersion?: string;
   context?: Record<string, unknown>;
 }): Promise<void> {
   const timestamp = new Date().toISOString();
+  const correlation = resolveCorrelation({
+    requestId:
+      args.requestId ??
+      (args.context as Record<string, unknown> | undefined)?.requestId,
+    releaseSha:
+      args.releaseSha ??
+      (args.context as Record<string, unknown> | undefined)?.releaseSha,
+    appVersion:
+      args.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.["$app_version"],
+  });
 
   const event: ObservabilityEvent = {
     source: args.source,
     message: args.message,
     level: args.level ?? "info",
     timestamp,
+    requestId: correlation.requestId,
+    releaseSha: correlation.releaseSha,
+    "$app_version": correlation.appVersion,
     context: args.context ? serializeContext(args.context) : undefined,
   };
 

@@ -1,4 +1,8 @@
 import { getPostHogClient } from "./posthog/client";
+import {
+  resolveCorrelation,
+  toPostHogCorrelationProperties,
+} from "./alerts/correlation";
 
 /**
  * Capture an error caught by a React error boundary. `capture_exceptions`
@@ -8,9 +12,20 @@ import { getPostHogClient } from "./posthog/client";
  * Uses the shared client created by `instrumentation-client.ts`; never
  * initializes a second instance.
  */
-export function captureClientException(error: unknown): void {
+export function captureClientException(
+  error: unknown,
+  properties: Record<string, unknown> = {}
+): void {
   try {
-    getPostHogClient()?.captureException(error);
+    const correlation = resolveCorrelation({
+      requestId: properties.requestId,
+      releaseSha: properties.releaseSha,
+      appVersion: properties.appVersion ?? properties["$app_version"],
+    });
+    getPostHogClient()?.captureException(error, {
+      ...properties,
+      ...toPostHogCorrelationProperties(correlation),
+    });
   } catch {
     // Error reporting must never break the fallback UI.
   }
