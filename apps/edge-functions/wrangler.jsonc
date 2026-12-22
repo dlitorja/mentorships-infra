@@ -5,7 +5,17 @@
   "compatibility_date": "2026-08-16",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    "//": "Secrets are set via `wrangler secret put` for each env. Do not commit real values. Required secrets: STRIPE_WEBHOOK_SECRET, INNGEST_EVENT_KEY, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, CONVEX_URL, TURNSTILE_SECRET_KEY, B2_ACCESS_KEY_ID, B2_SECRET_ACCESS_KEY, B2_BUCKET_NAME, CLERK_SECRET_KEY. Optional: B2_REGION, B2_ENDPOINT, INNGEST_APP_ID, PAYPAL_MODE, ALLOWED_ORIGINS, SHARE_CACHE_TTL_SECONDS, SHARE_CACHE_INVALIDATION_KEY, CLERK_SECRET_KEY_PLATFORM. PayPal sandbox route: POST /webhooks/paypal/sandbox verifies against PAYPAL_WEBHOOK_ID_SANDBOX using PAYPAL_CLIENT_ID_SANDBOX / PAYPAL_CLIENT_SECRET_SANDBOX and acknowledges only (never forwards to Inngest/Convex). The live route POST /webhooks/paypal continues to use PAYPAL_MODE, the legacy PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET pair, and PAYPAL_WEBHOOK_ID_LIVE / PAYPAL_WEBHOOK_ID. Set the sandbox pair explicitly on a live deployment; the legacy pair is only a fallback when PAYPAL_MODE=sandbox. Add `routes: [{ pattern: \"<custom-domain>/*\", zone_id: \"<ZONE_ID>\" }]` (top-level) once the Cloudflare zone from PR-9 runbook is created so zone-level WAF / rate-limit rules cover /webhooks/* and /shared/:token."
+    "//": "Secrets are set via `wrangler secret put` for each env. Do not commit real values. Required secrets: STRIPE_WEBHOOK_SECRET, INNGEST_EVENT_KEY, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, CONVEX_URL, TURNSTILE_SECRET_KEY, B2_ACCESS_KEY_ID, B2_SECRET_ACCESS_KEY, B2_BUCKET_NAME, CLERK_SECRET_KEY. Optional: B2_REGION, B2_ENDPOINT, INNGEST_APP_ID, PAYPAL_MODE, ALLOWED_ORIGINS, SHARE_CACHE_TTL_SECONDS, SHARE_CACHE_INVALIDATION_KEY, CLERK_SECRET_KEY_PLATFORM. PayPal sandbox route: POST /webhooks/paypal/sandbox verifies against PAYPAL_WEBHOOK_ID_SANDBOX using PAYPAL_CLIENT_ID_SANDBOX / PAYPAL_CLIENT_SECRET_SANDBOX and acknowledges only (never forwards to Inngest/Convex). The live route POST /webhooks/paypal continues to use PAYPAL_MODE, the legacy PAYPAL_CLIENT_ID / PAYPAL_CLIENT_SECRET pair, and PAYPAL_WEBHOOK_ID_LIVE / PAYPAL_WEBHOOK_ID. Set the sandbox pair explicitly on a live deployment; the legacy pair is only a fallback when PAYPAL_MODE=sandbox. Add `routes: [{ pattern: \"<custom-domain>/*\", zone_id: \"<ZONE_ID>\" }]` (top-level) once the Cloudflare zone from PR-9 runbook is created so zone-level WAF / rate-limit rules cover /webhooks/* and /shared/:token.",
+    "//paidPrep": "All WORKERS_PAID_* flags are staging-only prep and default false. Every feature requires WORKERS_PAID_ENABLED=true plus its exact feature flag; missing/blank/unknown values fail closed. No live D1/Queues/Cron resources or IDs are committed. Before an approved live cutover, an operator must provision resources with a token that has D1/Queues permissions and add the commented bindings below. Synthetic/dual-write proof and the $25/month cap check are mandatory pre-cutover gates; see docs/runbooks/cloudflare-workers-paid-prep.md.",
+    "WORKERS_PAID_ENABLED": "false",
+    "WORKERS_PAID_CAPTURES_ENABLED": "false",
+    "WORKERS_PAID_QUEUES_ENABLED": "false",
+    "WORKERS_PAID_CRON_ENABLED": "false",
+    "WORKERS_PAID_RETENTION_ENABLED": "false",
+    "WORKERS_PAID_DUAL_WRITE_ENABLED": "false",
+    "WORKERS_PAID_CUTOVER_ENABLED": "false",
+    "WORKERS_PAID_CAPTURE_RETENTION_DAYS": "14",
+    "WORKERS_PAID_QUEUE_MAX_ATTEMPTS": "4"
   },
   "kv_namespaces": [
     {
@@ -14,5 +24,35 @@
       "preview_id": "1cd964dfcfdd44968232bf79abc14a90"
     }
   ],
+  // Cloudflare Workers Paid staging prep placeholders (NOT active):
+  // Provision only after the D1/Queues API permission gate is cleared and
+  // cost/cutover approvals are recorded. Never commit live IDs here.
+  //
+  // "d1_databases": [
+  //   {
+  //     "binding": "WORKER_CAPTURE_DB",
+  //     "database_name": "<APPROVED_STAGING_D1_NAME>",
+  //     "database_id": "<APPROVED_STAGING_D1_ID>",
+  //     "migrations_dir": "migrations"
+  //   }
+  // ],
+  // "queues": {
+  //   "producers": [
+  //     { "binding": "WEBHOOK_RETRY_QUEUE", "queue": "<APPROVED_STAGING_RETRY_QUEUE>" },
+  //     { "binding": "WEBHOOK_DEAD_LETTER_QUEUE", "queue": "<APPROVED_STAGING_DLQ>" }
+  //   ],
+  //   "consumers": [
+  //     {
+  //       "queue": "<APPROVED_STAGING_RETRY_QUEUE>",
+  //       "max_batch_size": 10,
+  //       "max_batch_timeout": 5,
+  //       "max_retries": 3,
+  //       "dead_letter_queue": "<APPROVED_STAGING_DLQ>"
+  //     }
+  //   ]
+  // },
+  // "triggers": {
+  //   "crons": ["*/15 * * * *"]
+  // },
   "preview_urls": false
 }
