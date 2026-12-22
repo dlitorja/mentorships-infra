@@ -14,9 +14,21 @@ name: Fast-forward guard
 # Policy update (Step 87/Dee approved 2026-12-20: "guard allow
 # schema/generated/runbook caps"): convex/schema.ts, convex/_generated/**, and
 # docs/runbooks/** are allowed through the selective path within those same
-# caps and linear/patch-id checks. All other high-risk denials remain in force
-# (including self-protected .github/**, env/deploy-prod, package/lock/workspace,
-# vercel.json, convex/auth.config.*, AGENTS.md, and docs/greptile-cost-policy.md).
+# caps and linear/patch-id checks.
+#
+# Narrow exact-path update (Step 100/Dee approved 2026-12-22): only the exact
+# root `.env.example` (safety scan: placeholder/public nodes, 0 suspicious
+# variable names) and the exact Next.js #1350 paths
+# (package.json, apps/home/package.json, apps/huckleberry-drive/package.json,
+# apps/marketing/package.json, apps/platform/package.json,
+# apps/web/package.json, packages/db/package.json, packages/ui/package.json,
+# pnpm-lock.yaml) are allowed via exact-string membership checked before
+# deny_patterns. All nested/other `.env*`, deploy-prod.env.example, other
+# package.json/lockfiles/workspace, vercel.json, convex/auth.config.*,
+# AGENTS.md, docs/greptile-cost-policy.md, and self-protected .github/** remain
+# denied. The 50-file/10000-line/binary/no-merge/linear/patch-id checks are
+# unchanged.
+#
 # All other checks (Review Gate, Greptile/Claude, CI, Vercel/Snyk) still apply;
 # branch protection is unchanged.
 #
@@ -340,7 +352,8 @@ jobs:
               # Step 87/Dee policy: convex/schema.ts, convex/_generated/**, and
               # docs/runbooks/** are allowed within the existing caps and
               # linear-commit/patch-id checks above; all remaining high-risk
-              # paths (including self-protected .github/**) stay denied.
+              # paths (including self-protected .github/**) stay denied unless
+              # listed in the narrow exact-path allowlist below.
               deny_patterns = [
                   r"^\.github/",
                   r"(^|/)\.env(\..*)?$",
@@ -353,7 +366,23 @@ jobs:
                   r"^AGENTS\.md$",
                   r"^docs/greptile-cost-policy\.md$",
               ]
+              # Step 100/Dee approved exact-path exceptions checked BEFORE
+              # deny_patterns by exact string membership only.
+              allowed_exact_paths = {
+                  ".env.example",
+                  "package.json",
+                  "apps/home/package.json",
+                  "apps/huckleberry-drive/package.json",
+                  "apps/marketing/package.json",
+                  "apps/platform/package.json",
+                  "apps/web/package.json",
+                  "packages/db/package.json",
+                  "packages/ui/package.json",
+                  "pnpm-lock.yaml",
+              }
               for path in files:
+                  if path in allowed_exact_paths:
+                      continue
                   if any(re.search(pattern, path) for pattern in deny_patterns):
                       state["denylist"] = f"fail: {path}"
                       fail(f"denied path changed by selective promotion: {path}")

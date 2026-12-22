@@ -5,13 +5,21 @@ Step 87/Dee approved allowing convex/schema.ts, convex/_generated/**, and
 docs/runbooks/** through the selective-promotion path while retaining all
 other high-risk path denials and the fail-closed caps/linear/patch-id checks.
 
+Step 100/Dee approved 2026-12-22 adding a narrow exact-path allowance for
+root `.env.example` only and the exact Next.js #1350 package/lock paths via
+`allowed_exact_paths` checked before deny_patterns by exact string membership.
+All other `.env*`/nested `.env.example`, other package.json/lockfiles,
+workspace, vercel, auth.config, AGENTS.md, greptile-cost-policy, and `.github/`
+remain denied; caps/linear/patch-id checks are unchanged.
+
 The policy helper lives under the self-protected `.github/scripts/` tree
 (covered by CODEOWNERS and the `.github/` path denial) so selective
 promotions cannot modify it.
 
-The script extracts the deny_patterns list and the selective-guard Python
-block from the actual workflow file, so tests fail if the workflow and policy
-drift. It performs no network access and makes no repository changes.
+The script extracts the deny_patterns list, allowed_exact_paths set, and the
+selective-guard Python block from the actual workflow file, so tests fail if
+the workflow and policy drift. It performs no network access and makes no
+repository changes.
 """
 from __future__ import annotations
 
@@ -41,29 +49,50 @@ EXPECTED_DENY_PATTERNS = [
     r"^docs/greptile-cost-policy\.md$",
 ]
 
+EXPECTED_ALLOWED_EXACT_PATHS = [
+    ".env.example",
+    "package.json",
+    "apps/home/package.json",
+    "apps/huckleberry-drive/package.json",
+    "apps/marketing/package.json",
+    "apps/platform/package.json",
+    "apps/web/package.json",
+    "packages/db/package.json",
+    "packages/ui/package.json",
+    "pnpm-lock.yaml",
+]
+
 ALLOWED_PATHS = [
     "convex/schema.ts",
     "convex/_generated/api.d.ts",
     "convex/_generated/api.js",
     "docs/runbooks/deploy-promotion.md",
     "docs/runbooks/nested/new-runbook.md",
+    *EXPECTED_ALLOWED_EXACT_PATHS,
 ]
 
 DENIED_PATHS = [
     ".github/workflows/fast-forward-guard.yml",
+    ".github/scripts/check-fast-forward-guard-policy.py",
     ".github/actions/setup-pnpm/action.yml",
-    ".env.example",
+    ".env",
+    ".env.local",
+    ".env.production",
     "apps/platform/.env.local",
+    "apps/huckleberry-drive/.env.example",
     "deploy-prod.env.example",
     "convex/auth.config.ts",
     "convex/auth.config.js",
-    "package.json",
-    "apps/platform/package.json",
-    "pnpm-lock.yaml",
     "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "npm-shrinkwrap.json",
     "pnpm-workspace.yaml",
     "vercel.json",
     "apps/platform/vercel.json",
+    "packages/storage/package.json",
+    "apps/not-listed/package.json",
     "AGENTS.md",
     "docs/greptile-cost-policy.md",
 ]
@@ -155,8 +184,34 @@ def extract_deny_patterns(code: str) -> list[str]:
     raise AssertionError("unterminated deny_patterns list")
 
 
+def extract_allowed_exact_paths(code: str) -> list[str]:
+    lines = code.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == "allowed_exact_paths = {"), None)
+    if start is None:
+        raise AssertionError("allowed_exact_paths set not found in guard Python block")
+    paths: list[str] = []
+    for line in lines[start + 1 :]:
+        stripped = line.strip()
+        if stripped == "}":
+            return paths
+        if not stripped or stripped.startswith("#"):
+            continue
+        literal = stripped.rstrip(",")
+        value = ast.literal_eval(literal)
+        if not isinstance(value, str):
+            raise AssertionError(f"non-string allowed exact path: {literal}")
+        paths.append(value)
+    raise AssertionError("unterminated allowed_exact_paths set")
+
+
 def matched_patterns(path: str, patterns: list[str]) -> list[str]:
     return [pattern for pattern in patterns if re.search(pattern, path)]
+
+
+def effective_matches(path: str, patterns: list[str], allowed_exact_paths: set[str]) -> list[str]:
+    if path in allowed_exact_paths:
+        return []
+    return matched_patterns(path, patterns)
 
 
 def validate_yaml_syntax() -> str:
@@ -198,7 +253,7 @@ def git_env(repo: Path) -> dict[str, str]:
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", *args],
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "core.excludesFile=/dev/null", *args],
         cwd=repo,
         env=git_env(repo),
         capture_output=True,
@@ -335,32 +390,41 @@ def main() -> None:
     text = workflow_text()
     guard_python = extract_guard_python(text)
     patterns = extract_deny_patterns(guard_python)
+    allowed_exact = extract_allowed_exact_paths(guard_python)
+    allowed_exact_set = set(allowed_exact)
     results: list[str] = []
 
-    # 1. Exact deny-pattern policy: only the three approved paths removed.
+    # 1. Exact deny-pattern and exact-allowlist policy.
     assert patterns == EXPECTED_DENY_PATTERNS, (
         "deny_patterns drifted from approved policy:\n"
         f"expected={EXPECTED_DENY_PATTERNS}\nactual={patterns}"
     )
     results.append("deny_patterns exact Step87 set (10 patterns): PASS")
 
+    assert len(allowed_exact) == len(allowed_exact_set) and allowed_exact == EXPECTED_ALLOWED_EXACT_PATHS, (
+        "allowed_exact_paths drifted from approved Step100 policy:\n"
+        f"expected={EXPECTED_ALLOWED_EXACT_PATHS}\nactual={allowed_exact}"
+    )
+    results.append("allowed_exact_paths exact Step100 set (10 paths): PASS")
+
     for path in ALLOWED_PATHS:
-        matched = matched_patterns(path, patterns)
+        matched = effective_matches(path, patterns, allowed_exact_set)
         assert not matched, f"allowed path unexpectedly denied: {path}: {matched}"
-    results.append(f"allowed paths pass deny list ({len(ALLOWED_PATHS)}): PASS")
+    results.append(f"allowed paths pass effective policy ({len(ALLOWED_PATHS)}): PASS")
 
     for path in DENIED_PATHS:
-        matched = matched_patterns(path, patterns)
+        assert path not in allowed_exact_set, f"denied path unexpectedly in allowed exact set: {path}"
+        matched = effective_matches(path, patterns, allowed_exact_set)
         assert matched, f"denied path unexpectedly allowed: {path}"
-    results.append(f"denied paths fail deny list ({len(DENIED_PATHS)}): PASS")
+    results.append(f"denied paths fail effective policy ({len(DENIED_PATHS)}): PASS")
 
-    # 2. Honest re-evaluation of #55 and #52 path sets against new deny list.
-    pr55_matches = {p: matched_patterns(p, patterns) for p in PR_55_PATHS}
+    # 2. Honest re-evaluation of #55 and #52 path sets against effective policy.
+    # #52 is allowed by policy now but is NOT being promoted.
+    pr55_matches = {p: effective_matches(p, patterns, allowed_exact_set) for p in PR_55_PATHS}
     assert all(not matches for matches in pr55_matches.values()), pr55_matches
-    pr52_matches = {p: matched_patterns(p, patterns) for p in PR_52_PATHS}
-    blocked = {p: matches for p, matches in pr52_matches.items() if matches}
-    assert set(blocked) == {".env.example"}, blocked
-    results.append("#55 path set allowed by deny list; #52 path set blocked only by .env.example: PASS")
+    pr52_matches = {p: effective_matches(p, patterns, allowed_exact_set) for p in PR_52_PATHS}
+    assert all(not matches for matches in pr52_matches.values()), pr52_matches
+    results.append("#55 and #52 path sets pass effective policy (#52 NOT being promoted): PASS")
 
     # 3. Workflow YAML syntax and that the workflow runs this policy test.
     results.append(f"workflow YAML syntax: {validate_yaml_syntax()}")
@@ -386,24 +450,36 @@ def main() -> None:
     results.append(
         assert_fixture_pass(
             guard_python,
+            "allowed-exact-env-and-nextjs-paths",
+            staging_files={path: f"# fixture {path}\n" for path in EXPECTED_ALLOWED_EXACT_PATHS},
+        )
+    )
+    results.append(
+        assert_fixture_pass(
+            guard_python,
             "pr55-path-set",
             staging_files={path: f"# fixture {path}\n" for path in PR_55_PATHS},
         )
     )
     results.append(
-        assert_fixture_fail(
+        assert_fixture_pass(
             guard_python,
-            "pr52-path-set-env-blocked",
-            "denied path changed by selective promotion: .env.example",
+            "pr52-path-set-allowed-not-promoted",
             staging_files={path: f"# fixture {path}\n" for path in PR_52_PATHS},
         )
     )
 
     for path in [
         ".github/workflows/fast-forward-guard.yml",
-        ".env.example",
+        ".github/scripts/check-fast-forward-guard-policy.py",
+        ".env",
+        ".env.local",
+        ".env.production",
+        "apps/huckleberry-drive/.env.example",
+        "deploy-prod.env.example",
+        "packages/storage/package.json",
+        "package-lock.json",
         "convex/auth.config.ts",
-        "package.json",
         "vercel.json",
         "docs/greptile-cost-policy.md",
     ]:
