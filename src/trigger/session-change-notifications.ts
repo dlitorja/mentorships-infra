@@ -10,6 +10,7 @@ import {
   runSessionReminders,
   type ReminderPage,
 } from "./lib/session-reminders";
+import { shouldSendHuckleberryEmail } from "../../apps/platform/lib/neetocal/email-suppression";
 
 // HTTP actions are served on `.convex.site`; `.convex.cloud` is the
 // query/mutation host, so swap it for the reminder-window route.
@@ -53,6 +54,9 @@ export const sessionCanceledNotifications = task({
     if (!payload.studentEmail) {
       return { ok: true, skipped: true, reason: "no student email" };
     }
+    if (!shouldSendHuckleberryEmail(payload.studentEmail)) {
+      return { ok: true, skipped: true, reason: "neetocal_email_suppression" };
+    }
 
     const built = buildSessionCanceledEmail({
       studentEmail: payload.studentEmail,
@@ -88,6 +92,9 @@ export const sessionRescheduledNotifications = task({
   run: async (payload: ReschedulePayload) => {
     if (!payload.studentEmail) {
       return { ok: true, skipped: true, reason: "no student email" };
+    }
+    if (!shouldSendHuckleberryEmail(payload.studentEmail)) {
+      return { ok: true, skipped: true, reason: "neetocal_email_suppression" };
     }
 
     const built = buildSessionRescheduledEmail({
@@ -173,6 +180,7 @@ export const sendSessionReminders = schedules.task({
       log: logger,
       fetchPage,
       sendEmail,
+      isRecipientAllowed: (email) => shouldSendHuckleberryEmail(email),
       buildStudentEmail: buildSessionReminderEmail,
       buildInstructorEmail: buildInstructorReminderEmail,
     });

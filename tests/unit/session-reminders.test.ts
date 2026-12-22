@@ -122,6 +122,26 @@ describe("runSessionReminders", () => {
     expect(summary.truncated).toBe(false);
   });
 
+  it("skips recipients rejected by the optional allowlist guard", async () => {
+    const { base, sent } = deps([row()]);
+    const summary = await runSessionReminders({
+      ...base,
+      isRecipientAllowed: (email) => email === "student@example.com",
+    });
+    expect(summary).toMatchObject({ sent: 1, skipped: 0, failed: 0 });
+    expect(sent.map((s) => s.to)).toEqual(["student@example.com"]);
+  });
+
+  it("counts a session with all recipients guarded out as skipped", async () => {
+    const { base, sent } = deps([row()]);
+    const summary = await runSessionReminders({
+      ...base,
+      isRecipientAllowed: () => false,
+    });
+    expect(summary).toMatchObject({ sent: 0, skipped: 1, failed: 0 });
+    expect(sent).toHaveLength(0);
+  });
+
   it("reports truncation instead of claiming a complete fan-out", async () => {
     const { base, errors } = deps([row()], { pages: 99 });
     const summary = await runSessionReminders({ ...base, maxPages: 3 });

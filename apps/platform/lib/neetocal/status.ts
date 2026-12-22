@@ -1,15 +1,23 @@
 /**
  * Pure status-card view models for the NeetoCal P1 dry-run card.
  *
- * No secrets, API keys, webhook secrets, or raw config values are accepted or
- * returned here — only presence booleans and sanitized sync metadata.
+ * No secrets, API keys, webhook secrets, Google tokens, or raw config values
+ * are accepted or returned here — only presence booleans and sanitized sync
+ * metadata. NeetoCal hosts Google OAuth and emails the instructor on broken
+ * connections.
  */
+
+import type {
+  NeetoCalCalendarConnection as NeetoCalListCalendarConnection,
+  NeetoCalCalendarConnectionStatus,
+} from "./calendarConnections";
 
 export type NeetoCalSyncState = "pending" | "ready" | "failed" | "disconnected";
 
 export type NeetoCalSyncStatus =
   | "disabled"
   | "unconfigured"
+  | "needs_reconnecting"
   | NeetoCalSyncState;
 
 export type NeetoCalRole = "instructor" | "admin";
@@ -33,10 +41,152 @@ export type NeetoCalInstructorStatusInput = {
   neetoTeamMemberId?: string | null;
   neetoMeetingSid?: string | null;
   neetoCalendarProvider?: "google" | "outlook" | "icloud" | "none" | null;
+  /**
+   * Authoritative NeetoCal List calendar connections (`GET
+   * /calendar-connections`) rows for relevant instructors. When a matching
+   * email row exists, per-provider connected / needs_reconnecting /
+   * not_connected is authoritative. No Google OAuth tokens are present.
+   */
+  calendarConnections?: readonly NeetoCalListCalendarConnection[] | null;
+  /**
+   * Interim fallback connection signal from NeetoCal `available_calendars`:
+   * an empty list means not connected; a non-empty list means connected.
+   * Used only when no authoritative List calendar connections row matches.
+   * Huckleberry never receives or stores Google OAuth tokens.
+   */
+  availableCalendars?: readonly unknown[] | null;
+  availableCalendarCount?: number | null;
   neetoSyncState?: NeetoCalSyncState | null;
   neetoSyncError?: string | null;
   neetoSyncedAt?: number | null;
 };
+
+export type NeetoCalCalendarConnectionState =
+  | "connected"
+  | "needs_reconnecting"
+  | "not_connected"
+  | "unknown";
+
+export type NeetoCalCalendarConnection = {
+  state: NeetoCalCalendarConnectionState;
+  availableCalendarCount: number | null;
+  source:
+    | "calendar_connections"
+    | "available_calendars"
+    | "available_calendar_count"
+    | "neeto_calendar_provider"
+    | "none";
+};
+
+const PROVIDER_CONNECTION_FIELD = {
+  google: "google_calendar",
+  outlook: "outlook",
+  icloud: "icloud",
+} as const;
+
+function findMatchingCalendarConnection(
+  instructor: NeetoCalInstructorStatusInput
+): NeetoCalListCalendarConnection | null {
+  if (
+    !instructor.email?.trim() ||
+    !Array.isArray(instructor.calendarConnections) ||
+    instructor.calendarConnections.length === 0
+  ) {
+    return null;
+  }
+  const email = instructor.email.trim().toLowerCase();
+  return (
+    instructor.calendarConnections.find(
+      (entry) => entry.email.trim().toLowerCase() === email
+    ) ?? null
+  );
+}
+
+function resolveAuthoritativeConnectionState(
+  entry: NeetoCalListCalendarConnection,
+  provider: NeetoCalInstructorStatusInput["neetoCalendarProvider"]
+): NeetoCalCalendarConnectionStatus {
+  if (provider === "google" || provider === "outlook" || provider === "icloud") {
+    return entry[PROVIDER_CONNECTION_FIELD[provider]];
+  }
+  const statuses = [entry.google_calendar, entry.outlook, entry.icloud];
+  if (statuses.includes("needs_reconnecting")) return "needs_reconnecting";
+  if (statuses.includes("connected")) return "connected";
+  return "not_connected";
+}
+
+/**
+ * Resolve calendar connection state. NeetoCal List calendar connections
+ * (`GET /calendar-connections`) is authoritative when a row matches the
+ * instructor email, per provider, surfacing needs_reconnecting explicitly.
+ * Only when no authoritative row matches do we fall back to the interim
+ * `available_calendars` / count signal (empty = not connected; never infer
+ * connected from an empty list) and finally provider metadata.
+ */
+export function resolveNeetoCalCalendarConnection(
+  instructor: NeetoCalInstructorStatusInput
+): NeetoCalCalendarConnection {
+  const authoritative = findMatchingCalendarConnection(instructor);
+  if (authoritative) {
+    return {
+      state: resolveAuthoritativeConnectionState(
+        authoritative,
+        instructor.neetoCalendarProvider
+      ),
+      availableCalendarCount: null,
+      source: "calendar_connections",
+    };
+  }
+
+  let availableCalendarCount: number | null = null;
+  let source: NeetoCalCalendarConnection["source"] = "none";
+
+  if (Array.isArray(instructor.availableCalendars)) {
+    availableCalendarCount = instructor.availableCalendars.filter((entry) =>
+      typeof entry === "string"
+        ? entry.trim().length > 0
+        : entry !== null && entry !== undefined
+    ).length;
+    source = "available_calendars";
+  } else if (
+    typeof instructor.availableCalendarCount === "number" &&
+    Number.isFinite(instructor.availableCalendarCount)
+  ) {
+    availableCalendarCount = Math.max(
+      0,
+      Math.floor(instructor.availableCalendarCount)
+    );
+    source = "available_calendar_count";
+  }
+
+  if (availableCalendarCount !== null) {
+    return {
+      state: availableCalendarCount > 0 ? "connected" : "not_connected",
+      availableCalendarCount,
+      source,
+    };
+  }
+
+  if (instructor.neetoCalendarProvider === "none") {
+    return {
+      state: "not_connected",
+      availableCalendarCount: null,
+      source: "neeto_calendar_provider",
+    };
+  }
+  if (instructor.neetoCalendarProvider) {
+    return {
+      state: "connected",
+      availableCalendarCount: null,
+      source: "neeto_calendar_provider",
+    };
+  }
+  return {
+    state: "unknown",
+    availableCalendarCount: null,
+    source: "none",
+  };
+}
 
 export type NeetoCalReadinessStatus = "pass" | "missing" | "warning";
 
@@ -83,7 +233,7 @@ function buildReadiness(
   const hasHours = Boolean(instructor.hasWorkingHours);
   const hasTimeZone = hasText(instructor.timeZone);
   const availabilityReady = hasTimeZone && hasHours;
-  const provider = instructor.neetoCalendarProvider ?? null;
+  const calendarConnection = resolveNeetoCalCalendarConnection(instructor);
 
   return [
     {
@@ -124,11 +274,23 @@ function buildReadiness(
     {
       key: "calendar",
       label: "External calendar connected in NeetoCal",
-      status: provider && provider !== "none" ? "pass" : provider === "none" ? "warning" : "missing",
+      status:
+        calendarConnection.state === "connected"
+          ? "pass"
+          : calendarConnection.state === "needs_reconnecting" ||
+              calendarConnection.state === "not_connected"
+            ? "warning"
+            : "missing",
       detail:
-        provider === "none"
-          ? "No calendar provider is connected. Slots depend on pushed availability only."
-          : null,
+        calendarConnection.state === "connected"
+          ? null
+          : calendarConnection.state === "needs_reconnecting"
+            ? "NeetoCal List calendar connections reports needs_reconnecting for this provider. NeetoCal hosts Google OAuth, emails the instructor when a connection breaks, and stores no Google tokens in Huckleberry; reconnect in NeetoCal."
+            : calendarConnection.state === "not_connected"
+              ? calendarConnection.source === "calendar_connections"
+                ? "NeetoCal List calendar connections reports not_connected for this provider. NeetoCal hosts Google OAuth, stores no tokens in Huckleberry, and emails the instructor when a connection breaks."
+                : "NeetoCal available_calendars is empty — no calendar is connected. NeetoCal hosts Google OAuth, stores no tokens in Huckleberry, and emails the instructor when a connection breaks."
+              : "Calendar connection status is unknown until NeetoCal List calendar connections or available_calendars is read.",
     },
   ];
 }
@@ -141,6 +303,7 @@ export function buildNeetoCalSyncStatusCardModel(args: {
 }): NeetoCalSyncStatusCardModel {
   const { role, flags, instructor } = args;
   const readiness = buildReadiness(flags, instructor);
+  const calendarConnection = resolveNeetoCalCalendarConnection(instructor);
   const syncOff = !flags.envEnabled || !flags.syncEnabled;
   const notConfigured = !flags.apiConfigured || !flags.templateConfigured;
 
@@ -148,15 +311,19 @@ export function buildNeetoCalSyncStatusCardModel(args: {
   if (syncOff) status = "disabled";
   else if (notConfigured) status = "unconfigured";
   else if (instructor.neetoSyncState === "failed") status = "failed";
+  else if (calendarConnection.state === "needs_reconnecting")
+    status = "needs_reconnecting";
   else if (
-    instructor.neetoCalendarProvider === "none" ||
-    instructor.neetoSyncState === "disconnected"
+    calendarConnection.state === "not_connected" ||
+    (calendarConnection.source !== "calendar_connections" &&
+      instructor.neetoSyncState === "disconnected")
   )
     status = "disconnected";
   else if (
     hasText(instructor.neetoTeamMemberId) &&
     hasText(instructor.neetoMeetingSid) &&
-    instructor.neetoSyncState === "ready"
+    instructor.neetoSyncState === "ready" &&
+    calendarConnection.state === "connected"
   )
     status = "ready";
   else status = "pending";
@@ -168,6 +335,7 @@ export function buildNeetoCalSyncStatusCardModel(args: {
     ready: "Ready",
     failed: "Failed",
     disconnected: "Disconnected",
+    needs_reconnecting: "Needs reconnecting",
   };
 
   const copy: Record<
@@ -205,8 +373,15 @@ export function buildNeetoCalSyncStatusCardModel(args: {
       title: "Calendar disconnected in NeetoCal",
       description:
         role === "instructor"
-          ? "No external calendar is connected in NeetoCal. Only pushed working hours would be used."
-          : "The instructor has no connected NeetoCal calendar provider. Slots depend on pushed availability only.",
+          ? "NeetoCal reports no connected calendar (List calendar connections not_connected or empty available_calendars). NeetoCal hosts Google OAuth and emails you when a connection breaks; Huckleberry never stores Google tokens. Only pushed working hours would be used until reconnected."
+          : "The instructor has no connected NeetoCal calendar (List calendar connections not_connected or empty available_calendars). NeetoCal hosts OAuth and emails the instructor on broken connections; Huckleberry stores no Google tokens. Slots depend on pushed availability only.",
+    },
+    needs_reconnecting: {
+      title: "Calendar needs reconnecting in NeetoCal",
+      description:
+        role === "instructor"
+          ? "NeetoCal List calendar connections reports needs_reconnecting for your calendar. NeetoCal hosts Google OAuth and emails you when a connection breaks; reconnect in NeetoCal. Huckleberry stores no Google tokens."
+          : "NeetoCal List calendar connections reports needs_reconnecting for this instructor's calendar. NeetoCal hosts OAuth and emails the instructor on broken connections; reconnect in NeetoCal. Huckleberry stores no Google tokens.",
     },
   };
 

@@ -4,7 +4,7 @@ import { getConvexAuthToken, getServerUserRole } from "@/lib/auth-helpers";
 import { ProtectedLayout } from "@/components/navigation/protected-layout";
 import WorkspaceClientPage from "@/components/workspace/workspace-client-page";
 import { Loader2 } from "lucide-react";
-import { fetchQuery } from "convex/nextjs";
+import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import type { UserRole } from "@/lib/auth-helpers";
 
@@ -43,11 +43,36 @@ export default async function WorkspacePage() {
   // principle. The single-workspace redirect below additionally
   // skips the auto-bounce when the only workspace is already
   // archived — we don't redirect into a hidden archive.
-  const workspaces = await fetchQuery(
+  let workspaces = await fetchQuery(
     api.workspaces.getUserWorkspaces,
     { ownerId: clerkUserId, includeArchived: true },
     { token: token ?? undefined }
   );
+
+  // Self-heal legacy placeholder-owned records before rendering the empty
+  // picker. `claimOnboardingByEmailForCurrentUser` now also moves
+  // `email:<address>` sessionPacks/seatReservations/workspaces to the
+  // signed-in Clerk id (admin onboarding for an existing account, or a
+  // delayed/missed `user.created` webhook). The workspace page fetches before
+  // `ProtectedLayout` runs the usual claim, so an empty first load would
+  // otherwise flash "no workspace" until a manual refresh.
+  if (workspaces.length === 0 && token) {
+    try {
+      await fetchMutation(
+        api.adminOnboarding.claimOnboardingByEmailForCurrentUser,
+        {},
+        { token }
+      );
+      workspaces = await fetchQuery(
+        api.workspaces.getUserWorkspaces,
+        { ownerId: clerkUserId, includeArchived: true },
+        { token }
+      );
+    } catch (error) {
+      // Best-effort self-heal; preserve the empty picker on failure.
+      console.error("[workspace] self-heal claim failed:", error);
+    }
+  }
 
   if (
     workspaces &&
