@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  NEETOCAL_DUPLICATE_INVITE_DECISION,
   NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV,
   NEETOCAL_EMAIL_SUPPRESSION_ENV,
   NEETOCAL_VENDOR_EMAILS_TO_DISABLE,
@@ -126,14 +127,43 @@ describe("NeetoCal vendor notification assumptions", () => {
     expect(policy.neetoCalApiEnforcesCutoff).toBe(false);
   });
 
-  it("flags the Google Calendar student invite as not disableable by the vendor", () => {
+  it("records Dee's accepted 2026-12-22 duplicate Google Calendar invite decision", () => {
     const { googleCalendarStudentInvite } =
       buildNeetoCalVendorNotificationPolicy();
-    expect(googleCalendarStudentInvite.disableableByVendor).toBe(false);
-    expect(googleCalendarStudentInvite.duplicateInviteRequiresDecision).toBe(true);
-    expect(googleCalendarStudentInvite.decisionOwner).toBe("dee_coordinator");
+    expect(NEETOCAL_DUPLICATE_INVITE_DECISION).toEqual({
+      status: "accepted",
+      acceptedOn: "2026-12-22",
+      decidedBy: "dee_coordinator",
+    });
+    expect(googleCalendarStudentInvite).toMatchObject({
+      disableableByVendor: false,
+      role: "calendar_hold_only",
+      authoritative: false,
+      joinLinkSource: "huckleberry_confirmation_email",
+      confirmationEmailMustContainJoinLink: true,
+      decision: {
+        status: "accepted",
+        acceptedOn: "2026-12-22",
+        decidedBy: "dee_coordinator",
+      },
+    });
     expect(googleCalendarStudentInvite.note).toMatch(
-      /cannot be disabled|duplicate invite/i
+      /calendar hold/i
+    );
+    expect(googleCalendarStudentInvite.note).toMatch(
+      /not an authoritative confirmation/i
+    );
+    expect(googleCalendarStudentInvite.note).toMatch(
+      /Huckleberry\/Resend booking confirmation is authoritative/i
+    );
+    expect(googleCalendarStudentInvite.note).toMatch(
+      /must contain the join link/i
+    );
+    expect(googleCalendarStudentInvite.note).toMatch(
+      /must not treat the Google Calendar invite as authoritative/i
+    );
+    expect(googleCalendarStudentInvite.note).not.toMatch(
+      /flagged|requires an explicit.*decision/i
     );
   });
 });

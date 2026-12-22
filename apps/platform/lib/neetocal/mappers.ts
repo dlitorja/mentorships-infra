@@ -27,6 +27,7 @@ export type BlockedDateRange = {
 export type SchedulingSettings = {
   timeZone?: string | null;
   workingHours?: WorkingHours | null;
+  duration?: number | null;
   bufferMinutesBetweenSessions?: number | null;
   minBookingLeadMinutes?: number | null;
   maxBookingAdvanceDays?: number | null;
@@ -61,6 +62,7 @@ export type NeetoAvailabilityPayload = {
  * Huckleberry before any cancel/reschedule API call.
  */
 export type NeetoLinkSettingsPayload = {
+  duration?: number;
   before_buffer_time?: number;
   after_buffer_time?: number;
   lead_time?: number;
@@ -72,6 +74,28 @@ export type NeetoLinkSettingsPayload = {
     | "date_range";
   number_of_schedulable_days_into_the_future?: number;
 };
+
+/**
+ * Vendor-confirmed NeetoCal link/template defaults (Sagar Anadkat,
+ * 2026-12-21). Set the same values on the meeting template too; template_id
+ * propagates to new links. Convex settings may override valid per-instructor
+ * values, but unset/invalid fields fall back to these vendor defaults instead
+ * of being omitted.
+ *
+ * cancellation_lead_time / rescheduling_lead_time exist in the NeetoCal app
+ * and template now but are not writable through the external API yet; they
+ * are configured on the template via `buildTemplateCutoffConfiguration` /
+ * `getNeetoCalTemplateCutoffConfig` and the 12-hour Huckleberry cutoff is
+ * enforced before API calls (merged via PR #1340).
+ */
+export const NEETOCAL_LINK_SETTING_DEFAULTS = Object.freeze({
+  duration: 60,
+  after_buffer_time: 15,
+  lead_time: 1440,
+  is_lead_time_in_business_days: false,
+  schedulable_range_type: "number_of_days_into_the_future" as const,
+  number_of_schedulable_days_into_the_future: 30,
+});
 
 const WEEKDAYS: Record<0 | 1 | 2 | 3 | 4 | 5 | 6, string> = {
   0: "sunday",
@@ -200,12 +224,23 @@ export function mapBlockedRangesToOverrides(
 export function mapSchedulingSettingsToLinkSettings(
   settings: SchedulingSettings
 ): NeetoLinkSettingsPayload {
-  const payload: NeetoLinkSettingsPayload = {};
+  const payload: NeetoLinkSettingsPayload = {
+    ...NEETOCAL_LINK_SETTING_DEFAULTS,
+  };
+
+  if (
+    typeof settings.duration === "number" &&
+    Number.isFinite(settings.duration) &&
+    settings.duration > 0
+  ) {
+    payload.duration = settings.duration;
+  }
 
   // `bufferMinutesBetweenSessions` is a gap after a session. Setting only the
   // after-buffer avoids doubling the gap around every meeting.
   if (
     typeof settings.bufferMinutesBetweenSessions === "number" &&
+    Number.isFinite(settings.bufferMinutesBetweenSessions) &&
     settings.bufferMinutesBetweenSessions >= 0
   ) {
     payload.after_buffer_time = settings.bufferMinutesBetweenSessions;
@@ -213,6 +248,7 @@ export function mapSchedulingSettingsToLinkSettings(
 
   if (
     typeof settings.minBookingLeadMinutes === "number" &&
+    Number.isFinite(settings.minBookingLeadMinutes) &&
     settings.minBookingLeadMinutes >= 0
   ) {
     payload.lead_time = settings.minBookingLeadMinutes;
@@ -221,6 +257,7 @@ export function mapSchedulingSettingsToLinkSettings(
 
   if (
     typeof settings.maxBookingAdvanceDays === "number" &&
+    Number.isFinite(settings.maxBookingAdvanceDays) &&
     settings.maxBookingAdvanceDays > 0
   ) {
     payload.schedulable_range_type = "number_of_days_into_the_future";

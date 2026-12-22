@@ -19,13 +19,17 @@ import {
  * Huckleberry code: that limitation is documented in the PR/report; this
  * guard protects Huckleberry-controlled notification paths only.
  *
- * NeetoCal vendor answers (Sagar Anadkat, 2026-12-21):
+ * NeetoCal vendor answers (Sagar Anadkat, 2026-12-21) and Dee decision
+ * (accepted 2026-12-22):
  * - Disable NeetoCal confirmation, rescheduled, and cancelled emails;
- *   Huckleberry/Resend remains the booking email owner.
- * - The Google Calendar student invite CANNOT be disabled by the vendor.
- *   That leaves a possible duplicate invite (Huckleberry confirmation email
- *   plus Google Calendar invite) explicitly flagged for Dee/coordinator; do
- *   not claim it can be disabled.
+ *   Huckleberry/Resend remains the authoritative booking confirmation owner
+ *   and its confirmation email must contain the join link.
+ * - The Google Calendar student invite CANNOT be disabled by the vendor. It
+ *   is unavoidable and remains only as the calendar hold — not an
+ *   authoritative confirmation. Students/instructors rely on the Huckleberry
+ *   confirmation for the join link and must not treat the Google Calendar
+ *   invite as authoritative. No vendor API/email behavior changes or sends
+ *   are made by this module.
  */
 
 export const NEETOCAL_EMAIL_SUPPRESSION_ENV =
@@ -42,23 +46,42 @@ export const NEETOCAL_VENDOR_EMAILS_TO_DISABLE = [
 export type NeetoCalVendorEmailType =
   (typeof NEETOCAL_VENDOR_EMAILS_TO_DISABLE)[number];
 
+export type NeetoCalDuplicateInviteDecision = {
+  status: "accepted";
+  acceptedOn: "2026-12-22";
+  decidedBy: "dee_coordinator";
+};
+
 export type NeetoCalVendorNotificationPolicy = {
   huckleberryEmailOwner: "resend";
   disableVendorEmails: readonly NeetoCalVendorEmailType[];
   googleCalendarStudentInvite: {
     disableableByVendor: false;
-    duplicateInviteRequiresDecision: true;
-    decisionOwner: "dee_coordinator";
+    /** Unavoidable Google invite remains only as the calendar hold. */
+    role: "calendar_hold_only";
+    authoritative: false;
+    /** Authoritative confirmation is Huckleberry/Resend, with the join link. */
+    joinLinkSource: "huckleberry_confirmation_email";
+    confirmationEmailMustContainJoinLink: true;
+    decision: NeetoCalDuplicateInviteDecision;
     note: string;
   };
   neetoCalApiEnforcesCutoff: false;
 };
 
+/** Dee's accepted 2026-12-22 duplicate Google Calendar invite decision. */
+export const NEETOCAL_DUPLICATE_INVITE_DECISION: NeetoCalDuplicateInviteDecision =
+  Object.freeze({
+    status: "accepted",
+    acceptedOn: "2026-12-22",
+    decidedBy: "dee_coordinator",
+  });
+
 /**
- * Declarative vendor-answer policy for NeetoCal notification ownership.
- * Used by design notes/tests; actual vendor toggles are configured in the
- * NeetoCal template/workspace UI (no API support assumed here) and no live
- * vendor call is made by this module.
+ * Declarative vendor-answer + accepted-decision policy for NeetoCal
+ * notification ownership. Used by design notes/tests; actual vendor toggles
+ * are configured in the NeetoCal template/workspace UI (no API support
+ * assumed here) and no live vendor call or email send is made by this module.
  */
 export function buildNeetoCalVendorNotificationPolicy(): NeetoCalVendorNotificationPolicy {
   return {
@@ -66,10 +89,13 @@ export function buildNeetoCalVendorNotificationPolicy(): NeetoCalVendorNotificat
     disableVendorEmails: NEETOCAL_VENDOR_EMAILS_TO_DISABLE,
     googleCalendarStudentInvite: {
       disableableByVendor: false,
-      duplicateInviteRequiresDecision: true,
-      decisionOwner: "dee_coordinator",
+      role: "calendar_hold_only",
+      authoritative: false,
+      joinLinkSource: "huckleberry_confirmation_email",
+      confirmationEmailMustContainJoinLink: true,
+      decision: NEETOCAL_DUPLICATE_INVITE_DECISION,
       note:
-        "Google Calendar student invite cannot be disabled by NeetoCal; duplicate invite risk (Huckleberry confirmation email plus Google Calendar invite) requires an explicit Dee/coordinator decision.",
+        "Accepted 2026-12-22 (Dee): the Google Calendar student invite cannot be disabled by NeetoCal and remains only as the calendar hold, not an authoritative confirmation. NeetoCal confirmation/rescheduled/cancelled emails stay disabled; Huckleberry/Resend booking confirmation is authoritative and must contain the join link. Students and instructors rely on the Huckleberry confirmation for the join link and must not treat the Google Calendar invite as authoritative.",
     },
     neetoCalApiEnforcesCutoff: false,
   };

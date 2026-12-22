@@ -111,6 +111,7 @@ function makeDiffField(args: {
 }
 
 const LINK_SETTING_FIELDS: Array<keyof NeetoLinkSettingsPayload> = [
+  "duration",
   "before_buffer_time",
   "after_buffer_time",
   "lead_time",

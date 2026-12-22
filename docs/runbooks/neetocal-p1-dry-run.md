@@ -96,11 +96,15 @@ API calls are implied by recording them here.
   enforcing the 12h cutoff before every cancel/reschedule API call. Template target:
   720 minutes for both fields (`getNeetoCalTemplateCutoffConfig` in `config.ts` /
   `buildNeetoCalTemplateCutoffConfig` in `session-change-cutoff.ts`).
-- **Vendor emails/invites:** Disable NeetoCal confirmation, rescheduled, and cancelled
-  emails; Huckleberry/Resend remains the booking email owner. The **Google Calendar
-  student invite cannot be disabled** by the vendor — the duplicate-invite decision
-  (Huckleberry confirmation email plus Google Calendar invite) is explicitly flagged
-  for Dee/coordinator and must not be described as disableable.
+- **Vendor emails/invites (accepted 2026-12-22):** Disable NeetoCal confirmation,
+  rescheduled, and cancelled emails; Huckleberry/Resend remains the authoritative booking
+  confirmation owner and its confirmation email **must contain the join link**. The
+  **Google Calendar student invite cannot be disabled** by the vendor; it is unavoidable
+  and **remains only as the calendar hold — not an authoritative confirmation**. Students
+  and instructors rely on the Huckleberry confirmation for the join link and must not
+  treat the Google Calendar invite as authoritative. Policy metadata lives in
+  `apps/platform/lib/neetocal/email-suppression.ts`; no vendor API/email behavior changes
+  or sends are implied. Do not describe the Google invite as disableable.
 - **Google OAuth/calendar connection:** Google OAuth is hosted by NeetoCal, which never
   returns or stores Google tokens to Huckleberry. A broken calendar connection emails
   the instructor. An empty `available_calendars` list means **not connected**; calendar

@@ -62,6 +62,7 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
             maxBookingAdvanceDays: instructor.maxBookingAdvanceDays,
             neetoTeamMemberId: instructor.neetoTeamMemberId,
             neetoMeetingSid: instructor.neetoMeetingSid,
+            availableCalendarCount: instructor.neetoAvailableCalendarCount,
             neetoCalendarProvider: instructor.neetoCalendarProvider,
             neetoSyncState: instructor.neetoSyncState,
             neetoSyncError: instructor.neetoSyncError,
@@ -94,9 +95,10 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
           NeetoCal
         </h1>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          P1 dry-run status and the webhook delivery ledger. Read-only: no
-          vendor calls, session writes, or provisioning actions are performed
-          here.
+          P1 dry-run status and the webhook quarantine ledger. No vendor calls,
+          session writes, or provisioning actions are performed here; requeue
+          and manual-map ledger actions are admin-only, audited, and never
+          create sessions or bookings.
         </p>
       </div>
 

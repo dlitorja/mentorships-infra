@@ -68,6 +68,7 @@ export default async function InstructorAvailabilityPage() {
       maxBookingAdvanceDays: instructorRecord.maxBookingAdvanceDays,
       neetoTeamMemberId: instructorRecord.neetoTeamMemberId,
       neetoMeetingSid: instructorRecord.neetoMeetingSid,
+      availableCalendarCount: instructorRecord.neetoAvailableCalendarCount,
       neetoCalendarProvider: instructorRecord.neetoCalendarProvider,
       neetoSyncState: instructorRecord.neetoSyncState,
       neetoSyncError: instructorRecord.neetoSyncError,

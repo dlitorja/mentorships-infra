@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildNeetoCalSyncStatusCardModel,
   hasConfiguredWorkingHours,
+  resolveNeetoCalCalendarConnection,
   type NeetoCalStatusFlags,
 } from "./status";
 
@@ -18,6 +19,7 @@ const readyInstructor = {
   hasWorkingHours: true,
   neetoTeamMemberId: "tm_fixture_1",
   neetoMeetingSid: "mt_fixture_1",
+  availableCalendars: ["primary_calendar"],
   neetoCalendarProvider: "google" as const,
   neetoSyncState: "ready" as const,
   neetoSyncedAt: 1_700_000_000_000,
@@ -96,12 +98,89 @@ describe("buildNeetoCalSyncStatusCardModel", () => {
     const disconnected = buildNeetoCalSyncStatusCardModel({
       role: "instructor",
       flags: enabledFlags,
-      instructor: { ...readyInstructor, neetoCalendarProvider: "none" },
+      instructor: { ...readyInstructor, availableCalendars: [] },
     });
     expect(disconnected.status).toBe("disconnected");
+    expect(disconnected.description).toContain("NeetoCal hosts Google OAuth");
+    expect(disconnected.description).toContain("emails you");
     expect(
       disconnected.readiness.find((item) => item.key === "calendar")?.status
     ).toBe("warning");
+    expect(
+      disconnected.readiness.find((item) => item.key === "calendar")?.detail
+    ).toContain("available_calendars is empty");
+  });
+
+  it("treats an empty available_calendars list as not connected even when provider metadata says google", () => {
+    expect(
+      resolveNeetoCalCalendarConnection({
+        availableCalendars: [],
+        neetoCalendarProvider: "google",
+      })
+    ).toEqual({
+      state: "not_connected",
+      availableCalendarCount: 0,
+      source: "available_calendars",
+    });
+
+    const model = buildNeetoCalSyncStatusCardModel({
+      role: "admin",
+      flags: enabledFlags,
+      instructor: {
+        ...readyInstructor,
+        availableCalendars: [],
+        neetoCalendarProvider: "google",
+      },
+    });
+    expect(model.status).toBe("disconnected");
+    expect(
+      model.readiness.find((item) => item.key === "calendar")?.status
+    ).toBe("warning");
+  });
+
+  it("uses a non-empty available_calendars list as connected and count 0 as not connected", () => {
+    expect(
+      resolveNeetoCalCalendarConnection({
+        availableCalendars: ["cal_primary", " "],
+        neetoCalendarProvider: null,
+      })
+    ).toEqual({
+      state: "connected",
+      availableCalendarCount: 1,
+      source: "available_calendars",
+    });
+    expect(
+      resolveNeetoCalCalendarConnection({
+        availableCalendarCount: 1,
+        neetoCalendarProvider: "none",
+      })
+    ).toEqual({
+      state: "connected",
+      availableCalendarCount: 1,
+      source: "available_calendar_count",
+    });
+    expect(
+      resolveNeetoCalCalendarConnection({
+        availableCalendarCount: 0,
+        neetoCalendarProvider: "google",
+      })
+    ).toEqual({
+      state: "not_connected",
+      availableCalendarCount: 0,
+      source: "available_calendar_count",
+    });
+    expect(resolveNeetoCalCalendarConnection({})).toEqual({
+      state: "unknown",
+      availableCalendarCount: null,
+      source: "none",
+    });
+    expect(
+      resolveNeetoCalCalendarConnection({ neetoCalendarProvider: "none" })
+    ).toEqual({
+      state: "not_connected",
+      availableCalendarCount: null,
+      source: "neeto_calendar_provider",
+    });
   });
 
   it("only exposes vendor ids on the admin card", () => {
