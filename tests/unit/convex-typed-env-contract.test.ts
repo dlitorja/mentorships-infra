@@ -114,7 +114,7 @@ function isProcessEnvExpression(node: ts.Expression): boolean {
   return false;
 }
 
-function collectBindingKeys(name: ts.BindingName, keys: Set<string>, out: string[]) {
+function collectBindingKeys(name: ts.BindingName, keys: Set<string>, out: string[]): void {
   if (ts.isIdentifier(name)) {
     if (keys.has(name.text)) out.push(name.text);
     return;
@@ -163,7 +163,7 @@ function analyzeEnvReads(
   let importsTypedEnv = false;
   const processEnvAliases = new Set<string>();
 
-  const recordRaw = (node: ts.Node, key: string) => {
+  const recordRaw = (node: ts.Node, key: string): void => {
     const { line } = sourceFile.getLineAndCharacterOfPosition(
       node.getStart(sourceFile),
     );
@@ -174,7 +174,7 @@ function analyzeEnvReads(
     });
   };
 
-  const visit = (node: ts.Node) => {
+  const visit = (node: ts.Node): void => {
     if (
       ts.isImportDeclaration(node) &&
       ts.isStringLiteral(node.moduleSpecifier) &&
