@@ -8,6 +8,7 @@ import {
   SESSION_CHANGE_CUTOFF_MS,
   SessionChangeCutoffError,
   assertSessionChangeAllowedForNeetoCalApi,
+  buildNeetoCalCutoffPayload,
   buildNeetoCalTemplateCutoffConfig,
   buildSessionChangeCutoffBlockedResult,
   evaluateSessionChangeCutoff,
@@ -206,6 +207,10 @@ describe("NeetoCal template cutoff mapping and pre-API enforcement", () => {
       reschedule: "rescheduling_lead_time",
     });
     expect(SESSION_CHANGE_CUTOFF_MINUTES).toBe(720);
+    expect(buildNeetoCalCutoffPayload()).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+    });
     expect(buildNeetoCalTemplateCutoffConfig("template_staging")).toEqual({
       template_id: "template_staging",
       cancellation_lead_time: 720,
@@ -221,6 +226,34 @@ describe("NeetoCal template cutoff mapping and pre-API enforcement", () => {
     expect(() =>
       buildNeetoCalTemplateCutoffConfig("tpl", Number.NaN)
     ).toThrow(/cutoffMinutes/i);
+    expect(() => buildNeetoCalCutoffPayload(1.5)).toThrow(/cutoffMinutes/i);
+  });
+
+  it("adopts API 720-minute payloads while Huckleberry still blocks inside 12h before API", () => {
+    const linkPayload = buildNeetoCalCutoffPayload();
+    const templatePayload = buildNeetoCalTemplateCutoffConfig("tpl_staging");
+    expect(linkPayload).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+    });
+    expect(templatePayload).toMatchObject({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+    });
+    expect(() =>
+      assertSessionChangeAllowedForNeetoCalApi({
+        scheduledAt: scheduled,
+        now: cutoff + 1,
+        action: "cancel",
+      })
+    ).toThrow(SessionChangeCutoffError);
+    expect(() =>
+      assertSessionChangeAllowedForNeetoCalApi({
+        scheduledAt: scheduled,
+        now: cutoff + 1,
+        action: "reschedule",
+      })
+    ).toThrow(SessionChangeCutoffError);
   });
 
   it("requires Huckleberry pre-API cutoff enforcement because NeetoCal API bypasses cutoff", () => {

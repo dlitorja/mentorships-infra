@@ -13,6 +13,11 @@
  * guessed. Verify the real response in the P0 spike before enabling writes.
  */
 
+import {
+  buildNeetoCalCutoffPayload,
+  type NeetoCalCutoffPayload,
+} from "./session-change-cutoff";
+
 export type WorkingHoursInterval = { start: string; end: string };
 export type WorkingHours = Partial<
   Record<0 | 1 | 2 | 3 | 4 | 5 | 6, WorkingHoursInterval[]>
@@ -54,14 +59,13 @@ export type NeetoAvailabilityPayload = {
 };
 
 /**
- * Link-settings payload for PATCH /meetings/{sid}. Deliberately excludes
- * `cancellation_lead_time` / `rescheduling_lead_time`: vendor confirms those
- * fields exist in the NeetoCal app/template now but API support comes later,
- * and the NeetoCal API bypasses cutoff regardless. The 12h cutoff is
- * configured on the template (`template_id`) for UI behavior and enforced by
- * Huckleberry before any cancel/reschedule API call.
+ * Link-settings payload for PATCH /meetings/{meeting_sid}. Vendor docs
+ * (2026-12-22) support `cancellation_lead_time` / `rescheduling_lead_time`
+ * (integer minutes, min 0) here and on PATCH /meeting-templates/{id}; we
+ * configure 720 minutes for both. API cancellations still bypass cutoff, so
+ * Huckleberry keeps enforcing the 12h cutoff before any vendor call.
  */
-export type NeetoLinkSettingsPayload = {
+export type NeetoLinkSettingsPayload = NeetoCalCutoffPayload & {
   duration?: number;
   before_buffer_time?: number;
   after_buffer_time?: number;
@@ -82,13 +86,14 @@ export type NeetoLinkSettingsPayload = {
  * values, but unset/invalid fields fall back to these vendor defaults instead
  * of being omitted.
  *
- * cancellation_lead_time / rescheduling_lead_time exist in the NeetoCal app
- * and template now but are not writable through the external API yet; they
- * are configured on the template via `buildTemplateCutoffConfiguration` /
- * `getNeetoCalTemplateCutoffConfig` and the 12-hour Huckleberry cutoff is
- * enforced before API calls (merged via PR #1340).
+ * cancellation_lead_time / rescheduling_lead_time are writable through
+ * PATCH `/meetings/{meeting_sid}` and PATCH `/meeting-templates/{id}` as of
+ * 2026-12-22; both default to 720 minutes (12h). API cancellations still
+ * bypass cutoff, so the 12h Huckleberry cutoff gate remains mandatory before
+ * API calls.
  */
 export const NEETOCAL_LINK_SETTING_DEFAULTS = Object.freeze({
+  ...buildNeetoCalCutoffPayload(),
   duration: 60,
   after_buffer_time: 15,
   lead_time: 1440,

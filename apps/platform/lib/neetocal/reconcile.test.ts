@@ -125,6 +125,8 @@ describe("computeProvisioningDiff", () => {
         name: "instructor",
       },
       linkSettings: {
+        cancellation_lead_time: 720,
+        rescheduling_lead_time: 720,
         duration: 60,
         after_buffer_time: 15,
         lead_time: 1440,

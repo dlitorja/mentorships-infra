@@ -217,3 +217,136 @@ describe("buildNeetoCalSyncStatusCardModel", () => {
     ).toBe("pass");
   });
 });
+
+describe("authoritative NeetoCal List calendar connections status", () => {
+  const listRow = {
+    name: "Synthetic Instructor",
+    email: " INSTRUCTOR@Example.com ",
+    google_calendar: "connected" as const,
+    outlook: "not_connected" as const,
+    icloud: "needs_reconnecting" as const,
+  };
+
+  it("uses List calendar connections over interim available_calendars per provider", () => {
+    expect(
+      resolveNeetoCalCalendarConnection({
+        email: "instructor@example.com",
+        neetoCalendarProvider: "google",
+        availableCalendars: [],
+        calendarConnections: [listRow],
+      })
+    ).toEqual({
+      state: "connected",
+      availableCalendarCount: null,
+      source: "calendar_connections",
+    });
+
+    const ready = buildNeetoCalSyncStatusCardModel({
+      role: "instructor",
+      flags: enabledFlags,
+      instructor: {
+        ...readyInstructor,
+        availableCalendars: [],
+        calendarConnections: [listRow],
+      },
+    });
+    expect(ready.status).toBe("ready");
+    expect(ready.badgeLabel).toBe("Ready");
+    expect(
+      ready.readiness.find((item) => item.key === "calendar")?.status
+    ).toBe("pass");
+  });
+
+  it("surfaces needs_reconnecting clearly for the selected provider", () => {
+    expect(
+      resolveNeetoCalCalendarConnection({
+        email: "instructor@example.com",
+        neetoCalendarProvider: "icloud",
+        availableCalendars: ["primary_calendar"],
+        calendarConnections: [listRow],
+      })
+    ).toEqual({
+      state: "needs_reconnecting",
+      availableCalendarCount: null,
+      source: "calendar_connections",
+    });
+
+    const model = buildNeetoCalSyncStatusCardModel({
+      role: "instructor",
+      flags: enabledFlags,
+      instructor: {
+        ...readyInstructor,
+        neetoCalendarProvider: "icloud",
+        calendarConnections: [listRow],
+      },
+    });
+    expect(model.status).toBe("needs_reconnecting");
+    expect(model.badgeLabel).toBe("Needs reconnecting");
+    expect(model.title).toContain("needs reconnecting");
+    expect(model.description).toContain("needs_reconnecting");
+    expect(model.description).toContain("NeetoCal hosts Google OAuth");
+    const calendar = model.readiness.find((item) => item.key === "calendar");
+    expect(calendar?.status).toBe("warning");
+    expect(calendar?.detail).toContain("List calendar connections");
+    expect(calendar?.detail).toContain("needs_reconnecting");
+  });
+
+  it("surfaces authoritative not_connected separately from empty available_calendars fallback", () => {
+    expect(
+      resolveNeetoCalCalendarConnection({
+        email: "instructor@example.com",
+        neetoCalendarProvider: "outlook",
+        availableCalendars: ["primary_calendar"],
+        calendarConnections: [listRow],
+      })
+    ).toEqual({
+      state: "not_connected",
+      availableCalendarCount: null,
+      source: "calendar_connections",
+    });
+
+    const model = buildNeetoCalSyncStatusCardModel({
+      role: "admin",
+      flags: enabledFlags,
+      instructor: {
+        ...readyInstructor,
+        neetoCalendarProvider: "outlook",
+        availableCalendars: ["primary_calendar"],
+        calendarConnections: [listRow],
+      },
+    });
+    expect(model.status).toBe("disconnected");
+    const calendar = model.readiness.find((item) => item.key === "calendar");
+    expect(calendar?.status).toBe("warning");
+    expect(calendar?.detail).toContain("List calendar connections reports not_connected");
+    expect(calendar?.detail).not.toContain("available_calendars is empty");
+  });
+
+  it("aggregates per-provider status when provider metadata is absent and falls back only without a matching row", () => {
+    expect(
+      resolveNeetoCalCalendarConnection({
+        email: "instructor@example.com",
+        calendarConnections: [listRow],
+      })
+    ).toEqual({
+      state: "needs_reconnecting",
+      availableCalendarCount: null,
+      source: "calendar_connections",
+    });
+
+    expect(
+      resolveNeetoCalCalendarConnection({
+        email: "instructor@example.com",
+        neetoCalendarProvider: "google",
+        availableCalendars: [],
+        calendarConnections: [
+          { ...listRow, email: "someone-else@example.com" },
+        ],
+      })
+    ).toEqual({
+      state: "not_connected",
+      availableCalendarCount: 0,
+      source: "available_calendars",
+    });
+  });
+});

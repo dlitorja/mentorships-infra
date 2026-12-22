@@ -71,11 +71,11 @@ export function getNeetoCalTemplateId(): string | null {
 }
 
 /**
- * Desired NeetoCal template cutoff fields (12h/720 minutes) keyed by the
- * configured `template_id`. Vendor confirms the fields exist in app/template
- * settings now; API write support is later and the API bypasses cutoff, so
- * this is a configuration/design target only. Huckleberry keeps enforcing the
- * 12h gate before any vendor cancel/reschedule call.
+ * Desired NeetoCal template cutoff PATCH payload (12h/720 minutes) keyed by
+ * the configured `template_id`. Vendor API supports these fields on
+ * PATCH `/meeting-templates/{id}` and PATCH `/meetings/{sid}` as of
+ * 2026-12-22, but API cancellations still bypass cutoff. Huckleberry keeps
+ * enforcing the 12h gate before any vendor cancel/reschedule call.
  */
 export function getNeetoCalTemplateCutoffConfig(): NeetoCalTemplateCutoffConfig | null {
   const templateId = getNeetoCalTemplateId();

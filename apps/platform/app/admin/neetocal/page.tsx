@@ -13,17 +13,19 @@ import {
   buildNeetoCalSyncStatusCardModel,
   type NeetoCalSyncStatusCardModel,
 } from "@/lib/neetocal/status";
+import { listNeetoCalCalendarConnectionsForEmails } from "@/lib/neetocal/calendarConnections";
 import NeetoCalWebhookLedgerClient from "./webhook-ledger-client";
 
 export const dynamic = "force-dynamic";
 
 const STATUS_PRIORITY: Record<string, number> = {
   failed: 0,
-  disconnected: 1,
-  pending: 2,
-  unconfigured: 3,
-  disabled: 4,
-  ready: 5,
+  needs_reconnecting: 1,
+  disconnected: 2,
+  pending: 3,
+  unconfigured: 4,
+  disabled: 5,
+  ready: 6,
 };
 
 export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
@@ -41,6 +43,27 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
     apiConfigured: hasNeetoCalApiConfig(),
     templateConfigured: Boolean(getNeetoCalTemplateId()),
   };
+
+  // Authoritative List calendar connections lookup is read-only and only runs
+  // when the NeetoCal env + sync gates and API config are all enabled. Any
+  // failure falls back to stored available_calendars/projection metadata.
+  let calendarConnections: Awaited<
+    ReturnType<typeof listNeetoCalCalendarConnectionsForEmails>
+  > | null = null;
+  if (flags.envEnabled && flags.syncEnabled && flags.apiConfigured) {
+    const emails = result.instructors
+      .map((instructor) => instructor.email)
+      .filter((email): email is string => Boolean(email?.trim()));
+    if (emails.length > 0) {
+      try {
+        calendarConnections = await listNeetoCalCalendarConnectionsForEmails(emails);
+      } catch {
+        console.error(
+          "NeetoCal calendar connection status lookup failed; falling back to stored calendar metadata."
+        );
+      }
+    }
+  }
 
   const entries: Array<{ id: string; model: NeetoCalSyncStatusCardModel }> =
     result.instructors
@@ -62,6 +85,7 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
             maxBookingAdvanceDays: instructor.maxBookingAdvanceDays,
             neetoTeamMemberId: instructor.neetoTeamMemberId,
             neetoMeetingSid: instructor.neetoMeetingSid,
+            calendarConnections,
             availableCalendarCount: instructor.neetoAvailableCalendarCount,
             neetoCalendarProvider: instructor.neetoCalendarProvider,
             neetoSyncState: instructor.neetoSyncState,
@@ -108,7 +132,8 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
           <p className="text-sm text-muted-foreground">
             {models.length} active instructor{models.length === 1 ? "" : "s"}
             {result.capped ? " (capped at 50)" : ""} · ready{" "}
-            {counts.ready ?? 0} · pending {counts.pending ?? 0} · failed{" "}
+            {counts.ready ?? 0} · pending {counts.pending ?? 0} · needs
+            reconnecting {counts.needs_reconnecting ?? 0} · failed{" "}
             {counts.failed ?? 0} · disconnected{" "}
             {counts.disconnected ?? 0}
           </p>

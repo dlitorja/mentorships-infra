@@ -82,6 +82,8 @@ describe("mapBlockedRangesToOverrides", () => {
 describe("mapSchedulingSettingsToLinkSettings", () => {
   it("maps buffer, lead time, duration, and advance window with vendor defaults", () => {
     expect(NEETOCAL_LINK_SETTING_DEFAULTS).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
       duration: 60,
       after_buffer_time: 15,
       lead_time: 1440,
@@ -96,6 +98,8 @@ describe("mapSchedulingSettingsToLinkSettings", () => {
       maxBookingAdvanceDays: 60,
     });
     expect(payload).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
       duration: 45,
       after_buffer_time: 20,
       lead_time: 240,
@@ -103,10 +107,10 @@ describe("mapSchedulingSettingsToLinkSettings", () => {
       schedulable_range_type: "number_of_days_into_the_future",
       number_of_schedulable_days_into_the_future: 60,
     });
-    // Vendor confirms API write support for cancellation/rescheduling
-    // lead-time fields comes later; do not invent unsupported link fields.
-    expect(payload).not.toHaveProperty("cancellation_lead_time");
-    expect(payload).not.toHaveProperty("rescheduling_lead_time");
+    // API docs (2026-12-22) support cutoff fields on PATCH /meetings/{sid};
+    // link settings include 720-minute cutoff fields by default.
+    expect(payload.cancellation_lead_time).toBe(720);
+    expect(payload.rescheduling_lead_time).toBe(720);
   });
 
   it("uses vendor defaults for unset or invalid values", () => {

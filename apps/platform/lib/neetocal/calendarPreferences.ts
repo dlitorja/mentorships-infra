@@ -119,7 +119,9 @@ export function mapCalendarPreferencesToPatch(
 
 /**
  * Normalize a calendar-preferences response fixture using the exact vendor
- * field names. An empty `available_calendars` means not connected.
+ * field names. An empty `available_calendars` means not connected and is an
+ * interim fallback only when no authoritative `GET /calendar-connections`
+ * (List calendar connections) row is available; see calendarConnections.ts.
  */
 export function parseNeetoCalCalendarPreferences(
   raw: unknown

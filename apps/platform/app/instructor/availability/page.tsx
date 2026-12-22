@@ -15,6 +15,7 @@ import {
   buildNeetoCalSyncStatusCardModel,
   hasConfiguredWorkingHours,
 } from "@/lib/neetocal/status";
+import { listNeetoCalCalendarConnectionsForEmails } from "@/lib/neetocal/calendarConnections";
 import { api } from "@/convex/_generated/api";
 import { fetchQuery } from "convex/nextjs";
 
@@ -47,14 +48,39 @@ export default async function InstructorAvailabilityPage() {
     );
   }
 
+  const flags = {
+    envEnabled: isNeetoCalEnvEnabled(),
+    syncEnabled: isNeetoCalSyncEnvEnabled(),
+    apiConfigured: hasNeetoCalApiConfig(),
+    templateConfigured: Boolean(getNeetoCalTemplateId()),
+  };
+
+  // Authoritative List calendar connections lookup is read-only and only runs
+  // when NeetoCal env + sync gates and API config are enabled; failure falls
+  // back to stored available_calendars/projection metadata.
+  let calendarConnections: Awaited<
+    ReturnType<typeof listNeetoCalCalendarConnectionsForEmails>
+  > | null = null;
+  if (
+    flags.envEnabled &&
+    flags.syncEnabled &&
+    flags.apiConfigured &&
+    instructorRecord.email?.trim()
+  ) {
+    try {
+      calendarConnections = await listNeetoCalCalendarConnectionsForEmails([
+        instructorRecord.email,
+      ]);
+    } catch {
+      console.error(
+        "NeetoCal calendar connection status lookup failed; falling back to stored calendar metadata."
+      );
+    }
+  }
+
   const neetoCalStatus = buildNeetoCalSyncStatusCardModel({
     role: "instructor",
-    flags: {
-      envEnabled: isNeetoCalEnvEnabled(),
-      syncEnabled: isNeetoCalSyncEnvEnabled(),
-      apiConfigured: hasNeetoCalApiConfig(),
-      templateConfigured: Boolean(getNeetoCalTemplateId()),
-    },
+    flags,
     instructor: {
       email: instructorRecord.email,
       timeZone: instructorRecord.timeZone,
@@ -68,6 +94,7 @@ export default async function InstructorAvailabilityPage() {
       maxBookingAdvanceDays: instructorRecord.maxBookingAdvanceDays,
       neetoTeamMemberId: instructorRecord.neetoTeamMemberId,
       neetoMeetingSid: instructorRecord.neetoMeetingSid,
+      calendarConnections,
       availableCalendarCount: instructorRecord.neetoAvailableCalendarCount,
       neetoCalendarProvider: instructorRecord.neetoCalendarProvider,
       neetoSyncState: instructorRecord.neetoSyncState,

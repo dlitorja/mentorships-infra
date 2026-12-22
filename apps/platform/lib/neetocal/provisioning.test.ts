@@ -112,6 +112,8 @@ describe("P1 provisioning scaffold", () => {
       overrides: [{ date: "2026-12-24", periods: [] }],
     });
     expect(plan.linkSettings).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
       duration: 60,
       after_buffer_time: 15,
       lead_time: 1440,
@@ -127,6 +129,8 @@ describe("P1 provisioning scaffold", () => {
       templateId: "tpl_1",
     });
     expect(plan.templateDefaults).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
       duration: 60,
       after_buffer_time: 15,
       lead_time: 1440,
@@ -134,6 +138,8 @@ describe("P1 provisioning scaffold", () => {
       number_of_schedulable_days_into_the_future: 30,
     });
     expect(plan.linkSettings).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
       duration: 60,
       after_buffer_time: 15,
       lead_time: 1440,

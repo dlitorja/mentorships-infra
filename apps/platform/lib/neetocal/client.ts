@@ -22,7 +22,13 @@ export class NeetoCalApiError extends Error {
   }
 }
 
-export type NeetoCalQueryValue = string | number | boolean | undefined | null;
+export type NeetoCalQueryValue =
+  | string
+  | number
+  | boolean
+  | undefined
+  | null
+  | readonly (string | number)[];
 
 export type NeetoCalFetchOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
@@ -50,7 +56,15 @@ function buildUrl(baseUrl: string, path: string, query?: NeetoCalFetchOptions["q
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined || value === null) continue;
-      url.searchParams.set(key, String(value));
+      if (Array.isArray(value)) {
+        // Repeated params (e.g. `emails[]=a&emails[]=b`) are required by
+        // NeetoCal list endpoints; never join them into one comma value.
+        for (const entry of value) {
+          url.searchParams.append(key, String(entry));
+        }
+      } else {
+        url.searchParams.set(key, String(value));
+      }
     }
   }
   return url.toString();
