@@ -14,14 +14,16 @@
  * handled by the caller's timezone formatter (`apps/platform/lib/timezone.ts`).
  * No fee/refund/payment behavior is part of this cutoff.
  *
- * NeetoCal vendor answers (Sagar Anadkat, 2026-12-21):
- * - `cancellation_lead_time` and `rescheduling_lead_time` exist in the
- *   NeetoCal app/template now; API write support comes later.
+ * NeetoCal vendor/API update (2026-12-22, apidocs.neetocal.com):
+ * - `cancellation_lead_time` and `rescheduling_lead_time` (integer minutes,
+ *   min 0) are now writable through PATCH `/meetings/{meeting_sid}` and
+ *   PATCH `/meeting-templates/{id}`. We configure 720 minutes for both.
  * - `template_id` propagates template settings to scheduling links.
  * - After cutoff the student cannot cancel/reschedule in NeetoCal UI; the
- *   NeetoCal API bypasses cutoff. Huckleberry must therefore enforce the 12h
- *   cutoff before every cancel/reschedule API call, never relying on the
- *   vendor.
+ *   **NeetoCal API bypasses cutoff** ("It doesn't apply to cancellations made
+ *   through the API, which count as the host's"). Huckleberry must therefore
+ *   keep enforcing the 12h cutoff before every cancel/reschedule API call,
+ *   never relying on the vendor.
  */
 
 export const SESSION_CHANGE_CUTOFF_HOURS = 12;
@@ -30,19 +32,23 @@ export const SESSION_CHANGE_CUTOFF_MS =
   SESSION_CHANGE_CUTOFF_HOURS * 60 * 60 * 1000;
 
 /**
- * Vendor field names for the 12h cutoff in NeetoCal app/template settings.
- * They are configuration targets for the template (via `template_id`) until
- * API support lands. Do not add them to `NeetoLinkSettingsPayload` yet.
+ * Vendor field names for the 12h cutoff in NeetoCal meeting-link and
+ * meeting-template PATCH payloads. API write support is available as of
+ * 2026-12-22; Huckleberry still enforces the 12h cutoff before any API call
+ * because the vendor documents that API cancellations bypass cutoff.
  */
 export const NEETOCAL_TEMPLATE_CUTOFF_FIELDS = {
   cancel: "cancellation_lead_time",
   reschedule: "rescheduling_lead_time",
 } as const;
 
-export type NeetoCalTemplateCutoffConfig = {
-  template_id: string;
+export type NeetoCalCutoffPayload = {
   cancellation_lead_time: number;
   rescheduling_lead_time: number;
+};
+
+export type NeetoCalTemplateCutoffConfig = NeetoCalCutoffPayload & {
+  template_id: string;
 };
 
 export const SESSION_CHANGE_CUTOFF_ERROR_CODE = "SESSION_CHANGE_CUTOFF" as const;
@@ -207,11 +213,34 @@ export function isSessionChangeCutoffError(error: unknown): boolean {
 }
 
 /**
- * Builds the desired NeetoCal template cutoff configuration for operator/UI
- * setup (12h = 720 minutes for both cancellation and rescheduling). The
- * vendor's API does not yet expose these fields, and the API bypasses cutoff,
- * so this is a template/design target only and never replaces the Huckleberry
- * server-side gate.
+ * Builds the cutoff fields for PATCH `/meetings/{meeting_sid}` and
+ * PATCH `/meeting-templates/{id}` (12h = 720 minutes for both cancellation
+ * and rescheduling). Validates the vendor's min-0 integer-minutes contract.
+ * These API fields do not replace the Huckleberry pre-API gate: vendor docs
+ * state API cancellations bypass cutoff.
+ */
+export function buildNeetoCalCutoffPayload(
+  cutoffMinutes: number = SESSION_CHANGE_CUTOFF_MINUTES
+): NeetoCalCutoffPayload {
+  if (
+    !Number.isInteger(cutoffMinutes) ||
+    cutoffMinutes < 0
+  ) {
+    throw new RangeError(
+      "cutoffMinutes must be a non-negative integer (NeetoCal API minutes)"
+    );
+  }
+  return {
+    cancellation_lead_time: cutoffMinutes,
+    rescheduling_lead_time: cutoffMinutes,
+  };
+}
+
+/**
+ * Builds the desired NeetoCal template cutoff PATCH payload for
+ * PATCH `/meeting-templates/{id}` (12h = 720 minutes for both cancellation
+ * and rescheduling). API support is available now, but API cancellations
+ * still bypass cutoff, so this never replaces the Huckleberry server gate.
  */
 export function buildNeetoCalTemplateCutoffConfig(
   templateId: string | null | undefined,
@@ -223,20 +252,17 @@ export function buildNeetoCalTemplateCutoffConfig(
       "A NeetoCal template id is required to configure cancellation/rescheduling cutoff fields"
     );
   }
-  if (!Number.isFinite(cutoffMinutes) || cutoffMinutes < 0) {
-    throw new RangeError("cutoffMinutes must be a non-negative finite number");
-  }
   return {
     template_id: id,
-    cancellation_lead_time: cutoffMinutes,
-    rescheduling_lead_time: cutoffMinutes,
+    ...buildNeetoCalCutoffPayload(cutoffMinutes),
   };
 }
 
 /**
  * Mandatory Huckleberry guard to call immediately before any NeetoCal
  * cancel/reschedule API request. Throws a typed cutoff error inside the 12h
- * window; vendor API/UI cutoff behavior must never be trusted.
+ * window; vendor docs explicitly say API cancellations bypass cutoff, so
+ * vendor API/UI behavior must never be trusted.
  */
 export function assertSessionChangeAllowedForNeetoCalApi(args: {
   scheduledAt: number;

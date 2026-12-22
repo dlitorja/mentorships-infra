@@ -81,7 +81,7 @@ Verified in code/docs (fixtures/tests) vs still requiring vendor confirmation:
 | Provisioning endpoints | Plan/builders assume `POST /team-members` body `{ emails: [email] }` and a meeting-from-template body `{ template_id, hosts, slug, name }` (`provisioning.ts`, tests). Docs disagree: briefing says `POST /scheduling-links`, integration plan §13.1 says `POST /meetings` | Exact path and field names for team member + link create/update; response fields (ids/sids/status); invite/resend behavior; template/availability response shapes |
 | Booking fields/errors | Contract only (plan §2.2): `POST /bookings` without `override_availability`; 201 stores SID; 409/422 slot conflict; 5xx keeps session `failed` and retries; `PATCH /bookings/{sid}` reschedule/cancel; client retries GET only on 429/5xx and never replays writes (`client.ts`, test) | Actual success/error response bodies; SID field name; `metadata`/`form_responses` round-trip; override/`already_overridden` echo; cancel status value |
 | Buffers / stale reads | Mappers send only `after_buffer_time` for `bufferMinutesBetweenSessions`, `lead_time` (minutes assumed) with `is_lead_time_in_business_days: false`, and advance as `number_of_days_into_the_future` (`mappers.ts`, tests). No slots cache/rate-limit code exists yet | Vendor semantics of before/after buffer (does single after-buffer avoid doubling?); lead-time units; whether PATCH affects existing bookings immediately; slots cache/stale-read behavior; T2 sync lag (Google ≤ 30 min, iCloud ≤ 10 min per eval §6.2 Q8) |
-| Calendar response | Schema enum `neetoCalendarProvider` (`google`/`outlook`/`icloud`/`none`); plan §2.6 allows inferred connection status if no endpoint; docs note iCloud uses app-specific password + polling and revokes on Apple ID password change | Actual calendar-preferences/connection response shape; connected-provider/busy-calendar fields; multiple calendars per provider; disconnected behavior |
+| Calendar response | Authoritative `GET /calendar-connections` returns per-provider `connected` / `needs_reconnecting` / `not_connected` (see 2026-12-22 update below); `status.ts` uses it first and falls back to interim `available_calendars` (empty = not connected) only when no authoritative row matches; no Google tokens stored by Huckleberry | Multi-calendar edge cases beyond documented provider statuses; live staging verification only after separate approval; no production behavior change |
 | Timezone | Mappers pass `time_zone` through unchanged (IANA string), convert `HH:MM` → 12-hour vendor times, expand date-only blocked ranges in UTC; P0 T9 reported PASS by coordinator but not in repo docs | Vendor acceptance of IANA zones (DST + half-hour zones), date-override interpretation timezone, DST-day lead/buffer behavior; add measured T9 evidence to §7 |
 
 ### Vendor answers recorded 2026-12-21 (Sagar Anadkat)
@@ -90,12 +90,15 @@ These answers are authoritative for the P1/N3 design; no live vendor provisionin
 API calls are implied by recording them here.
 
 - **Cutoff/template fields:** `cancellation_lead_time` and `rescheduling_lead_time`
-  exist in the NeetoCal app/template now; API support comes later. `template_id`
-  propagates template settings. After cutoff the student cannot cancel/reschedule in
-  the NeetoCal UI, but the **NeetoCal API bypasses cutoff** — Huckleberry must keep
-  enforcing the 12h cutoff before every cancel/reschedule API call. Template target:
+  exist in the NeetoCal app/template now; API write support was confirmed available on
+  **2026-12-22** via `PATCH /meetings/{meeting_sid}` and
+  `PATCH /meeting-templates/{id}` (see Dec 22 update below). `template_id` propagates
+  template settings. After cutoff the student cannot cancel/reschedule in the NeetoCal
+  UI, but the **NeetoCal API bypasses cutoff** — Huckleberry must keep enforcing the 12h
+  cutoff before every cancel/reschedule API call. Adopted value:
   720 minutes for both fields (`getNeetoCalTemplateCutoffConfig` in `config.ts` /
-  `buildNeetoCalTemplateCutoffConfig` in `session-change-cutoff.ts`).
+  `buildNeetoCalTemplateCutoffConfig` and `buildNeetoCalCutoffPayload` in
+  `session-change-cutoff.ts`).
 - **Vendor emails/invites (accepted 2026-12-22):** Disable NeetoCal confirmation,
   rescheduled, and cancelled emails; Huckleberry/Resend remains the authoritative booking
   confirmation owner and its confirmation email **must contain the join link**. The
@@ -107,10 +110,12 @@ API calls are implied by recording them here.
   or sends are implied. Do not describe the Google invite as disableable.
 - **Google OAuth/calendar connection:** Google OAuth is hosted by NeetoCal, which never
   returns or stores Google tokens to Huckleberry. A broken calendar connection emails
-  the instructor. An empty `available_calendars` list means **not connected**; calendar
-  preferences are `override_calendars` / `event_add_calendar_ids` and
-  `override_conflict_check_calendars` / `conflict_check_calendar_ids`; busy statuses
-  are `busy` / `oof`.
+  the instructor. Authoritative per-provider status comes from
+  `GET /calendar-connections` (see Dec 22 update below); the interim
+  `available_calendars` empty = **not connected** signal is used only when no
+  authoritative row is available. Calendar preferences are `override_calendars` /
+  `event_add_calendar_ids` and `override_conflict_check_calendars` /
+  `conflict_check_calendar_ids`; busy statuses are `busy` / `oof`.
 - **Webhooks:** Retries span roughly 5 hours, deliveries are unordered, and there is no
   event ID; fetch the booking's latest state and dedupe the same raw body.
 - **Provisioning:** No idempotency keys — use a deterministic slug and check existing
@@ -119,6 +124,31 @@ API calls are implied by recording them here.
   `schedulable_range_type: "number_of_days_into_the_future"`,
   `number_of_schedulable_days_into_the_future` 30, and set the template. No production
   provisioning/rollout without Dee approval.
+
+### Vendor API update recorded 2026-12-22 (apidocs.neetocal.com)
+
+- **Cutoff API support now available; 720 adopted, Huckleberry gate retained.**
+  `PATCH /meetings/{meeting_sid}` and `PATCH /meeting-templates/{id}` accept
+  `cancellation_lead_time` and `rescheduling_lead_time` (integer minutes, min 0). Links
+  and templates send **720** for both; `template_id` propagates. Vendor docs: cutoff
+  "doesn't apply to cancellations made through the API, which count as the host's", so
+  Huckleberry's 12h pre-API gate (`assertSessionChangeAllowedForNeetoCalApi` + Convex/API
+  cutoff enforcement) remains mandatory before vendor cancel/reschedule calls.
+- **Authoritative List calendar connections status.** `GET /calendar-connections` under
+  `https://{subdomain}.neetocal.com/api/external/v2` with `X-Api-Key`. Optional query:
+  `emails[]` (at most 50, pass once per email), `page_number` (1-based, default 1),
+  `page_size` (default 30). Response:
+  `{ calendar_connections: [{ name, email, google_calendar, outlook, icloud }],
+  pagination: { total_records, total_pages, current_page_number, page_size } }`.
+  Each provider is `connected | needs_reconnecting | not_connected`; `needs_reconnecting`
+  means reconnect is needed (shown even if another same-type account works);
+  `not_connected` means never connected/ disconnected/ dismissed broken-connection notice.
+  Workspace API key lists whole workspace; includes people who do not host a link yet.
+  `status.ts`/status surfaces use matching rows as authoritative per provider, surface
+  `needs_reconnecting` as a warning, and fall back to interim `available_calendars` only
+  when no authoritative row is available. No Google tokens are stored by Huckleberry;
+  NeetoCal hosts OAuth and emails the instructor on broken connections. Accepted
+  2026-12-22 duplicate Google Calendar invite policy wording above is unchanged.
 
 ## Google-side readiness checklist (throwaway instructor identity/calendar)
 

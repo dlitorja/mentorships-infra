@@ -42,6 +42,8 @@ export type MeetingFromTemplatePayload = {
 };
 
 export type NeetoCalTemplateDefaults = {
+  cancellation_lead_time: number;
+  rescheduling_lead_time: number;
   duration: number;
   after_buffer_time: number;
   lead_time: number;
@@ -50,14 +52,19 @@ export type NeetoCalTemplateDefaults = {
 };
 
 /**
- * Vendor-confirmed template defaults (Sagar Anadkat, 2026-12-21). Apply the
- * same values to the meeting template because template_id propagates to new
- * links. Pair these with `buildTemplateCutoffConfiguration` for the template's
- * 12h cancellation/rescheduling lead-time fields; API enforcement remains a
- * Huckleberry-side cutoff gate before vendor calls.
+ * Vendor-confirmed template defaults (Sagar Anadkat, 2026-12-21; API cutoff
+ * update 2026-12-22). Apply the same values to the meeting template because
+ * template_id propagates to new links, including `cancellation_lead_time` and
+ * `rescheduling_lead_time` = 720. Even though PATCH `/meeting-templates/{id}`
+ * accepts these fields now, Huckleberry still enforces the 12h cutoff before
+ * vendor cancel/reschedule calls because API cancellations bypass cutoff.
  */
 export const NEETOCAL_TEMPLATE_DEFAULTS: NeetoCalTemplateDefaults =
   Object.freeze({
+    cancellation_lead_time:
+      NEETOCAL_LINK_SETTING_DEFAULTS.cancellation_lead_time,
+    rescheduling_lead_time:
+      NEETOCAL_LINK_SETTING_DEFAULTS.rescheduling_lead_time,
     duration: NEETOCAL_LINK_SETTING_DEFAULTS.duration,
     after_buffer_time: NEETOCAL_LINK_SETTING_DEFAULTS.after_buffer_time,
     lead_time: NEETOCAL_LINK_SETTING_DEFAULTS.lead_time,
@@ -68,10 +75,11 @@ export const NEETOCAL_TEMPLATE_DEFAULTS: NeetoCalTemplateDefaults =
   });
 
 /**
- * Operator/template configuration target for the NeetoCal 12h free-change
- * cutoff. `template_id` propagates these template fields to links/meetings.
- * Not part of the API payload yet (vendor API support comes later; API
- * bypasses cutoff, so Huckleberry still enforces the gate before API calls).
+ * Typed PATCH `/meeting-templates/{id}` cutoff configuration for the NeetoCal
+ * 12h free-change cutoff (720 minutes each). `template_id` propagates these
+ * template fields to links/meetings. API support is available now, but API
+ * cancellations bypass cutoff, so Huckleberry still enforces the gate before
+ * any vendor call.
  */
 export function buildTemplateCutoffConfiguration(args: {
   templateId?: string | null;
@@ -209,9 +217,9 @@ export function buildMeetingFromTemplatePayload(args: {
     displayName,
   });
 
-  // `template_id` is the propagation mechanism for template-owned settings
-  // (including cutoff fields and disabled vendor emails). Do not inline
-  // template-only fields in this create payload while API support is pending.
+  // `template_id` is the propagation mechanism for template-owned settings.
+  // Cutoff fields are applied through PATCH /meeting-templates/{id} and
+  // PATCH /meetings/{sid} helpers; do not inline template settings here.
   return {
     template_id: templateId,
     hosts: [hostEmail],

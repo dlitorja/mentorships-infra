@@ -111,6 +111,8 @@ function makeDiffField(args: {
 }
 
 const LINK_SETTING_FIELDS: Array<keyof NeetoLinkSettingsPayload> = [
+  "cancellation_lead_time",
+  "rescheduling_lead_time",
   "duration",
   "before_buffer_time",
   "after_buffer_time",
