@@ -42,6 +42,7 @@ describe("NeetoCalSyncStatusCard", () => {
         hasWorkingHours: true,
         neetoTeamMemberId: "tm_fixture_1",
         neetoMeetingSid: "mt_fixture_1",
+        availableCalendars: ["primary_calendar"],
         neetoCalendarProvider: "google",
         neetoSyncState: "failed",
         neetoSyncError: "fixture failure",
@@ -57,5 +58,42 @@ describe("NeetoCalSyncStatusCard", () => {
     expect(screen.getByText("fixture failure")).toBeInTheDocument();
     expect(screen.getByText("tm_fixture_1")).toBeInTheDocument();
     expect(screen.getByText("mt_fixture_1")).toBeInTheDocument();
+  });
+
+  it("renders an authoritative needs_reconnecting warning clearly", () => {
+    const model = buildNeetoCalSyncStatusCardModel({
+      role: "instructor",
+      flags: {
+        envEnabled: true,
+        syncEnabled: true,
+        apiConfigured: true,
+        templateConfigured: true,
+      },
+      instructor: {
+        email: "instructor@example.com",
+        timeZone: "America/Chicago",
+        hasWorkingHours: true,
+        neetoTeamMemberId: "tm_fixture_1",
+        neetoMeetingSid: "mt_fixture_1",
+        neetoCalendarProvider: "icloud",
+        neetoSyncState: "ready",
+        calendarConnections: [
+          {
+            name: "Synthetic Instructor",
+            email: "instructor@example.com",
+            google_calendar: "not_connected",
+            outlook: "not_connected",
+            icloud: "needs_reconnecting",
+          },
+        ],
+      },
+    });
+
+    render(<NeetoCalSyncStatusCard model={model} />);
+
+    expect(
+      screen.getByText("Calendar needs reconnecting in NeetoCal")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Needs reconnecting")).toBeInTheDocument();
   });
 });

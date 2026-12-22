@@ -43,6 +43,25 @@ export function isValidEmail(email: string): boolean {
 }
 
 /**
+ * Whether the admin-onboarding student email should point the student at
+ * `/sign-up` to create a Clerk account. Existing student accounts skip the
+ * Clerk invitation in the onboard route and carry `assignedStudentClerkId`,
+ * so they must not be told to sign up even though no invitation id exists.
+ */
+export function adminOnboardingEmailNeedsSignUp(row: {
+  perInstructor: Array<{ clerkInvitationId?: string }>;
+  assignedStudentClerkId?: string;
+}): boolean {
+  const hasClerkInvitation = row.perInstructor.some(
+    (pair) => !!pair.clerkInvitationId
+  );
+  const hasExistingStudentAccount =
+    typeof row.assignedStudentClerkId === "string" &&
+    row.assignedStudentClerkId.trim().length > 0;
+  return !hasClerkInvitation && !hasExistingStudentAccount;
+}
+
+/**
  * Pure validation for the commit mutation. Returns an array of error
  * messages; empty array means the input is valid.
  */

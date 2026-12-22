@@ -6,6 +6,11 @@
  * only, and the API key / webhook secret are never exposed to the client.
  */
 
+import {
+  buildNeetoCalTemplateCutoffConfig,
+  type NeetoCalTemplateCutoffConfig,
+} from "./session-change-cutoff";
+
 export class NeetoCalNotConfiguredError extends Error {
   constructor(message: string) {
     super(message);
@@ -48,8 +53,34 @@ export function isNeetoCalSyncEnvEnabled(): boolean {
   return read("NEETOCAL_SYNC_ENABLED").toLowerCase() === "true";
 }
 
+/**
+ * Huckleberry-side email/invite suppression fallback kill switch (N3-A).
+ * Default off; when enabled only exact allowlisted recipients may receive
+ * Huckleberry-controlled booking/session-change/reminder emails.
+ */
+export function isNeetoCalEmailSuppressionEnvEnabled(): boolean {
+  return read("NEETOCAL_EMAIL_SUPPRESSION_ENABLED").toLowerCase() === "true";
+}
+
+export function getNeetoCalEmailSuppressionAllowlistRaw(): string {
+  return read("NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST");
+}
+
 export function getNeetoCalTemplateId(): string | null {
   return read("NEETOCAL_TEMPLATE_ID") || read("NEETOCAL_TEMPLATE") || null;
+}
+
+/**
+ * Desired NeetoCal template cutoff PATCH payload (12h/720 minutes) keyed by
+ * the configured `template_id`. Vendor API supports these fields on
+ * PATCH `/meeting-templates/{id}` and PATCH `/meetings/{sid}` as of
+ * 2026-12-22, but API cancellations still bypass cutoff. Huckleberry keeps
+ * enforcing the 12h gate before any vendor cancel/reschedule call.
+ */
+export function getNeetoCalTemplateCutoffConfig(): NeetoCalTemplateCutoffConfig | null {
+  const templateId = getNeetoCalTemplateId();
+  if (!templateId) return null;
+  return buildNeetoCalTemplateCutoffConfig(templateId);
 }
 
 export function hasNeetoCalApiConfig(): boolean {

@@ -13,17 +13,23 @@ import {
   buildNeetoCalSyncStatusCardModel,
   type NeetoCalSyncStatusCardModel,
 } from "@/lib/neetocal/status";
+import {
+  NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS,
+  NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS,
+  listNeetoCalCalendarConnectionsForEmails,
+} from "@/lib/neetocal/calendarConnections";
 import NeetoCalWebhookLedgerClient from "./webhook-ledger-client";
 
 export const dynamic = "force-dynamic";
 
 const STATUS_PRIORITY: Record<string, number> = {
   failed: 0,
-  disconnected: 1,
-  pending: 2,
-  unconfigured: 3,
-  disabled: 4,
-  ready: 5,
+  needs_reconnecting: 1,
+  disconnected: 2,
+  pending: 3,
+  unconfigured: 4,
+  disabled: 5,
+  ready: 6,
 };
 
 export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
@@ -41,6 +47,36 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
     apiConfigured: hasNeetoCalApiConfig(),
     templateConfigured: Boolean(getNeetoCalTemplateId()),
   };
+
+  // Authoritative List calendar connections lookup is read-only and only runs
+  // when the NeetoCal env + sync gates and API config are all enabled. Any
+  // failure falls back to stored available_calendars/projection metadata.
+  let calendarConnections: Awaited<
+    ReturnType<typeof listNeetoCalCalendarConnectionsForEmails>
+  > | null = null;
+  if (flags.envEnabled && flags.syncEnabled && flags.apiConfigured) {
+    const emails = result.instructors
+      .map((instructor) => instructor.email?.trim())
+      .filter(
+        (email): email is string =>
+          Boolean(email) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email!)
+      );
+    if (emails.length > 0) {
+      try {
+        calendarConnections = await listNeetoCalCalendarConnectionsForEmails(
+          emails,
+          {
+            timeoutMs: NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS,
+            maxAttempts: NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS,
+          }
+        );
+      } catch {
+        console.error(
+          "NeetoCal calendar connection status lookup failed; falling back to stored calendar metadata."
+        );
+      }
+    }
+  }
 
   const entries: Array<{ id: string; model: NeetoCalSyncStatusCardModel }> =
     result.instructors
@@ -62,6 +98,8 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
             maxBookingAdvanceDays: instructor.maxBookingAdvanceDays,
             neetoTeamMemberId: instructor.neetoTeamMemberId,
             neetoMeetingSid: instructor.neetoMeetingSid,
+            calendarConnections,
+            availableCalendarCount: instructor.neetoAvailableCalendarCount,
             neetoCalendarProvider: instructor.neetoCalendarProvider,
             neetoSyncState: instructor.neetoSyncState,
             neetoSyncError: instructor.neetoSyncError,
@@ -94,9 +132,12 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
           NeetoCal
         </h1>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          P1 dry-run status and the webhook delivery ledger. Read-only: no
-          vendor calls, session writes, or provisioning actions are performed
-          here.
+          P1 dry-run status and the webhook quarantine ledger. When the NeetoCal
+          env + sync gates and API config are enabled, this page makes a
+          read-only List calendar connections status request (short timeout,
+          no writes). It never provisions vendor resources, writes sessions or
+          bookings, or sends emails; requeue and manual-map ledger actions are
+          admin-only, audited, and never create sessions or bookings.
         </p>
       </div>
 
@@ -106,7 +147,8 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
           <p className="text-sm text-muted-foreground">
             {models.length} active instructor{models.length === 1 ? "" : "s"}
             {result.capped ? " (capped at 50)" : ""} · ready{" "}
-            {counts.ready ?? 0} · pending {counts.pending ?? 0} · failed{" "}
+            {counts.ready ?? 0} · pending {counts.pending ?? 0} · needs
+            reconnecting {counts.needs_reconnecting ?? 0} · failed{" "}
             {counts.failed ?? 0} · disconnected{" "}
             {counts.disconnected ?? 0}
           </p>

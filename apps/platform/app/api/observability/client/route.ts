@@ -43,6 +43,9 @@ const bodySchema = z.object({
   message: z.string().min(1).max(500),
   level: z.enum(["debug", "info", "warn", "error"]).default("error"),
   timestamp: z.string().max(40).optional(),
+  requestId: z.string().max(160).optional(),
+  releaseSha: z.string().max(160).optional(),
+  "$app_version": z.string().max(160).optional(),
   context: contextValueSchema.optional(),
 });
 
@@ -95,6 +98,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     error,
     level,
     message,
+    requestId: parsed.data.requestId,
+    releaseSha: parsed.data.releaseSha,
+    appVersion: parsed.data["$app_version"],
     context: {
       ...safeContext,
       clientReported: true,

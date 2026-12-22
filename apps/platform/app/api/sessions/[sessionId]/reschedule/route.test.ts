@@ -1,8 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { POST } from "./route";
 import { makeRequest } from "tests/unit/api-route-utils";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { tasks } from "@trigger.dev/sdk";
+import {
+  SESSION_CHANGE_CUTOFF_ERROR_CODE,
+  SESSION_CHANGE_CUTOFF_MESSAGE,
+} from "@/lib/neetocal/session-change-cutoff";
+import {
+  NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV,
+  NEETOCAL_EMAIL_SUPPRESSION_ENV,
+} from "@/lib/neetocal/email-suppression";
 
 vi.mock("@/lib/auth-helpers", () => ({
   requireRoleForApi: vi.fn(() => ({ id: "user_123" })),
@@ -69,6 +77,8 @@ function makeRescheduleRequest(body: object, sessionId: string = "session_1") {
 describe("POST /api/sessions/[sessionId]/reschedule", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "");
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "");
     mockGetAuthenticatedConvexClient.mockResolvedValue(convexClient);
     convexClient.query.mockImplementation((api: any, args: any) => {
       if (args.id === "session_1") return session;
@@ -78,6 +88,10 @@ describe("POST /api/sessions/[sessionId]/reschedule", () => {
     });
     convexClient.mutation.mockResolvedValue(null);
     mockTasksTrigger.mockResolvedValue({ ok: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("returns 401 when not authenticated", async () => {
@@ -163,5 +177,72 @@ describe("POST /api/sessions/[sessionId]/reschedule", () => {
     const response = await POST(request, { params });
     expect(response.status).toBe(200);
     expect(mockTasksTrigger).not.toHaveBeenCalled();
+  });
+
+  it("maps a blocked cutoff mutation result to 409 with no notification trigger", async () => {
+    convexClient.mutation.mockResolvedValueOnce({
+      ok: false,
+      allowed: false,
+      action: "reschedule",
+      scheduledAt: session.scheduledAt,
+      now: session.scheduledAt - 11 * 60 * 60 * 1000,
+      cutoffAt: session.scheduledAt - 12 * 60 * 60 * 1000,
+      code: SESSION_CHANGE_CUTOFF_ERROR_CODE,
+      message: SESSION_CHANGE_CUTOFF_MESSAGE,
+    });
+    const { request, params } = makeRescheduleRequest({
+      newScheduledAt: futureDate.toISOString(),
+    });
+    const response = await POST(request, { params });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: SESSION_CHANGE_CUTOFF_MESSAGE,
+      code: SESSION_CHANGE_CUTOFF_ERROR_CODE,
+    });
+    expect(mockTasksTrigger).not.toHaveBeenCalled();
+  });
+
+  it("maps a thrown cutoff error to 409 with no notification trigger", async () => {
+    convexClient.mutation.mockRejectedValueOnce(
+      Object.assign(new Error("cutoff"), {
+        data: { code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+      })
+    );
+    const { request, params } = makeRescheduleRequest({
+      newScheduledAt: futureDate.toISOString(),
+    });
+    const response = await POST(request, { params });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: SESSION_CHANGE_CUTOFF_MESSAGE,
+      code: SESSION_CHANGE_CUTOFF_ERROR_CODE,
+    });
+    expect(mockTasksTrigger).not.toHaveBeenCalled();
+  });
+
+  it("suppresses the Huckleberry notification when email suppression is enabled and recipient is not allowlisted", async () => {
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "true");
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "allowed@example.com");
+    const { request, params } = makeRescheduleRequest({
+      newScheduledAt: futureDate.toISOString(),
+    });
+    const response = await POST(request, { params });
+    expect(response.status).toBe(200);
+    expect(convexClient.mutation).toHaveBeenCalled();
+    expect(mockTasksTrigger).not.toHaveBeenCalled();
+  });
+
+  it("sends the Huckleberry notification when suppression is enabled and recipient is allowlisted", async () => {
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "true");
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "student@example.com");
+    const { request, params } = makeRescheduleRequest({
+      newScheduledAt: futureDate.toISOString(),
+    });
+    const response = await POST(request, { params });
+    expect(response.status).toBe(200);
+    expect(mockTasksTrigger).toHaveBeenCalledWith(
+      "session-rescheduled-notifications",
+      expect.any(Object)
+    );
   });
 });

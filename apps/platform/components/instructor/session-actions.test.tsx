@@ -4,6 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { SessionActions, type SessionActionSession } from "./session-actions";
 import { renderWithProviders } from "tests/unit/test-utils";
 import { parseDateTimeLocalToUtcMillis } from "@/lib/timezone";
+import {
+  SESSION_CHANGE_CUTOFF_MESSAGE,
+} from "@/lib/neetocal/session-change-cutoff";
 
 const mockRouterModule = vi.hoisted(() => {
   const mockRouter = {
@@ -48,7 +51,8 @@ vi.mock("../../lib/queries/use-session-actions", () => ({
 
 const baseSession: SessionActionSession = {
   id: "session_123",
-  scheduledAt: new Date("2026-08-15T18:00:00Z").getTime(),
+  // Far enough in the future to stay outside the 12-hour change cutoff.
+  scheduledAt: Date.now() + 72 * 60 * 60 * 1000,
   studentEmail: "student@example.com",
   notes: "Initial notes",
   status: "scheduled",
@@ -213,5 +217,41 @@ describe("SessionActions", () => {
     });
     renderActions();
     expect(screen.getByRole("button", { name: /reschedule session/i })).toBeDisabled();
+  });
+
+  it("disables reschedule and cancel inside the 12-hour cutoff with safe copy", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T12:00:00.000Z"));
+      const insideCutoff = {
+        ...baseSession,
+        scheduledAt: new Date("2026-12-20T22:00:00.000Z").getTime(), // 10h ahead
+      };
+      renderActions(insideCutoff);
+      const reschedule = screen.getByRole("button", { name: /reschedule session/i });
+      const cancel = screen.getByRole("button", { name: /cancel session/i });
+      expect(reschedule).toBeDisabled();
+      expect(cancel).toBeDisabled();
+      expect(reschedule).toHaveAttribute("title", SESSION_CHANGE_CUTOFF_MESSAGE);
+      expect(cancel).toHaveAttribute("title", SESSION_CHANGE_CUTOFF_MESSAGE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps reschedule and cancel enabled at/after the 12-hour cutoff", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-20T12:00:00.000Z"));
+      const atBoundary = {
+        ...baseSession,
+        scheduledAt: new Date("2026-12-21T00:00:00.000Z").getTime(), // exactly 12h ahead
+      };
+      renderActions(atBoundary);
+      expect(screen.getByRole("button", { name: /reschedule session/i })).toBeEnabled();
+      expect(screen.getByRole("button", { name: /cancel session/i })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

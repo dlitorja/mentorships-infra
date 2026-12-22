@@ -6,6 +6,13 @@ import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { requireRoleForApi } from "@/lib/auth-helpers";
 import { tasks } from "@trigger.dev/sdk";
 import type { sessionRescheduledNotifications } from "@/trigger/session-change-notifications";
+import {
+  SESSION_CHANGE_CUTOFF_ERROR_CODE,
+  SESSION_CHANGE_CUTOFF_MESSAGE,
+  isSessionChangeCutoffBlockedResult,
+  isSessionChangeCutoffError,
+} from "@/lib/neetocal/session-change-cutoff";
+import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
 
 /**
  * POST /api/sessions/[sessionId]/reschedule
@@ -61,24 +68,44 @@ export async function POST(
 
     const oldScheduledAtUtc = session.scheduledAt;
 
-    const [instructor, studentUser] = await Promise.all([
-      convex.query(api.instructors.getInstructorById, {
-        id: session.instructorId,
-      }),
-      convex.query(api.users.getUserByClerkIdPublic, {
-        userId: session.studentId,
-        sessionId: session._id,
-      }),
-    ]);
-
-    await convex.mutation(api.sessions.rescheduleSession, {
+    const mutationResult = await convex.mutation(api.sessions.rescheduleSession, {
       id: session._id,
       newScheduledAt: newScheduledAtMs,
     });
+    if (isSessionChangeCutoffBlockedResult(mutationResult)) {
+      return NextResponse.json(
+        { error: SESSION_CHANGE_CUTOFF_MESSAGE, code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+        { status: 409 }
+      );
+    }
 
-    if (!suppressNotifications && studentUser?.email) {
-      try {
-        await tasks.trigger<typeof sessionRescheduledNotifications>("session-rescheduled-notifications", {
+    // Best-effort follow-up work after the saved mutation: a lookup or
+    // notification failure must not report the already-saved reschedule as 500.
+    let notificationPayload: {
+      sessionId: string;
+      studentEmail: string;
+      studentName: string;
+      instructorName: string;
+      oldScheduledAtUtc: number;
+      newScheduledAtUtc: number;
+      studentTimeZone: string | null;
+    } | null = null;
+    try {
+      const [instructor, studentUser] = await Promise.all([
+        convex.query(api.instructors.getInstructorById, {
+          id: session.instructorId,
+        }),
+        convex.query(api.users.getUserByClerkIdPublic, {
+          userId: session.studentId,
+          sessionId: session._id,
+        }),
+      ]);
+      if (
+        !suppressNotifications &&
+        studentUser?.email &&
+        shouldSendHuckleberryEmail(studentUser.email)
+      ) {
+        notificationPayload = {
           sessionId: session._id,
           studentEmail: studentUser.email,
           studentName: [studentUser.firstName, studentUser.lastName].filter(Boolean).join(" ") || studentUser.email,
@@ -86,7 +113,18 @@ export async function POST(
           oldScheduledAtUtc,
           newScheduledAtUtc: newScheduledAtMs,
           studentTimeZone: studentUser.timeZone || null,
-        });
+        };
+      }
+    } catch (lookupError) {
+      console.error("Failed to load reschedule notification recipients:", lookupError);
+    }
+
+    if (notificationPayload) {
+      try {
+        await tasks.trigger<typeof sessionRescheduledNotifications>(
+          "session-rescheduled-notifications",
+          notificationPayload
+        );
       } catch (e) {
         console.error("Failed to trigger session-rescheduled-notifications task:", e);
       }
@@ -99,6 +137,12 @@ export async function POST(
     }
     if (isForbiddenError(error)) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "Forbidden" }, { status: 403 });
+    }
+    if (isSessionChangeCutoffError(error)) {
+      return NextResponse.json(
+        { error: SESSION_CHANGE_CUTOFF_MESSAGE, code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+        { status: 409 }
+      );
     }
 
     console.error("Error rescheduling session:", error);

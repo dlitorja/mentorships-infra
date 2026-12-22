@@ -1125,7 +1125,11 @@ describe("support inbox gated digest + urgent Discord + Muse seam", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     // Fresh claim is in-flight; stale claim lease can be taken over.
-    const day = "2026-12-21";
+    // Use the next UTC day so this claim cannot collide with the delivered
+    // row the digest action wrote above for the current UTC day.
+    const day = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
     const claim1 = await t.mutation(
       internal.supportInboxShadow.claimSupportInboxMuseDigestRun,
       { now: Date.now(), day }
