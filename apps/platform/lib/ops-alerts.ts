@@ -171,6 +171,52 @@ export function isAlertWebhookConfigured(): boolean {
   return Boolean(process.env.ALERT_WEBHOOK_URL);
 }
 
+export type DigestAlertRecordResult = {
+  recorded: boolean;
+  deduped?: boolean;
+  inFlight?: boolean;
+  alertId?: string;
+  reason?: string;
+};
+
+/**
+ * Records a low-severity alert for the existing Tier 2 digest path without
+ * posting to Discord per occurrence. Delivery to Discord remains the digest
+ * job's responsibility; marking the row handled keeps Admin's undelivered
+ * count focused on broken immediate delivery.
+ */
+export async function recordOpsAlertForDigest(
+  args: OpsAlertArgs
+): Promise<DigestAlertRecordResult> {
+  const taggedArgs: OpsAlertArgs = {
+    ...args,
+    context: { ...deploymentTag(), ...args.context },
+  };
+  try {
+    const record = await convexServerCall<{
+      recorded: boolean;
+      deduped: boolean;
+      inFlight?: boolean;
+      alertId?: string;
+    }>("/ops-alerts/record", {
+      severity: "warning",
+      event: args.event,
+      dedupeKey: resolveDedupeKey(args),
+      message: taggedArgs.message.slice(0, 1000),
+      source: taggedArgs.source,
+      entityId: taggedArgs.entityId,
+      context: sanitizeAlertContext(taggedArgs.context) ?? undefined,
+      dedupeWindowMs: args.dedupeWindowMs ?? 24 * 60 * 60 * 1000,
+    });
+    if (record.recorded && record.alertId) {
+      await markDelivered(record.alertId, true);
+    }
+    return record;
+  } catch {
+    return { recorded: false, deduped: false, reason: "record_failed" };
+  }
+}
+
 /**
  * Fetch errors can include the request URL, which for Discord is the webhook
  * itself (a credential). Only ever store/display a coarse code.
