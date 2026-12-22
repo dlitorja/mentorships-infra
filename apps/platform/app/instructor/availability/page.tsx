@@ -15,7 +15,11 @@ import {
   buildNeetoCalSyncStatusCardModel,
   hasConfiguredWorkingHours,
 } from "@/lib/neetocal/status";
-import { listNeetoCalCalendarConnectionsForEmails } from "@/lib/neetocal/calendarConnections";
+import {
+  NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS,
+  NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS,
+  listNeetoCalCalendarConnectionsForEmails,
+} from "@/lib/neetocal/calendarConnections";
 import { api } from "@/convex/_generated/api";
 import { fetchQuery } from "convex/nextjs";
 
@@ -68,9 +72,13 @@ export default async function InstructorAvailabilityPage() {
     instructorRecord.email?.trim()
   ) {
     try {
-      calendarConnections = await listNeetoCalCalendarConnectionsForEmails([
-        instructorRecord.email,
-      ]);
+      calendarConnections = await listNeetoCalCalendarConnectionsForEmails(
+        [instructorRecord.email],
+        {
+          timeoutMs: NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS,
+          maxAttempts: NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS,
+        }
+      );
     } catch {
       console.error(
         "NeetoCal calendar connection status lookup failed; falling back to stored calendar metadata."

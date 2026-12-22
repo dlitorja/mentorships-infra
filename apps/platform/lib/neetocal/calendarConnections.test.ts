@@ -121,10 +121,23 @@ describe("NeetoCal List calendar connections", () => {
       parseNeetoCalCalendarConnectionsResponse({
         ...validResponse,
         calendar_connections: [
-          { ...validResponse.calendar_connections[0], google_calendar: "unknown" },
+          {
+            ...validResponse.calendar_connections[0],
+            google_calendar: "sensitive-status-value",
+          },
         ],
       })
     ).toThrow(/google_calendar/);
+    try {
+      parseNeetoCalCalendarConnectionsResponse({
+        ...validResponse,
+        calendar_connections: [
+          { ...validResponse.calendar_connections[0], outlook: "bad" },
+        ],
+      });
+    } catch (error) {
+      expect(String(error)).not.toContain("bad");
+    }
     expect(() =>
       parseNeetoCalCalendarConnectionsResponse({
         ...validResponse,
@@ -167,6 +180,18 @@ describe("NeetoCal List calendar connections", () => {
     expect(url.searchParams.get("page_size")).toBe("30");
     expect(init.method).toBe("GET");
     expect(init.headers).toMatchObject({ "X-Api-Key": "test_key" });
+  });
+
+  it("supports a single short attempt for status-surface lookups", async () => {
+    mockFetch.mockRejectedValue(new TypeError("network down"));
+    await expect(
+      listNeetoCalCalendarConnections({
+        emails: ["instructor@example.com"],
+        timeoutMs: 1500,
+        maxAttempts: 1,
+      })
+    ).rejects.toThrow(/network error/);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it("rejects an oversized emails filter before any network call", async () => {

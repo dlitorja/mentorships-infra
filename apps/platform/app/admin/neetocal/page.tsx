@@ -13,7 +13,11 @@ import {
   buildNeetoCalSyncStatusCardModel,
   type NeetoCalSyncStatusCardModel,
 } from "@/lib/neetocal/status";
-import { listNeetoCalCalendarConnectionsForEmails } from "@/lib/neetocal/calendarConnections";
+import {
+  NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS,
+  NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS,
+  listNeetoCalCalendarConnectionsForEmails,
+} from "@/lib/neetocal/calendarConnections";
 import NeetoCalWebhookLedgerClient from "./webhook-ledger-client";
 
 export const dynamic = "force-dynamic";
@@ -52,11 +56,20 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
   > | null = null;
   if (flags.envEnabled && flags.syncEnabled && flags.apiConfigured) {
     const emails = result.instructors
-      .map((instructor) => instructor.email)
-      .filter((email): email is string => Boolean(email?.trim()));
+      .map((instructor) => instructor.email?.trim())
+      .filter(
+        (email): email is string =>
+          Boolean(email) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email!)
+      );
     if (emails.length > 0) {
       try {
-        calendarConnections = await listNeetoCalCalendarConnectionsForEmails(emails);
+        calendarConnections = await listNeetoCalCalendarConnectionsForEmails(
+          emails,
+          {
+            timeoutMs: NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS,
+            maxAttempts: NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS,
+          }
+        );
       } catch {
         console.error(
           "NeetoCal calendar connection status lookup failed; falling back to stored calendar metadata."
@@ -119,10 +132,12 @@ export default async function NeetoCalAdminPage(): Promise<React.JSX.Element> {
           NeetoCal
         </h1>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          P1 dry-run status and the webhook quarantine ledger. No vendor calls,
-          session writes, or provisioning actions are performed here; requeue
-          and manual-map ledger actions are admin-only, audited, and never
-          create sessions or bookings.
+          P1 dry-run status and the webhook quarantine ledger. When the NeetoCal
+          env + sync gates and API config are enabled, this page makes a
+          read-only List calendar connections status request (short timeout,
+          no writes). It never provisions vendor resources, writes sessions or
+          bookings, or sends emails; requeue and manual-map ledger actions are
+          admin-only, audited, and never create sessions or bookings.
         </p>
       </div>
 

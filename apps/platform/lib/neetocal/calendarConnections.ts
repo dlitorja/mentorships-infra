@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { neetoFetch } from "./client";
 
 /**
@@ -24,6 +25,9 @@ export const NEETOCAL_CALENDAR_CONNECTIONS_PATH = "/calendar-connections";
 export const NEETOCAL_CALENDAR_CONNECTIONS_MAX_EMAILS = 50;
 export const NEETOCAL_CALENDAR_CONNECTIONS_DEFAULT_PAGE_SIZE = 30;
 export const NEETOCAL_CALENDAR_CONNECTIONS_MAX_PAGES = 20;
+/** Short per-page budget for status-surface reads (one attempt, 1.5s max). */
+export const NEETOCAL_STATUS_LOOKUP_TIMEOUT_MS = 1_500;
+export const NEETOCAL_STATUS_LOOKUP_MAX_ATTEMPTS = 1;
 
 export const NEETOCAL_CALENDAR_CONNECTION_STATUSES = [
   "connected",
@@ -31,28 +35,46 @@ export const NEETOCAL_CALENDAR_CONNECTION_STATUSES = [
   "not_connected",
 ] as const;
 
-export type NeetoCalCalendarConnectionStatus =
-  (typeof NEETOCAL_CALENDAR_CONNECTION_STATUSES)[number];
+export const neetoCalCalendarConnectionStatusSchema = z.enum([
+  "connected",
+  "needs_reconnecting",
+  "not_connected",
+]);
 
-export type NeetoCalCalendarConnection = {
-  name: string;
-  email: string;
-  google_calendar: NeetoCalCalendarConnectionStatus;
-  outlook: NeetoCalCalendarConnectionStatus;
-  icloud: NeetoCalCalendarConnectionStatus;
-};
+export const neetoCalCalendarConnectionSchema = z.object({
+  name: z.string(),
+  email: z
+    .string()
+    .refine((value) => value.trim().length > 0, "email must be non-empty"),
+  google_calendar: neetoCalCalendarConnectionStatusSchema,
+  outlook: neetoCalCalendarConnectionStatusSchema,
+  icloud: neetoCalCalendarConnectionStatusSchema,
+});
 
-export type NeetoCalCalendarConnectionsPagination = {
-  total_records: number;
-  total_pages: number;
-  current_page_number: number;
-  page_size: number;
-};
+export const neetoCalCalendarConnectionsPaginationSchema = z.object({
+  total_records: z.number().int().nonnegative(),
+  total_pages: z.number().int().nonnegative(),
+  current_page_number: z.number().int().positive(),
+  page_size: z.number().int().positive(),
+});
 
-export type NeetoCalCalendarConnectionsResponse = {
-  calendar_connections: NeetoCalCalendarConnection[];
-  pagination: NeetoCalCalendarConnectionsPagination;
-};
+export const neetoCalCalendarConnectionsResponseSchema = z.object({
+  calendar_connections: z.array(neetoCalCalendarConnectionSchema),
+  pagination: neetoCalCalendarConnectionsPaginationSchema,
+});
+
+export type NeetoCalCalendarConnectionStatus = z.infer<
+  typeof neetoCalCalendarConnectionStatusSchema
+>;
+export type NeetoCalCalendarConnection = z.infer<
+  typeof neetoCalCalendarConnectionSchema
+>;
+export type NeetoCalCalendarConnectionsPagination = z.infer<
+  typeof neetoCalCalendarConnectionsPaginationSchema
+>;
+export type NeetoCalCalendarConnectionsResponse = z.infer<
+  typeof neetoCalCalendarConnectionsResponseSchema
+>;
 
 export type NeetoCalCalendarConnectionQuery = {
   "emails[]"?: string[];
@@ -64,36 +86,17 @@ export type ListNeetoCalCalendarConnectionsArgs = {
   emails?: readonly string[];
   pageNumber?: number;
   pageSize?: number;
+  timeoutMs?: number;
+  maxAttempts?: number;
 };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const STATUS_SET = new Set<string>(NEETOCAL_CALENDAR_CONNECTION_STATUSES);
 
 function assertPositiveInteger(value: number, label: string): number {
   if (!Number.isInteger(value) || value < 1) {
     throw new RangeError(`${label} must be a positive integer`);
   }
   return value;
-}
-
-function assertNonNegativeInteger(value: number, label: string): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new RangeError(`${label} must be a non-negative integer`);
-  }
-  return value;
-}
-
-function parseConnectionStatus(
-  value: unknown,
-  field: string,
-  index: number
-): NeetoCalCalendarConnectionStatus {
-  if (typeof value !== "string" || !STATUS_SET.has(value)) {
-    throw new RangeError(
-      `NeetoCal calendar_connections[${index}].${field} must be connected, needs_reconnecting, or not_connected`
-    );
-  }
-  return value as NeetoCalCalendarConnectionStatus;
 }
 
 /**
@@ -149,77 +152,25 @@ export function buildCalendarConnectionsQuery(
 }
 
 /**
- * Pure response parser using only the documented fields. Unknown extra fields
- * are ignored, and malformed payloads fail fast without echoing values.
+ * Zod-validated response parser using only the documented fields. Zod strips
+ * unknown extra fields (including any accidental token-bearing fields), and
+ * validation errors report issue paths only, never raw values.
  */
 export function parseNeetoCalCalendarConnectionsResponse(
   raw: unknown
 ): NeetoCalCalendarConnectionsResponse {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new RangeError("NeetoCal calendar connections response must be an object");
+  const parsed = neetoCalCalendarConnectionsResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    const paths = parsed.error.issues
+      .map((issue) =>
+        issue.path.length > 0 ? issue.path.join(".") : "response"
+      )
+      .join(", ");
+    throw new RangeError(
+      `Invalid NeetoCal calendar connections response: ${paths}`
+    );
   }
-  const record = raw as Record<string, unknown>;
-  if (!Array.isArray(record.calendar_connections)) {
-    throw new RangeError("NeetoCal calendar_connections must be an array");
-  }
-  const calendar_connections = record.calendar_connections.map((entry, index) => {
-    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new RangeError(`NeetoCal calendar_connections[${index}] must be an object`);
-    }
-    const item = entry as Record<string, unknown>;
-    if (typeof item.name !== "string") {
-      throw new RangeError(`NeetoCal calendar_connections[${index}].name must be a string`);
-    }
-    if (typeof item.email !== "string" || !item.email.trim()) {
-      throw new RangeError(`NeetoCal calendar_connections[${index}].email must be a non-empty string`);
-    }
-    return {
-      name: item.name,
-      email: item.email,
-      google_calendar: parseConnectionStatus(
-        item.google_calendar,
-        "google_calendar",
-        index
-      ),
-      outlook: parseConnectionStatus(item.outlook, "outlook", index),
-      icloud: parseConnectionStatus(item.icloud, "icloud", index),
-    };
-  });
-
-  if (
-    record.pagination === null ||
-    typeof record.pagination !== "object" ||
-    Array.isArray(record.pagination)
-  ) {
-    throw new RangeError("NeetoCal calendar connections pagination must be an object");
-  }
-  const pagination = record.pagination as Record<string, unknown>;
-  const total_records = assertNonNegativeInteger(
-    pagination.total_records as number,
-    "pagination.total_records"
-  );
-  const total_pages = assertNonNegativeInteger(
-    pagination.total_pages as number,
-    "pagination.total_pages"
-  );
-  const current_page_number = assertPositiveInteger(
-    pagination.current_page_number as number,
-    "pagination.current_page_number"
-  );
-  const page_size = assertPositiveInteger(
-    pagination.page_size as number,
-    "pagination.page_size"
-  );
-
-  return {
-    calendar_connections,
-    pagination: {
-      total_records,
-      total_pages,
-      current_page_number,
-      page_size,
-    },
-  };
+  return parsed.data;
 }
 
 /**
@@ -233,6 +184,8 @@ export async function listNeetoCalCalendarConnections(
   const raw = await neetoFetch<unknown>(NEETOCAL_CALENDAR_CONNECTIONS_PATH, {
     method: "GET",
     query,
+    ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
+    ...(args.maxAttempts !== undefined ? { maxAttempts: args.maxAttempts } : {}),
   });
   return parseNeetoCalCalendarConnectionsResponse(raw);
 }
@@ -243,7 +196,8 @@ export async function listNeetoCalCalendarConnections(
  * rather than looping indefinitely.
  */
 export async function listNeetoCalCalendarConnectionsForEmails(
-  emails: readonly string[]
+  emails: readonly string[],
+  options: { timeoutMs?: number; maxAttempts?: number } = {}
 ): Promise<NeetoCalCalendarConnection[]> {
   const normalized = normalizeCalendarConnectionEmails(emails);
   if (normalized.length === 0) return [];
@@ -256,6 +210,8 @@ export async function listNeetoCalCalendarConnectionsForEmails(
     const response = await listNeetoCalCalendarConnections({
       emails: normalized,
       pageNumber,
+      timeoutMs: options.timeoutMs,
+      maxAttempts: options.maxAttempts,
     });
     connections.push(...response.calendar_connections);
     totalPages = response.pagination.total_pages;

@@ -35,6 +35,7 @@ export type NeetoCalFetchOptions = {
   query?: Record<string, NeetoCalQueryValue>;
   body?: unknown;
   timeoutMs?: number;
+  maxAttempts?: number;
 };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -82,10 +83,14 @@ export async function neetoFetch<T>(
   const method = options.method ?? "GET";
   const url = buildUrl(config.baseUrl, path, options.query);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxAttempts = options.maxAttempts ?? MAX_ATTEMPTS;
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+    throw new RangeError("maxAttempts must be a positive integer");
+  }
 
   let lastError: unknown = null;
 
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -114,7 +119,7 @@ export async function neetoFetch<T>(
           path
         );
 
-        if (attempt < MAX_ATTEMPTS && isRetryable(method, response.status)) {
+        if (attempt < maxAttempts && isRetryable(method, response.status)) {
           lastError = error;
           await sleep(250 * 2 ** (attempt - 1));
           continue;
@@ -135,7 +140,7 @@ export async function neetoFetch<T>(
 
       lastError = new NeetoCalApiError(message, aborted ? 504 : 502, path);
 
-      if (attempt < MAX_ATTEMPTS && method === "GET") {
+      if (attempt < maxAttempts && method === "GET") {
         await sleep(250 * 2 ** (attempt - 1));
         continue;
       }
