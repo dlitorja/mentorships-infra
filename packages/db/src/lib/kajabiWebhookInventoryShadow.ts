@@ -496,6 +496,7 @@ type InternalTargetState = {
   mappingFlags: Set<string>;
   storedLimit: number | null;
   storedLimitSource: StoredLimitSource | null;
+  storedLimitEffectiveAt: string | null;
   sold: number;
   platformSpots: number | null;
   platformVisible: boolean;
@@ -567,6 +568,16 @@ function normalizeRef(raw: string): string {
 
 function remainingFor(state: Pick<InternalTargetState, "storedLimit" | "sold">): number | null {
   return state.storedLimit === null ? null : state.storedLimit - state.sold;
+}
+
+function limitSetEffectiveAt(event: LimitSetShadowEvent): string | null {
+  // The event's occurrence time is the effective time; fall back to receipt
+  // time only when occurrence time is unavailable/unparseable.
+  for (const candidate of [event.occurredAt, event.receivedAt]) {
+    const trimmed = candidate?.trim();
+    if (trimmed && Number.isFinite(Date.parse(trimmed))) return trimmed;
+  }
+  return null;
 }
 
 export function resolveStoredLimits(
@@ -917,6 +928,7 @@ function buildInitialStates(
       mappingFlags: new Set(mapping.flags),
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
+      storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
       sold: 0,
       platformSpots: platform?.platformSpots ?? null,
       platformVisible: platform?.platformVisible ?? false,
@@ -1788,6 +1800,7 @@ function applyLimitSet(
       mappingFlags: new Set(mapping.flags),
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
+      storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
       sold: 0,
       platformSpots: null,
       platformVisible: false,
@@ -1811,10 +1824,54 @@ function applyLimitSet(
       },
     );
   }
+  // Enforce monotonic limit effective time: a limit event that is older than,
+  // or tied with, the selected stored-limit snapshot/event cannot overwrite it.
+  // Effective date ordering takes precedence over event source (even manual
+  // limit events cannot resurrect an older limit).
+  const eventEffectiveAt = limitSetEffectiveAt(event);
+  const eventEffectiveMs = eventEffectiveAt
+    ? Date.parse(eventEffectiveAt)
+    : NaN;
+  const selectedEffectiveMs = state.storedLimitEffectiveAt
+    ? Date.parse(state.storedLimitEffectiveAt)
+    : NaN;
+  if (
+    Number.isFinite(eventEffectiveMs) &&
+    Number.isFinite(selectedEffectiveMs) &&
+    eventEffectiveMs <= selectedEffectiveMs
+  ) {
+    const sameTimestamp = eventEffectiveMs === selectedEffectiveMs;
+    const sameLimit = state.storedLimit === event.newLimit;
+    if (sameTimestamp && sameLimit) {
+      return outcomeBase(event, state, {
+        status: "applied_no_change",
+        simulatedPlatformAction: "would_skip_flagged",
+        flags: ["limit_set_equal_timestamp_no_change"],
+        actorRef: event.actorRef,
+        reason: event.reason,
+      });
+    }
+    return outcomeBase(event, state, {
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      flags: [
+        sameTimestamp
+          ? "limit_set_timestamp_conflict"
+          : "stale_limit_set_ignored",
+      ],
+      actorRef: event.actorRef,
+      reason: event.reason,
+    });
+  }
+  // Undated events retain processing-order compatibility while preserving the
+  // selected effective time; dated events advance the monotonic timestamp.
   const soldBefore = state.sold;
   const remainingBefore = remainingFor(state);
   state.storedLimit = event.newLimit;
   state.storedLimitSource = "manual_config_snapshot";
+  if (eventEffectiveAt !== null) {
+    state.storedLimitEffectiveAt = eventEffectiveAt;
+  }
   const flags = ["manual_limit_changed"];
   if (event.newLimit < state.sold) {
     flags.push("limit_below_sold_units");
@@ -1861,6 +1918,7 @@ function applySoldCorrection(
       mappingFlags: new Set(mapping.flags),
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
+      storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
       sold: 0,
       platformSpots: null,
       platformVisible: false,

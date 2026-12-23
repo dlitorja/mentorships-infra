@@ -1851,3 +1851,247 @@ describe("refresh review regression coverage", () => {
     ]);
   });
 });
+
+describe("limit event effective-time guard", () => {
+  it("ignores an older limit_set event when a newer snapshot is selected", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 5,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000901",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "p-old-limit",
+            offerRef: "tokenAAA",
+            transactionId: "tx-old-limit",
+            quantity: 1,
+            occurredAt: "2026-12-09T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "old-limit",
+            adjustmentId: "adj-old-limit",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 2,
+            occurredAt: "2026-12-01T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "old-limit-received",
+            adjustmentId: "adj-old-limit-received",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 1,
+            receivedAt: "2026-12-02T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target).toMatchObject({
+      storedLimit: 5,
+      storedLimitSource: "fixture_synthetic",
+      sold: 1,
+      remaining: 4,
+    });
+    const old = outcomeFor(result, "old-limit");
+    expect(old).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      remainingAfter: 4,
+    });
+    expect(old.flags).toContain("stale_limit_set_ignored");
+    expect(old.flags).not.toContain("manual_limit_changed");
+    const oldReceived = outcomeFor(result, "old-limit-received");
+    expect(oldReceived).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      remainingAfter: 4,
+    });
+    expect(oldReceived.flags).toContain("stale_limit_set_ignored");
+  });
+
+  it("does not overwrite on equal effective timestamps regardless of source", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 5,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000901",
+          },
+        ],
+        events: [
+          {
+            kind: "limit_set",
+            eventId: "equal-limit-conflict",
+            adjustmentId: "adj-equal-conflict",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 2,
+            occurredAt: "2026-12-10T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "equal-limit-same",
+            adjustmentId: "adj-equal-same",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 5,
+            occurredAt: "2026-12-10T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    const conflict = outcomeFor(result, "equal-limit-conflict");
+    expect(conflict).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      remainingAfter: 5,
+    });
+    expect(conflict.flags).toContain("limit_set_timestamp_conflict");
+    const same = outcomeFor(result, "equal-limit-same");
+    expect(same).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      remainingAfter: 5,
+    });
+    expect(same.flags).toContain("limit_set_equal_timestamp_no_change");
+    const target = targetFor(result, "instructor-a");
+    expect(target).toMatchObject({
+      storedLimit: 5,
+      storedLimitSource: "fixture_synthetic",
+      remaining: 5,
+    });
+  });
+
+  it("orders by effective timestamp ahead of source and keeps events monotonic", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 4,
+            source: "legacy_sql_snapshot",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000901",
+          },
+        ],
+        events: [
+          {
+            kind: "limit_set",
+            eventId: "older-manual-event",
+            adjustmentId: "adj-older-manual",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 2,
+            occurredAt: "2026-12-01T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "newer-manual-event",
+            adjustmentId: "adj-newer-manual",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 7,
+            occurredAt: "2026-12-11T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "out-of-order-stale-event",
+            adjustmentId: "adj-out-of-order-stale",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 1,
+            occurredAt: "2026-12-10T23:59:59Z",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "older-manual-event")).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+    });
+    expect(outcomeFor(result, "older-manual-event").flags).toContain(
+      "stale_limit_set_ignored",
+    );
+    expect(outcomeFor(result, "newer-manual-event")).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_update_limit_state",
+      remainingAfter: 7,
+    });
+    expect(outcomeFor(result, "out-of-order-stale-event")).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      remainingAfter: 7,
+    });
+    expect(outcomeFor(result, "out-of-order-stale-event").flags).toContain(
+      "stale_limit_set_ignored",
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target).toMatchObject({
+      storedLimit: 7,
+      storedLimitSource: "manual_config_snapshot",
+      remaining: 7,
+    });
+  });
+
+  it("accepts a dated limit event when the selected fallback limit has no timestamp", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [],
+        events: [
+          {
+            kind: "limit_set",
+            eventId: "fallback-newer",
+            adjustmentId: "adj-fallback-newer",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 4,
+            occurredAt: "2026-12-10T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "fallback-older",
+            adjustmentId: "adj-fallback-older",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 1,
+            occurredAt: "2026-12-09T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "fallback-newer")).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_update_limit_state",
+      remainingAfter: 4,
+    });
+    expect(outcomeFor(result, "fallback-older")).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      remainingAfter: 4,
+    });
+    expect(outcomeFor(result, "fallback-older").flags).toContain(
+      "stale_limit_set_ignored",
+    );
+    expect(targetFor(result, "instructor-a")).toMatchObject({
+      storedLimit: 4,
+      storedLimitSource: "manual_config_snapshot",
+      remaining: 4,
+    });
+  });
+});
