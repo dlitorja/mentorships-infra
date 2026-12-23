@@ -265,7 +265,6 @@ const isPublicPage = createRouteMatcher([
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/auth-redirect(.*)",
-  "/test(.*)", // Test page for verification
 ]);
 
 // Check if Clerk is configured
