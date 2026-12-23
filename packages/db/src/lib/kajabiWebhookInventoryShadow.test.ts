@@ -1010,3 +1010,575 @@ describe("public checkout and email audit helpers", () => {
     expect(JSON.stringify(report)).not.toContain("hash_secret_student");
   });
 });
+
+describe("refresh review regression coverage", () => {
+  it("excludes stored-limit snapshots effective after asOf before choosing a limit", () => {
+    const base = makeInput({});
+    const resolution = resolveOfferMappings(base);
+    const resolved = resolveStoredLimits(
+      base.instructors,
+      [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          storedLimit: 2,
+          source: "fixture_synthetic",
+          effectiveAt: "2026-12-10T00:00:00Z",
+        },
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          storedLimit: 5,
+          source: "manual_config_snapshot",
+          effectiveAt: "2026-12-20T00:00:00Z",
+        },
+      ],
+      resolution,
+      "2026-12-15T00:00:00Z",
+    );
+    expect(
+      resolved.byTarget.get(targetKey("instructor-a", "one-on-one"))
+        ?.storedLimit,
+    ).toBe(2);
+    expect(resolved.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: "instructor-a|one-on-one",
+          flag: "stored_limit_future_snapshot",
+        }),
+      ]),
+    );
+
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        asOf: "2026-12-15T00:00:00Z",
+        instructors: [
+          {
+            slug: "instructor-a",
+            storedLimit: 2,
+            platformSpots: 3,
+            platformVisible: true,
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+          },
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 5,
+            source: "manual_config_snapshot",
+            effectiveAt: "2026-12-20T00:00:00Z",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "future-limit-p1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-future-limit",
+            quantity: 2,
+          },
+        ],
+      }),
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target.storedLimit).toBe(2);
+    expect(target.sold).toBe(2);
+    expect(target.remaining).toBe(0);
+    expect(target.platformSpots).toBe(3);
+    // A leaked future limit of 5 would imply remaining 3 and drift 0 (hidden).
+    expect(target.drift).toBe(3);
+    expect(
+      result.alerts.some(
+        (alert) =>
+          alert.alertType === "kajabi_inventory_drift" &&
+          alert.instructorSlug === "instructor-a",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not add aliases from rejected duplicate purchases", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        events: [
+          {
+            kind: "purchase",
+            eventId: "alias-p1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-alias-1",
+            quantity: 1,
+          },
+          {
+            kind: "purchase",
+            eventId: "alias-p2-rejected",
+            offerRef: "tokenAAA",
+            transactionId: "tx-alias-1",
+            paymentTransactionId: "pay-alias-rejected",
+            quantity: 2,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "refund",
+            eventId: "alias-refund",
+            refundId: "rf-alias-1",
+            offerRef: "tokenAAA",
+            paymentTransactionId: "pay-alias-rejected",
+            refundType: "full",
+            quantity: 1,
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "alias-p1").status).toBe("applied");
+    expect(outcomeFor(result, "alias-p2-rejected")).toMatchObject({
+      status: "conflict_ignored",
+    });
+    expect(outcomeFor(result, "alias-p2-rejected").flags).toContain(
+      "duplicate_purchase_quantity_mismatch",
+    );
+    expect(outcomeFor(result, "alias-refund")).toMatchObject({
+      status: "orphan_flagged",
+    });
+    expect(outcomeFor(result, "alias-refund").flags).toContain("orphan_refund");
+    expect(targetFor(result, "instructor-a").sold).toBe(1);
+    expect(result.ledger.purchaseRecords[0]?.aliases).not.toContain(
+      "pay:pay-alias-rejected",
+    );
+  });
+
+  it("registers a late subscription id and uses it for renewals and cancellation", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        crosswalks: [
+          {
+            kajabiOfferId: "9000000903",
+            publicOfferToken: "tokenAAA",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            billingModel: "subscription",
+            verification: "synthetic_fixture",
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000903",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "late-sub-p1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-sub-1",
+            rawEventType: "purchase.created",
+          },
+          {
+            kind: "purchase",
+            eventId: "late-sub-p2",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-sub-1",
+            subscriptionId: "sub-late-1",
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "purchase",
+            eventId: "late-sub-renewal",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-sub-2",
+            subscriptionId: "sub-late-1",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "cancel",
+            eventId: "late-sub-cancel",
+            cancelId: "cancel-late-sub-1",
+            subscriptionId: "sub-late-1",
+            source: "manual_admin",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "late-sub-p1").status).toBe("applied");
+    const lateDuplicate = outcomeFor(result, "late-sub-p2");
+    expect(lateDuplicate.status).toBe("duplicate_ignored");
+    expect(lateDuplicate.flags).not.toContain(
+      "duplicate_purchase_subscription_mismatch",
+    );
+    expect(outcomeFor(result, "late-sub-renewal")).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_renewal",
+    });
+    expect(outcomeFor(result, "late-sub-renewal").flags).toContain(
+      "subscription_renewal_collapsed",
+    );
+    expect(outcomeFor(result, "late-sub-cancel")).toMatchObject({
+      status: "applied",
+    });
+    expect(outcomeFor(result, "late-sub-cancel").flags).toContain(
+      "cancel_released_seat",
+    );
+    expect(
+      result.ledger.purchaseRecords.find(
+        (purchase) => purchase.transactionId === "tx-late-sub-1",
+      )?.subscriptionId,
+    ).toBe("sub-late-1");
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(0);
+    expect(target.activeSubscriptionIds).toEqual([]);
+  });
+
+  it("releases the active seat for renewal-linked cancellation but not renewal refund", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        crosswalks: [
+          {
+            kajabiOfferId: "9000000903",
+            publicOfferToken: "tokenAAA",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            billingModel: "subscription",
+            verification: "synthetic_fixture",
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000903",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "renewal-cancel-p1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-renewal-cancel-1",
+            subscriptionId: "sub-renewal-cancel",
+            rawEventType: "purchase.created",
+          },
+          {
+            kind: "purchase",
+            eventId: "renewal-cancel-p2",
+            offerRef: "tokenAAA",
+            transactionId: "tx-renewal-cancel-2",
+            subscriptionId: "sub-renewal-cancel",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "refund",
+            eventId: "renewal-refund",
+            refundId: "rf-renewal-1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-renewal-cancel-2",
+            subscriptionId: "sub-renewal-cancel",
+            refundType: "full",
+            quantity: 1,
+          },
+          {
+            kind: "cancel",
+            eventId: "renewal-cancel",
+            cancelId: "cancel-renewal-1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-renewal-cancel-2",
+            subscriptionId: "sub-renewal-cancel",
+            quantity: 1,
+            source: "manual_admin",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "renewal-cancel-p2").status).toBe(
+      "applied_no_change",
+    );
+    const renewalRefund = outcomeFor(result, "renewal-refund");
+    expect(renewalRefund).toMatchObject({
+      status: "flagged_no_change",
+      soldAfter: 1,
+    });
+    expect(renewalRefund.flags).toContain("refund_non_seat_transaction");
+
+    const renewalCancel = outcomeFor(result, "renewal-cancel");
+    expect(renewalCancel).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_increment",
+      soldBefore: 1,
+      soldAfter: 0,
+    });
+    expect(renewalCancel.flags).toContain("cancel_released_seat");
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(0);
+    expect(target.activeSubscriptionIds).toEqual([]);
+  });
+
+  it("reconciles negative sold corrections so later refunds cannot make sold negative", () => {
+    const zeroResult = runWebhookInventoryShadow(
+      makeInput({
+        events: [
+          {
+            kind: "purchase",
+            eventId: "neg-corr-p1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-neg-corr-1",
+            quantity: 1,
+          },
+          {
+            kind: "sold_correction",
+            eventId: "neg-corr-c1",
+            correctionId: "corr-neg-1",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            soldDelta: -1,
+          },
+          {
+            kind: "refund",
+            eventId: "neg-corr-r1",
+            refundId: "rf-neg-corr-1",
+            offerRef: "tokenAAA",
+            transactionId: "tx-neg-corr-1",
+            refundType: "full",
+            quantity: 1,
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(zeroResult, "neg-corr-c1").status).toBe("applied");
+    const zeroRefund = outcomeFor(zeroResult, "neg-corr-r1");
+    expect(zeroRefund).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      soldBefore: 0,
+      soldAfter: 0,
+      quantity: 0,
+    });
+    expect(zeroRefund.flags).toEqual(
+      expect.arrayContaining([
+        "refund_matched_to_purchase",
+        "manual_sold_correction_reconciled",
+        "release_clamped_to_available_sold",
+      ]),
+    );
+    const zeroTarget = targetFor(zeroResult, "instructor-a");
+    expect(zeroTarget.sold).toBe(0);
+    expect(zeroTarget.remaining).toBe(2);
+    expect(
+      zeroResult.ledger.purchaseRecords.find(
+        (purchase) => purchase.transactionId === "tx-neg-corr-1",
+      ),
+    ).toMatchObject({ soldUnits: 0, status: "refunded" });
+
+    const partialResult = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 3,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "neg-corr-p2",
+            offerRef: "tokenAAA",
+            transactionId: "tx-neg-corr-2",
+            quantity: 2,
+          },
+          {
+            kind: "sold_correction",
+            eventId: "neg-corr-c2",
+            correctionId: "corr-neg-2",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            soldDelta: -1,
+          },
+          {
+            kind: "refund",
+            eventId: "neg-corr-r2",
+            refundId: "rf-neg-corr-2",
+            offerRef: "tokenAAA",
+            transactionId: "tx-neg-corr-2",
+            refundType: "full",
+            quantity: 2,
+          },
+        ],
+      }),
+    );
+    const partialRefund = outcomeFor(partialResult, "neg-corr-r2");
+    expect(partialRefund).toMatchObject({
+      status: "applied",
+      soldBefore: 1,
+      soldAfter: 0,
+      quantity: 1,
+    });
+    expect(partialRefund.flags).toEqual(
+      expect.arrayContaining([
+        "manual_sold_correction_reconciled",
+        "release_clamped_to_available_sold",
+      ]),
+    );
+    const partialTarget = targetFor(partialResult, "instructor-a");
+    expect(partialTarget.sold).toBe(0);
+    expect(partialTarget.remaining).toBe(3);
+    expect(partialTarget.remaining).toBeLessThanOrEqual(3);
+  });
+
+  it("compares each distinct active offer checkout instead of hiding one", () => {
+    const twoOfferInput = makeInput({
+      asOf: "2026-12-18T13:00:00Z",
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000901",
+          publicOfferToken: "tokenAAA",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "9000000902",
+          publicOfferToken: "tokenBBB",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+      publicAvailability: [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          offerToken: "tokenAAA",
+          checkedAt: "2026-12-18T12:00:00Z",
+          status: "available",
+          quantityRemaining: 1,
+          priceType: "one_time",
+          source: "fixture_synthetic",
+        },
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          offerToken: "tokenBBB",
+          checkedAt: "2026-12-18T12:05:00Z",
+          status: "available",
+          quantityRemaining: 2,
+          priceType: "one_time",
+          source: "fixture_synthetic",
+        },
+      ],
+    });
+    const twoOfferResult = runWebhookInventoryShadow(twoOfferInput);
+    const twoOfferRows = twoOfferResult.publicAvailability.rows.filter(
+      (row) => row.instructorSlug === "instructor-a",
+    );
+    expect(twoOfferRows.map((row) => row.offerToken).sort()).toEqual([
+      "tokenAAA",
+      "tokenBBB",
+    ]);
+    expect(
+      twoOfferRows.find((row) => row.offerToken === "tokenAAA")?.flags,
+    ).toEqual(
+      expect.arrayContaining(["public_checkout_remaining_drift"]),
+    );
+    expect(
+      twoOfferRows.find((row) => row.offerToken === "tokenBBB")?.flags,
+    ).not.toContain("public_checkout_remaining_drift");
+    expect(twoOfferResult.publicAvailability.coverage).toMatchObject({
+      expectedTargets: 1,
+      matched: 1,
+      drift: 1,
+    });
+    expect(
+      twoOfferResult.alerts.some(
+        (alert) =>
+          alert.alertType === "kajabi_public_checkout_drift" &&
+          alert.publicOfferToken === "tokenAAA",
+      ),
+    ).toBe(true);
+
+    const sameOfferInput = makeInput({
+      asOf: "2026-12-18T13:00:00Z",
+      publicAvailability: [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          offerToken: "tokenAAA",
+          checkedAt: "2026-12-18T12:00:00Z",
+          status: "available",
+          quantityRemaining: 1,
+          priceType: "one_time",
+          source: "fixture_synthetic",
+        },
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          offerToken: "tokenAAA",
+          checkedAt: "2026-12-18T12:05:00Z",
+          status: "available",
+          quantityRemaining: 2,
+          priceType: "one_time",
+          source: "fixture_synthetic",
+        },
+      ],
+    });
+    const sameOfferResult = runWebhookInventoryShadow(sameOfferInput);
+    const sameOfferRows = sameOfferResult.publicAvailability.rows.filter(
+      (row) => row.instructorSlug === "instructor-a",
+    );
+    expect(sameOfferRows).toHaveLength(1);
+    expect(sameOfferRows[0]?.flags).toContain(
+      "public_checkout_superseded_snapshot",
+    );
+    expect(sameOfferRows[0]?.flags).not.toContain(
+      "public_checkout_remaining_drift",
+    );
+  });
+
+  it("warns when a stored-limit target is outside the instructor roster", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+          },
+          {
+            instructorSlug: "ghost-instructor",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "manual_config_snapshot",
+            effectiveAt: "2026-12-10T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    expect(result.storedLimitCoverage.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: "ghost-instructor|one-on-one",
+          flag: "stored_limit_target_not_in_roster",
+        }),
+      ]),
+    );
+  });
+});

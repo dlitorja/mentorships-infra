@@ -573,9 +573,12 @@ export function resolveStoredLimits(
   instructors: InstructorSnapshot[],
   snapshots: StoredLimitSnapshot[] | undefined,
   resolution: MappingResolutionSummary,
+  asOf?: string,
 ): StoredLimitResolution {
   const flags: StoredLimitResolution["flags"] = [];
   const grouped = new Map<string, StoredLimitSnapshot[]>();
+  const asOfMs = asOf ? Date.parse(asOf) : NaN;
+  const hasAsOf = Number.isFinite(asOfMs);
 
   for (const snapshot of snapshots ?? []) {
     const target = targetKey(snapshot.instructorSlug, snapshot.mentorshipType);
@@ -599,6 +602,14 @@ export function resolveStoredLimits(
       });
       continue;
     }
+    if (hasAsOf && time > asOfMs) {
+      flags.push({
+        target,
+        flag: "stored_limit_future_snapshot",
+        detail: `Ignored snapshot effective ${snapshot.effectiveAt} after evaluation asOf ${asOf}.`,
+      });
+      continue;
+    }
     const list = grouped.get(target) ?? [];
     list.push(snapshot);
     grouped.set(target, list);
@@ -616,9 +627,11 @@ export function resolveStoredLimits(
   >();
 
   const targetSlugs = new Set<string>();
+  const rosterTargets = new Set<string>();
   for (const instructor of instructors) {
     const target = targetKey(instructor.slug, "one-on-one");
     targetSlugs.add(target);
+    rosterTargets.add(target);
     if (!grouped.has(target)) {
       // Fallback to the instructor snapshot field when no explicit capacity
       // snapshot was supplied. This is lower confidence because platform
@@ -714,9 +727,10 @@ export function resolveStoredLimits(
   }
 
   // Explicit snapshots for targets not in the instructor roster still resolve
-  // and surface a flag so coverage is visible.
+  // and surface a flag so coverage is visible. Use a roster-only set here:
+  // targetSlugs also includes snapshot targets for coverage counting.
   for (const target of resolved.keys()) {
-    if (!targetSlugs.has(target)) {
+    if (!rosterTargets.has(target)) {
       flags.push({
         target,
         flag: "stored_limit_target_not_in_roster",
@@ -859,7 +873,18 @@ function outcomeBase(
   };
 }
 
-function buildInitialStates(input: WebhookShadowInput, resolution: MappingResolutionSummary, limits: StoredLimitResolution) {
+function buildInitialStates(
+  input: WebhookShadowInput,
+  resolution: MappingResolutionSummary,
+  limits: StoredLimitResolution,
+): {
+  states: Map<string, InternalTargetState>;
+  platformByTarget: Map<
+    string,
+    { platformSpots: number | null; platformVisible: boolean }
+  >;
+  ensure: (slug: string, type: MentorshipType) => InternalTargetState;
+} {
   const states = new Map<string, InternalTargetState>();
   const platformByTarget = new Map<
     string,
@@ -911,8 +936,13 @@ function buildInitialStates(input: WebhookShadowInput, resolution: MappingResolu
   }
 
   for (const target of limits.byTarget.keys()) {
-    const [slug, type] = target.split("|");
-    ensure(slug, type as MentorshipType);
+    const [slug, rawType] = target.split("|");
+    if (
+      slug &&
+      (rawType === "one-on-one" || rawType === "group")
+    ) {
+      ensure(slug, rawType);
+    }
   }
 
   return { states, platformByTarget, ensure };
@@ -997,6 +1027,71 @@ function resolveTargetForEvent(
   return picked.kind === "missing" ? { kind: "unmapped" } : { kind: "ambiguous" };
 }
 
+function subscriptionAttachmentConflict(
+  ctx: InternalLedgerContext,
+  target: string,
+  subId: string,
+  purchaseIdentityKey: string,
+): string | null {
+  const existingSub = ctx.subscriptions.get(subId);
+  if (!existingSub) return null;
+  if (existingSub.target !== target) return "subscription_id_target_conflict";
+  const alreadyLinked =
+    existingSub.purchaseIdentityKeys.includes(purchaseIdentityKey) ||
+    existingSub.activePurchaseIdentityKey === purchaseIdentityKey ||
+    existingSub.initialPurchaseIdentityKey === purchaseIdentityKey;
+  if (
+    !alreadyLinked &&
+    (existingSub.activePurchaseIdentityKey !== null || !existingSub.active)
+  ) {
+    return "subscription_id_duplicate_purchase_conflict";
+  }
+  return null;
+}
+
+function bindPurchaseToSubscription(
+  ctx: InternalLedgerContext,
+  purchase: TrackedPurchase,
+  subId: string,
+  target: string,
+): void {
+  const existingSub = ctx.subscriptions.get(subId);
+  if (existingSub) {
+    if (!existingSub.purchaseIdentityKeys.includes(purchase.identityKey)) {
+      existingSub.purchaseIdentityKeys.push(purchase.identityKey);
+    }
+    for (const alias of purchase.aliases) {
+      existingSub.transactionAliases.add(alias);
+    }
+    if (
+      existingSub.active &&
+      existingSub.activePurchaseIdentityKey === null &&
+      purchase.status === "active" &&
+      purchase.soldUnits > 0
+    ) {
+      existingSub.activePurchaseIdentityKey = purchase.identityKey;
+    }
+  } else {
+    const active = purchase.status === "active" && purchase.soldUnits > 0;
+    ctx.subscriptions.set(subId, {
+      subscriptionId: subId,
+      target,
+      active,
+      initialPurchaseIdentityKey: purchase.identityKey,
+      activePurchaseIdentityKey: active ? purchase.identityKey : null,
+      purchaseIdentityKeys: [purchase.identityKey],
+      transactionAliases: new Set(purchase.aliases),
+      ...(!active && purchase.status !== "recorded_no_seat"
+        ? {
+            releasedReason:
+              purchase.status === "refunded" ? "refund" : "canceled",
+          }
+        : {}),
+    });
+  }
+  purchase.subscriptionId = subId;
+}
+
 function applyPurchase(
   ctx: InternalLedgerContext,
   event: PurchaseShadowEvent,
@@ -1071,11 +1166,6 @@ function applyPurchase(
   }
 
   if (existing) {
-    // Link any newly-seen identity alias to the same purchase record.
-    for (const alias of aliasesInfo.aliases) {
-      existing.aliases.add(alias);
-      ctx.purchaseAliasIndex.set(alias, existing.identityKey);
-    }
     if (existing.target !== target) {
       return outcomeBase(event, state, {
         status: "conflict_ignored",
@@ -1096,7 +1186,11 @@ function applyPurchase(
       });
     }
     const incomingSub = event.subscriptionId?.trim() || undefined;
-    if (existing.subscriptionId && incomingSub && existing.subscriptionId !== incomingSub) {
+    if (
+      existing.subscriptionId &&
+      incomingSub &&
+      existing.subscriptionId !== incomingSub
+    ) {
       return outcomeBase(event, state, {
         status: "conflict_ignored",
         simulatedPlatformAction: "would_skip_flagged",
@@ -1104,8 +1198,32 @@ function applyPurchase(
         evidenceRefs: refs,
       });
     }
+    const lateSubConflict =
+      !existing.subscriptionId && incomingSub
+        ? subscriptionAttachmentConflict(
+            ctx,
+            target,
+            incomingSub,
+            existing.identityKey,
+          )
+        : null;
+    if (lateSubConflict) {
+      return outcomeBase(event, state, {
+        status: "conflict_ignored",
+        simulatedPlatformAction: "would_skip_flagged",
+        flags: [...flags, lateSubConflict],
+        evidenceRefs: refs,
+      });
+    }
+
+    // Link newly-seen identity aliases only after all mismatch checks pass;
+    // rejected events must not leave alias state behind.
+    for (const alias of aliasesInfo.aliases) {
+      existing.aliases.add(alias);
+      ctx.purchaseAliasIndex.set(alias, existing.identityKey);
+    }
     if (!existing.subscriptionId && incomingSub) {
-      existing.subscriptionId = incomingSub;
+      bindPurchaseToSubscription(ctx, existing, incomingSub, target);
     }
     if (event.kajabiPurchaseId && !existing.kajabiPurchaseId) {
       existing.kajabiPurchaseId = event.kajabiPurchaseId;
@@ -1116,7 +1234,8 @@ function applyPurchase(
       existing.rawEventTypes.length > 0 &&
       !existing.rawEventTypes.includes(rawType);
     existing.rawEventTypes.push(rawType);
-    const alreadyReleased = existing.status !== "active" || existing.soldUnits === 0;
+    const alreadyReleased =
+      existing.status !== "active" || existing.soldUnits === 0;
     return outcomeBase(event, state, {
       status: "duplicate_ignored",
       simulatedPlatformAction: "would_skip_duplicate",
@@ -1183,7 +1302,7 @@ function applyPurchase(
       purchase.soldUnits = 1;
       purchase.status = "active";
       registerPurchase(ctx, purchase);
-      const outcome: WebhookShadowEventOutcome = {
+      return {
         ...outcomeBase(event, state, {
           status: "applied",
           simulatedPlatformAction: "would_decrement",
@@ -1195,8 +1314,7 @@ function applyPurchase(
         }),
         soldBefore: before.sold,
         remainingBefore: before.remaining,
-      } as WebhookShadowEventOutcome;
-      return outcome;
+      };
     }
 
     const existingSub = ctx.subscriptions.get(subId);
@@ -1259,10 +1377,10 @@ function applyPurchase(
     const remainingBefore = remainingFor(state);
     state.sold += 1;
     const outcomeFlags = [...flags];
-    const oversoldProbe = {
-      status: "applied" as ShadowOutcomeStatus,
+    const oversoldProbe: OutcomeFlagProbe = {
+      status: "applied",
       flags: outcomeFlags,
-      simulatedPlatformAction: "would_decrement" as SimulatedPlatformAction,
+      simulatedPlatformAction: "would_decrement",
     };
     applyOversoldFlags(state, oversoldProbe);
     return {
@@ -1277,7 +1395,7 @@ function applyPurchase(
       }),
       soldBefore,
       remainingBefore,
-    } as WebhookShadowEventOutcome;
+    };
   }
 
   // One-time / unknown billing model.
@@ -1289,10 +1407,10 @@ function applyPurchase(
   const remainingBefore = remainingFor(state);
   state.sold += incomingQuantity;
   const outcomeFlags = [...flags];
-  const oversoldProbe = {
-    status: "applied" as ShadowOutcomeStatus,
+  const oversoldProbe: OutcomeFlagProbe = {
+    status: "applied",
     flags: outcomeFlags,
-    simulatedPlatformAction: "would_decrement" as SimulatedPlatformAction,
+    simulatedPlatformAction: "would_decrement",
   };
   applyOversoldFlags(state, oversoldProbe);
   return {
@@ -1307,7 +1425,7 @@ function applyPurchase(
     }),
     soldBefore,
     remainingBefore,
-  } as WebhookShadowEventOutcome;
+  };
 }
 
 function findPurchaseForRefundOrCancel(
@@ -1344,6 +1462,30 @@ function findPurchaseForRefundOrCancel(
       const sub = ctx.subscriptions.get(purchase.subscriptionId);
       if (sub && subId && sub.subscriptionId !== subId) subscriptionConflict = true;
       if (sub) subscription = sub;
+    }
+  }
+  if (event.kind === "cancel" && subscription && !subscriptionConflict) {
+    // A cancellation may identify a renewal transaction rather than the
+    // original active purchase. Resolve the subscription's active purchase
+    // before checking whether the matched transaction owns a seat; keep
+    // refunds of renewal transactions as no-release (handled below by kind).
+    const subscriptionPurchaseKey =
+      subscription.activePurchaseIdentityKey ??
+      subscription.initialPurchaseIdentityKey;
+    const conflictingMatchedPurchase = Array.from(matches)
+      .map((key) => ctx.purchasesByKey.get(key))
+      .some(
+        (purchase) =>
+          purchase !== undefined &&
+          purchase.identityKey !== subscriptionPurchaseKey &&
+          purchase.status === "active" &&
+          purchase.soldUnits > 0,
+      );
+    if (conflictingMatchedPurchase) {
+      subscriptionConflict = true;
+    } else {
+      matches.clear();
+      matches.add(subscriptionPurchaseKey);
     }
   }
   return { matches, subscription, subscriptionConflict };
@@ -1452,7 +1594,7 @@ function applyRefundOrCancel(
   }
 
   // Full refund or cancellation releases sold units exactly once.
-  let releaseQuantity = purchase.soldUnits;
+  let requestedRelease = purchase.soldUnits;
   const flags: string[] = [];
   if (event.quantity !== undefined) {
     const requested = normalizeQuantity(event.quantity);
@@ -1463,9 +1605,9 @@ function applyRefundOrCancel(
           : "cancel_quantity_mismatch",
       );
     }
-    releaseQuantity = Math.min(requested, purchase.soldUnits);
+    requestedRelease = Math.min(requested, purchase.soldUnits);
   }
-  if (releaseQuantity <= 0) {
+  if (requestedRelease <= 0) {
     return outcomeBase(event, state, {
       status: "flagged_no_change",
       simulatedPlatformAction: "would_skip_flagged",
@@ -1476,8 +1618,24 @@ function applyRefundOrCancel(
 
   const soldBefore = state.sold;
   const remainingBefore = remainingFor(state);
+  // Negative manual sold corrections may have already reduced the target's
+  // sold total below the saved purchase allocation. Clamp the ledger decrement
+  // to available sold units and reconcile the correction so remaining can
+  // never exceed the stored limit or drive sold negative.
+  const releaseQuantity = Math.min(
+    requestedRelease,
+    Math.max(0, state.sold),
+  );
+  const reconciledRelease = requestedRelease - releaseQuantity;
+  if (reconciledRelease > 0) {
+    flags.push(
+      "manual_sold_correction_reconciled",
+      "release_clamped_to_available_sold",
+    );
+    addStateFlag(state, "manual_sold_correction_reconciled");
+  }
   state.sold -= releaseQuantity;
-  purchase.soldUnits -= releaseQuantity;
+  purchase.soldUnits -= requestedRelease;
   if (purchase.soldUnits === 0) {
     purchase.status = isRefund ? "refunded" : "canceled";
   }
@@ -1493,10 +1651,12 @@ function applyRefundOrCancel(
     isRefund ? "refund_matched_to_purchase" : "cancel_matched_to_purchase",
     isRefund ? "refund_released_seat" : "cancel_released_seat",
   );
+  const status = releaseQuantity > 0 ? "applied" : "applied_no_change";
   return {
     ...outcomeBase(event, state, {
-      status: "applied",
-      simulatedPlatformAction: "would_increment",
+      status,
+      simulatedPlatformAction:
+        releaseQuantity > 0 ? "would_increment" : "would_skip_flagged",
       quantity: releaseQuantity,
       soldAfter: state.sold,
       remainingAfter: remainingFor(state),
@@ -1505,7 +1665,7 @@ function applyRefundOrCancel(
     }),
     soldBefore,
     remainingBefore,
-  } as WebhookShadowEventOutcome;
+  };
 }
 
 function applyLimitSet(
@@ -1580,7 +1740,7 @@ function applyLimitSet(
     }),
     soldBefore,
     remainingBefore,
-  } as WebhookShadowEventOutcome;
+  };
 }
 
 function applySoldCorrection(
@@ -1659,7 +1819,7 @@ function applySoldCorrection(
     }),
     soldBefore,
     remainingBefore,
-  } as WebhookShadowEventOutcome;
+  };
 }
 
 function processEvent(
@@ -1890,18 +2050,32 @@ export function comparePublicAvailabilityToLedger(input: {
   const unmatched: PublicAvailabilityReport["unmatched"] = [];
   const missing: PublicAvailabilityReport["missing"] = [];
 
-  // Latest snapshot per target/offer token wins deterministically.
-  const latestByKey = new Map<string, PublicCheckoutAvailabilitySnapshot>();
+  // Latest snapshot per target/offer token wins deterministically. Other
+  // active offer tokens for the same target are distinct current offers and
+  // must also be compared rather than being treated as superseded.
+  const latestByKey = new Map<
+    string,
+    PublicCheckoutAvailabilitySnapshot
+  >();
+  const supersededKeys = new Set<string>();
   for (const snap of input.snapshots) {
     const key = `${snap.instructorSlug}|${snap.mentorshipType}|${snap.offerToken.trim()}`;
     const prior = latestByKey.get(key);
-    if (!prior || Date.parse(snap.checkedAt) >= Date.parse(prior.checkedAt)) {
+    if (!prior) {
+      latestByKey.set(key, snap);
+      continue;
+    }
+    supersededKeys.add(key);
+    if (Date.parse(snap.checkedAt) >= Date.parse(prior.checkedAt)) {
       latestByKey.set(key, snap);
     }
   }
 
-  const matchedByTarget = new Map<string, PublicCheckoutAvailabilitySnapshot[]>();
-  for (const snap of latestByKey.values()) {
+  const matchedByTarget = new Map<
+    string,
+    Array<{ key: string; snap: PublicCheckoutAvailabilitySnapshot }>
+  >();
+  for (const [key, snap] of latestByKey.entries()) {
     const token = snap.offerToken.trim();
     const picked = pickResolvedOffer(input.resolution.byAlias, token);
     const resolvedTarget =
@@ -1933,18 +2107,23 @@ export function comparePublicAvailabilityToLedger(input: {
       continue;
     }
     const list = matchedByTarget.get(resolvedTarget!) ?? [];
-    list.push(snap);
+    list.push({ key, snap });
     matchedByTarget.set(resolvedTarget!, list);
   }
 
   let driftCount = 0;
   let statusMismatchCount = 0;
+  let matchedTargetCount = 0;
   for (const state of input.states) {
     const snaps = [...(matchedByTarget.get(state.target) ?? [])].sort(
-      (a, b) => Date.parse(b.checkedAt) - Date.parse(a.checkedAt),
+      (a, b) => {
+        const timeDiff =
+          Date.parse(b.snap.checkedAt) - Date.parse(a.snap.checkedAt);
+        if (timeDiff !== 0) return timeDiff;
+        return a.snap.offerToken.localeCompare(b.snap.offerToken);
+      },
     );
-    const snap = snaps[0];
-    if (!snap) {
+    if (snaps.length === 0) {
       const flags = ["public_checkout_missing"];
       missing.push({
         instructorSlug: state.instructorSlug,
@@ -1966,63 +2145,75 @@ export function comparePublicAvailabilityToLedger(input: {
       });
       continue;
     }
-    const flags: string[] = [];
-    if (snap.source === "fixture_synthetic") flags.push("fixture_synthetic");
-    if (input.asOf && Date.parse(snap.checkedAt) > Date.parse(input.asOf)) {
-      flags.push("public_checkout_future_timestamp");
-    }
-    if (snaps.length > 1) flags.push("public_checkout_superseded_snapshot");
-    const publicRemaining = snap.quantityRemaining;
-    const remainingDelta =
-      publicRemaining !== null && state.remaining !== null
-        ? publicRemaining - state.remaining
-        : null;
-    if (remainingDelta !== null && remainingDelta !== 0) {
-      flags.push("public_checkout_remaining_drift");
-      driftCount += 1;
-    }
-    if (publicRemaining === null) flags.push("public_checkout_remaining_unknown");
-    if (snap.status === "sold_out" && (publicRemaining ?? 0) > 0) {
-      flags.push("public_checkout_status_mismatch");
-      statusMismatchCount += 1;
-    }
-    if (snap.status === "available" && publicRemaining === 0) {
-      flags.push("public_checkout_status_mismatch");
-      statusMismatchCount += 1;
-    }
-    if (snap.status === "unknown") flags.push("public_checkout_status_unknown");
-    if (
-      snap.priceType &&
-      snap.priceType !== "unknown" &&
-      state.canonicalOfferId
-    ) {
-      const resolved = pickResolvedOffer(input.resolution.byAlias, snap.offerToken);
-      if (resolved.kind === "found") {
-        const model = resolved.offer.billingModel;
-        if (model !== "unknown" && model !== snap.priceType) {
-          flags.push("public_checkout_price_type_mismatch");
+    matchedTargetCount += 1;
+    for (const { key, snap } of snaps) {
+      const flags: string[] = [];
+      if (snap.source === "fixture_synthetic") flags.push("fixture_synthetic");
+      if (input.asOf && Date.parse(snap.checkedAt) > Date.parse(input.asOf)) {
+        flags.push("public_checkout_future_timestamp");
+      }
+      if (supersededKeys.has(key)) {
+        flags.push("public_checkout_superseded_snapshot");
+      }
+      const publicRemaining = snap.quantityRemaining;
+      const remainingDelta =
+        publicRemaining !== null && state.remaining !== null
+          ? publicRemaining - state.remaining
+          : null;
+      if (remainingDelta !== null && remainingDelta !== 0) {
+        flags.push("public_checkout_remaining_drift");
+        driftCount += 1;
+      }
+      if (publicRemaining === null) {
+        flags.push("public_checkout_remaining_unknown");
+      }
+      if (snap.status === "sold_out" && (publicRemaining ?? 0) > 0) {
+        flags.push("public_checkout_status_mismatch");
+        statusMismatchCount += 1;
+      }
+      if (snap.status === "available" && publicRemaining === 0) {
+        flags.push("public_checkout_status_mismatch");
+        statusMismatchCount += 1;
+      }
+      if (snap.status === "unknown") {
+        flags.push("public_checkout_status_unknown");
+      }
+      if (
+        snap.priceType &&
+        snap.priceType !== "unknown" &&
+        state.canonicalOfferId
+      ) {
+        const resolved = pickResolvedOffer(
+          input.resolution.byAlias,
+          snap.offerToken,
+        );
+        if (resolved.kind === "found") {
+          const model = resolved.offer.billingModel;
+          if (model !== "unknown" && model !== snap.priceType) {
+            flags.push("public_checkout_price_type_mismatch");
+          }
         }
       }
+      const statusConsistent =
+        snap.status === "sold_out"
+          ? (publicRemaining ?? 0) === 0
+          : snap.status === "available"
+            ? (publicRemaining ?? 0) > 0
+            : null;
+      rows.push({
+        instructorSlug: state.instructorSlug,
+        mentorshipType: state.mentorshipType,
+        offerToken: snap.offerToken,
+        checkedAt: snap.checkedAt,
+        publicStatus: snap.status,
+        publicRemaining,
+        expectedRemaining: state.remaining,
+        platformSpots: state.platformSpots,
+        remainingDelta,
+        statusConsistent,
+        flags: sortedFlags(flags),
+      });
     }
-    const statusConsistent =
-      snap.status === "sold_out"
-        ? (publicRemaining ?? 0) === 0
-        : snap.status === "available"
-          ? (publicRemaining ?? 0) > 0
-          : null;
-    rows.push({
-      instructorSlug: state.instructorSlug,
-      mentorshipType: state.mentorshipType,
-      offerToken: snap.offerToken,
-      checkedAt: snap.checkedAt,
-      publicStatus: snap.status,
-      publicRemaining,
-      expectedRemaining: state.remaining,
-      platformSpots: state.platformSpots,
-      remainingDelta,
-      statusConsistent,
-      flags: sortedFlags(flags),
-    });
   }
 
   return {
@@ -2031,7 +2222,7 @@ export function comparePublicAvailabilityToLedger(input: {
     missing,
     coverage: {
       expectedTargets: input.states.length,
-      matched: input.states.length - missing.length,
+      matched: matchedTargetCount,
       drift: driftCount,
       statusMismatch: statusMismatchCount,
       missing: missing.length,
@@ -2533,6 +2724,7 @@ export function runWebhookInventoryShadow(
     input.instructors,
     input.storedLimits,
     resolution,
+    input.asOf,
   );
   const { states, platformByTarget } = buildInitialStates(
     input,
