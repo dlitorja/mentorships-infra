@@ -582,6 +582,15 @@ function eventEffectiveTime(
   return null;
 }
 
+function emailReceivedAtMs(
+  email: Pick<PurchaseEmailEvidence, "receivedAt">,
+): number | null {
+  const trimmed = email.receivedAt?.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 export function resolveStoredLimits(
   instructors: InstructorSnapshot[],
   snapshots: StoredLimitSnapshot[] | undefined,
@@ -2945,8 +2954,17 @@ export function runWebhookInventoryShadow(
     appliedEventIds: [...purchase.appliedEventIds],
     rawEventTypes: [...purchase.rawEventTypes],
   }));
+  // Emails share the same asOf cutoff as ledger events: dated emails received
+  // after asOf are excluded before auditing, boundary-equal emails are
+  // included, and undated legacy emails remain included.
+  const purchaseEmails = hasAsOf
+    ? (input.purchaseEmails ?? []).filter((email) => {
+        const receivedMs = emailReceivedAtMs(email);
+        return receivedMs === null || receivedMs <= asOfMs;
+      })
+    : input.purchaseEmails ?? [];
   const emailReport = auditPurchaseEmails({
-    emails: input.purchaseEmails ?? [],
+    emails: purchaseEmails,
     purchaseRecords,
   });
   const alerts = alertsFor({

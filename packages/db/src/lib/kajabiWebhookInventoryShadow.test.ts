@@ -2198,4 +2198,117 @@ describe("asOf event filtering", () => {
       ]),
     );
   });
+
+  it("filters future emails by receivedAt against asOf and preserves boundary, undated and real unmatched emails", () => {
+    const asOf = "2026-12-15T00:00:00Z";
+    const baseEmail = {
+      subject: "New purchase for 'Instructor A - 1-on-1'",
+      parseOutcome: "parsed" as const,
+      offerTitle: "Instructor A - 1-on-1",
+      purchaseType: "one-on-one" as const,
+      instructorName: "Instructor A",
+    };
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        asOf,
+        events: [
+          {
+            kind: "purchase",
+            eventId: "boundary-email-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-boundary-email",
+            kajabiPurchaseId: "PUR-BOUNDARY-EMAIL",
+            quantity: 1,
+            occurredAt: asOf,
+          },
+          {
+            kind: "purchase",
+            eventId: "undated-email-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-undated-email",
+            kajabiPurchaseId: "PUR-UNDATED-EMAIL",
+            quantity: 1,
+          },
+          {
+            kind: "purchase",
+            eventId: "future-email-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-future-email",
+            kajabiPurchaseId: "PUR-FUTURE-EMAIL",
+            quantity: 1,
+            occurredAt: "2026-12-20T00:00:00Z",
+          },
+        ],
+        purchaseEmails: [
+          {
+            ...baseEmail,
+            resendEmailId: "email-boundary",
+            receivedAt: asOf,
+            kajabiPurchaseId: "PUR-BOUNDARY-EMAIL",
+          },
+          {
+            ...baseEmail,
+            resendEmailId: "email-undated",
+            receivedAt: "",
+            kajabiPurchaseId: "PUR-UNDATED-EMAIL",
+          },
+          {
+            ...baseEmail,
+            resendEmailId: "email-future",
+            receivedAt: "2026-12-20T00:00:01Z",
+            kajabiPurchaseId: "PUR-FUTURE-EMAIL",
+          },
+          {
+            ...baseEmail,
+            resendEmailId: "email-real-unmatched",
+            receivedAt: "2026-12-14T00:00:00Z",
+            kajabiPurchaseId: "PUR-REAL-UNMATCHED",
+          },
+        ],
+      }),
+    );
+    expect(result.emailAudit.totalEmails).toBe(3);
+    expect(result.emailAudit.rows.map((row) => row.resendEmailId)).toEqual([
+      "email-boundary",
+      "email-undated",
+      "email-real-unmatched",
+    ]);
+    const boundaryRow = result.emailAudit.rows[0];
+    expect(boundaryRow).toMatchObject({
+      matchStatus: "matched",
+      matchedTarget: "instructor-a|one-on-one",
+      matchedPurchaseStatus: "active",
+    });
+    expect(boundaryRow.flags).not.toContain("email_unmatched_purchase_id");
+    const undatedRow = result.emailAudit.rows[1];
+    expect(undatedRow).toMatchObject({
+      matchStatus: "matched",
+      matchedTarget: "instructor-a|one-on-one",
+      matchedPurchaseStatus: "active",
+    });
+    expect(undatedRow.flags).not.toContain("email_unmatched_purchase_id");
+    const unmatchedRow = result.emailAudit.rows[2];
+    expect(unmatchedRow).toMatchObject({
+      matchStatus: "unmatched",
+      matchedTarget: null,
+    });
+    expect(unmatchedRow.flags).toContain("email_unmatched_purchase_id");
+    expect(
+      result.emailAudit.rows.some((row) => row.resendEmailId === "email-future"),
+    ).toBe(false);
+    expect(
+      result.alerts.some(
+        (alert) =>
+          alert.alertType === "kajabi_email_audit_exception" &&
+          alert.evidenceRefs.includes("resend-email:email-future"),
+      ),
+    ).toBe(false);
+    expect(
+      result.alerts.some(
+        (alert) =>
+          alert.alertType === "kajabi_email_audit_exception" &&
+          alert.evidenceRefs.includes("resend-email:email-real-unmatched"),
+      ),
+    ).toBe(true);
+  });
 });
