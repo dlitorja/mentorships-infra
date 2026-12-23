@@ -67,10 +67,10 @@ importers:
         version: 6.39.12(next@16.5.3(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       '@convex-dev/migrations':
         specifier: ^0.3.9
-        version: 0.3.9(convex-helpers@0.1.139(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7))(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
+        version: 0.3.9(convex-helpers@0.1.139(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7))(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
       '@convex-dev/rate-limiter':
         specifier: ^0.4.3
-        version: 0.4.3(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
+        version: 0.4.3(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
       '@google/generative-ai':
         specifier: ^0.24.1
         version: 0.24.1
@@ -162,8 +162,8 @@ importers:
         specifier: ^1.1.1
         version: 1.1.1(@types/react-dom@19.2.3(@types/react@19.2.7))(@types/react@19.2.7)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       convex:
-        specifier: ^1.51.2
-        version: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+        specifier: ^1.52.0
+        version: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
       date-fns:
         specifier: ^4.1.0
         version: 4.1.0
@@ -281,7 +281,7 @@ importers:
         version: 1.0.0
       convex-test:
         specifier: ^0.0.55
-        version: 0.0.55(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
+        version: 0.0.55(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
       drizzle-kit:
         specifier: 0.31.7
         version: 0.31.7
@@ -450,8 +450,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/storage
       convex:
-        specifier: ^1.51.2
-        version: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+        specifier: ^1.52.0
+        version: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
       next:
         specifier: 16.5.3
         version: 16.5.3(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
@@ -500,7 +500,7 @@ importers:
         version: 7.3.4(next@16.5.3(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       '@convex-dev/react-query':
         specifier: ^0.1.0
-        version: 0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
+        version: 0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
       '@mentorships/schemas':
         specifier: workspace:*
         version: link:../../packages/schemas
@@ -547,8 +547,8 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       convex:
-        specifier: ^1.51.2
-        version: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+        specifier: ^1.52.0
+        version: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
       embla-carousel-react:
         specifier: ^8.6.0
         version: 8.6.0(react@19.2.0)
@@ -612,7 +612,7 @@ importers:
         version: 7.3.4(next@16.5.3(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       '@convex-dev/react-query':
         specifier: ^0.1.0
-        version: 0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
+        version: 0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
       '@daily-co/daily-js':
         specifier: ^0.91.0
         version: 0.91.0
@@ -695,8 +695,8 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       convex:
-        specifier: ^1.51.2
-        version: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+        specifier: ^1.52.0
+        version: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
       embla-carousel-react:
         specifier: ^8.6.0
         version: 8.6.0(react@19.2.0)
@@ -811,7 +811,7 @@ importers:
         version: 7.3.4(next@16.5.3(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
       '@convex-dev/react-query':
         specifier: ^0.1.0
-        version: 0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
+        version: 0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))
       '@mentorships/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -5475,8 +5475,8 @@ packages:
     peerDependencies:
       convex: ^1.43.0
 
-  convex@1.51.2:
-    resolution: {integrity: sha512-FHTW+yxQ8NLTMmEup04gx1tQ+RXizHGmXETTT4w5zSAbrYixBIb3mw7rEFokTQSE/xp9JJbzNjJaAisGC9oxNw==}
+  convex@1.52.0:
+    resolution: {integrity: sha512-2EXZvzLKsXIXqe9nA+1P51aDBw4E1pKIaR6MxrkwVQyqcXpei/6xY804Js60smYjX+bregNbL3LN64OQWyHuHw==}
     engines: {node: '>=22.0.0', npm: '>=7.0.0'}
     hasBin: true
     peerDependencies:
@@ -9679,10 +9679,10 @@ snapshots:
     optionalDependencies:
       vitest: 2.1.9(@edge-runtime/vm@5.0.0)(@types/node@24.13.3)(@vitest/ui@2.1.9)(happy-dom@20.0.11)(jsdom@27.2.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(lightningcss@1.32.0)(terser@5.47.1)
 
-  '@convex-dev/batch-worker@0.3.5(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)':
+  '@convex-dev/batch-worker@0.3.5(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
-      convex: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
-      convex-helpers: 0.1.139(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
+      convex: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+      convex-helpers: 0.1.139(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
     transitivePeerDependencies:
       - '@standard-schema/spec'
       - hono
@@ -9691,15 +9691,15 @@ snapshots:
       - typescript
       - zod
 
-  '@convex-dev/migrations@0.3.9(convex-helpers@0.1.139(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7))(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))':
+  '@convex-dev/migrations@0.3.9(convex-helpers@0.1.139(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7))(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))':
     dependencies:
-      convex: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
-      convex-helpers: 0.1.139(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
+      convex: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+      convex-helpers: 0.1.139(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
 
-  '@convex-dev/rate-limiter@0.4.3(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)':
+  '@convex-dev/rate-limiter@0.4.3(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
-      '@convex-dev/batch-worker': 0.3.5(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
-      convex: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+      '@convex-dev/batch-worker': 0.3.5(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7)
+      convex: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
     optionalDependencies:
       react: 19.2.0
     transitivePeerDependencies:
@@ -9709,10 +9709,10 @@ snapshots:
       - typescript
       - zod
 
-  '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))':
+  '@convex-dev/react-query@0.1.0(@tanstack/react-query@5.96.2(react@19.2.0))(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))':
     dependencies:
       '@tanstack/react-query': 5.96.2(react@19.2.0)
-      convex: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+      convex: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -13550,9 +13550,9 @@ snapshots:
 
   convert-source-map@2.0.0: {}
 
-  convex-helpers@0.1.139(@standard-schema/spec@1.1.0)(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7):
+  convex-helpers@0.1.139(@standard-schema/spec@1.1.0)(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6))(hono@4.13.7)(prettier@3.10.2)(react@19.2.0)(typescript@5.9.3)(zod@4.6.7):
     dependencies:
-      convex: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+      convex: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
     optionalDependencies:
       '@standard-schema/spec': 1.1.0
       hono: 4.13.7
@@ -13561,11 +13561,11 @@ snapshots:
       typescript: 5.9.3
       zod: 4.6.7
 
-  convex-test@0.0.55(convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)):
+  convex-test@0.0.55(convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)):
     dependencies:
-      convex: 1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
+      convex: 1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6)
 
-  convex@1.51.2(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6):
+  convex@1.52.0(@clerk/clerk-react@5.61.12(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(@clerk/react@6.16.1(react-dom@19.2.0(react@19.2.0))(react@19.2.0))(bufferutil@4.1.0)(react@19.2.0)(utf-8-validate@6.0.6):
     dependencies:
       esbuild: 0.28.2
       prettier: 3.10.2

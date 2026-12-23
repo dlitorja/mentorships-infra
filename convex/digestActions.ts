@@ -8,7 +8,7 @@
  * wraps the scheduled action.
  */
 
-import { action, internalAction } from "./_generated/server";
+import { action, internalAction, env } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
 import { internal, api } from "./_generated/api";
 import { z } from "zod";
@@ -27,9 +27,9 @@ type Frequency = "daily" | "weekly" | "monthly";
  */
 function resolveFromAddress(): string {
   return (
-    process.env.EMAIL_FROM_MARKETING ??
-    process.env.EMAIL_FROM_TRANSACTIONAL ??
-    process.env.EMAIL_FROM_STAGING ??
+    env.EMAIL_FROM_MARKETING ??
+    env.EMAIL_FROM_TRANSACTIONAL ??
+    env.EMAIL_FROM_STAGING ??
     ""
   );
 }
@@ -576,7 +576,7 @@ export const sendAdminDigestEmail = action({
       throw new Error("Forbidden");
     }
 
-    const apiKey = process.env.RESEND_API_KEY;
+    const apiKey = env.RESEND_API_KEY;
     if (!apiKey) {
       throw new ConvexError({
         code: "RESEND_NOT_CONFIGURED",
@@ -644,7 +644,7 @@ export const internalSendScheduledDigest = internalAction({
       return { skipped: true, reason: "not-monthly" };
     }
 
-    const apiKey = process.env.RESEND_API_KEY;
+    const apiKey = env.RESEND_API_KEY;
     if (!apiKey) {
       throw new ConvexError({
         code: "RESEND_NOT_CONFIGURED",

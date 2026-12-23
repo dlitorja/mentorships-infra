@@ -1841,7 +1841,7 @@ export const sendDeleteFailureAlert = internalAction({
     const fromAddress = env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? "Huckleberry Drive <alerts@huckleberry.art>";
 
     const { Resend } = await import("resend");
-    const resend = new Resend(process.env.RESEND_API_KEY);
+    const resend = new Resend(env.RESEND_API_KEY);
 
     const { error: sendError } = await resend.emails.send({
       from: fromAddress,

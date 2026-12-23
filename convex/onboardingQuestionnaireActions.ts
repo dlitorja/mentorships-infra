@@ -31,15 +31,14 @@
  *     should ever trigger this directly — it's a private
  *     side-effect of `submitQuestionnaire`.
  *   * Reads via `ctx.runQuery` (no `ctx.db` in actions).
- *   * Env vars are declared in `convex/convex.config.ts` for
- *     documentation but read via `process.env` here to match
- *     the existing sibling actions (`convex/actions/*.ts`)
- *     and because the convex-test harness does not yet
- *     expose a typed `ctx.env` API at the time this was
- *     written. The deployment script (see
+ *   * Env vars are declared in `convex/convex.config.ts` and
+ *     read through the generated typed `env` export from
+ *     `_generated/server` (the supported exit path, replacing
+ *     raw `process.env` reads). The deployment script (see
  *     `apps/platform/.env*`) provides the same set of env
- *     values to both runtime and tests, so future migration
- *     to `ctx.env.get` will be transparent.
+ *     values to runtime and tests; in dev/tests the generated
+ *     `env` is an alias of `process.env`, so existing
+ *     `process.env` mocks still work.
  *
  * Why this isn't just `inngest.send` from inside the
  * mutation: Convex mutations don't allow outbound HTTP /
@@ -50,7 +49,7 @@
  * of the app and keeps Inngest retry semantics in Inngest
  * (the action's `retry` config), not in Convex.
  */
-import { internalAction } from "./_generated/server";
+import { internalAction, env } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 
@@ -122,21 +121,14 @@ export const notifyInstructorOnSubmission = internalAction({
   > => {
     // Typed env read — declared in `convex/convex.config.ts`
     // for documentation and to keep the deploy script's
-    // secret-set list audited. We still read it via
-    // `process.env` here because the convex-test harness
-    // (0.0.55, used by `convex/vitest.config.mjs`) does not
-    // yet expose a typed `ctx.env` API, and matching the
-    // `process.env` reads already used by sibling actions in
-    // `convex/actions/resendMetrics.ts` and
-    // `convex/actions/resendSuppressionList.ts` keeps the
-    // diagnose-deploy scripts uniform. The Convex production
-    // runtime surfaces `INNGEST_EVENT_KEY` here the same
-    // way it surfaces `RESEND_API_KEY` for those siblings.
-    // A missing key in dev/test means the action can't emit
-    // and we should skip silently; in production the deploy
-    // script ensures the key is present so this branch is
-    // effectively dead.
-    const inngestEventKey = process.env.INNGEST_EVENT_KEY;
+    // secret-set list audited. The generated `env` export is
+    // typed from that declaration and resolves to process.env
+    // in dev/tests, so the convex-test harness mock still
+    // works. A missing key in dev/test means the action can't
+    // emit and we should skip silently; in production the
+    // deploy script ensures the key is present so this branch
+    // is effectively dead.
+    const inngestEventKey = env.INNGEST_EVENT_KEY;
     if (!inngestEventKey) {
       // eslint-disable-next-line no-console
       console.warn(

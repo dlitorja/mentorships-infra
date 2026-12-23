@@ -1,6 +1,6 @@
 "use node";
 
-import { action } from "./_generated/server";
+import { action, env } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { ConvexError } from "convex/values";
@@ -169,7 +169,7 @@ async function sendRefundEmail(args: {
   remainingRefundable: string | null;
   packClosed: boolean | null;
 }): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = env.RESEND_API_KEY;
   if (!apiKey) {
     if (process.env.NODE_ENV === "production") {
       throw new ConvexError({
@@ -181,7 +181,7 @@ async function sendRefundEmail(args: {
   }
 
   const fromEnv =
-    process.env.EMAIL_FROM_TRANSACTIONAL ??
+    env.EMAIL_FROM_TRANSACTIONAL ??
     process.env.EMAIL_FROM ??
     "noreply@huckleberry.art";
   const dashboardUrl = process.env.NEXT_PUBLIC_URL
