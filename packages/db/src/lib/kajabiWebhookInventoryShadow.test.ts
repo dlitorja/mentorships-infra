@@ -1581,4 +1581,181 @@ describe("refresh review regression coverage", () => {
       ]),
     );
   });
+
+  it("keeps a late renewal-only subscription unresolved so a later purchase establishes the seat", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        crosswalks: [
+          {
+            kajabiOfferId: "9000000903",
+            publicOfferToken: "tokenAAA",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            billingModel: "subscription",
+            verification: "synthetic_fixture",
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000903",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "late-renew-only",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-renew-only",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "purchase",
+            eventId: "late-renew-duplicate",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-renew-only",
+            subscriptionId: "sub-late-renew",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "purchase",
+            eventId: "late-renew-initial",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-renew-initial",
+            subscriptionId: "sub-late-renew",
+            rawEventType: "purchase.created",
+          },
+          {
+            kind: "purchase",
+            eventId: "late-renew-next",
+            offerRef: "tokenAAA",
+            transactionId: "tx-late-renew-next",
+            subscriptionId: "sub-late-renew",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "late-renew-only")).toMatchObject({
+      status: "flagged_no_change",
+      soldAfter: 0,
+    });
+    expect(outcomeFor(result, "late-renew-only").flags).toContain(
+      "subscription_renewal_without_subscription_id",
+    );
+    expect(outcomeFor(result, "late-renew-duplicate").status).toBe(
+      "duplicate_ignored",
+    );
+    const initial = outcomeFor(result, "late-renew-initial");
+    expect(initial).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_decrement",
+      soldBefore: 0,
+      soldAfter: 1,
+      quantity: 1,
+    });
+    expect(initial.flags).not.toContain(
+      "subscription_after_cancel_requires_review",
+    );
+    const next = outcomeFor(result, "late-renew-next");
+    expect(next).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_renewal",
+      soldAfter: 1,
+    });
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(1);
+    expect(target.activeSubscriptionIds).toEqual(["sub-late-renew"]);
+  });
+
+  it("rejects cancellation when transaction and payment aliases point at different subscriptions", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        crosswalks: [
+          {
+            kajabiOfferId: "9000000903",
+            publicOfferToken: "tokenAAA",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            billingModel: "subscription",
+            verification: "synthetic_fixture",
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 3,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000903",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "conflict-sub-a-initial",
+            offerRef: "tokenAAA",
+            transactionId: "tx-conflict-a-initial",
+            subscriptionId: "sub-conflict-a",
+            rawEventType: "purchase.created",
+          },
+          {
+            kind: "purchase",
+            eventId: "conflict-sub-a-renewal",
+            offerRef: "tokenAAA",
+            transactionId: "tx-conflict-a-renewal",
+            subscriptionId: "sub-conflict-a",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "purchase",
+            eventId: "conflict-sub-b-initial",
+            offerRef: "tokenAAA",
+            transactionId: "tx-conflict-b-initial",
+            subscriptionId: "sub-conflict-b",
+            rawEventType: "purchase.created",
+          },
+          {
+            kind: "purchase",
+            eventId: "conflict-sub-b-renewal",
+            offerRef: "tokenAAA",
+            paymentTransactionId: "pay-conflict-b-renewal",
+            subscriptionId: "sub-conflict-b",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "cancel",
+            eventId: "conflict-cancel",
+            cancelId: "cancel-conflict-ids",
+            transactionId: "tx-conflict-a-renewal",
+            paymentTransactionId: "pay-conflict-b-renewal",
+            quantity: 1,
+            source: "manual_admin",
+          },
+        ],
+      }),
+    );
+    const cancel = outcomeFor(result, "conflict-cancel");
+    expect(cancel).toMatchObject({
+      status: "conflict_ignored",
+      simulatedPlatformAction: "would_skip_flagged",
+    });
+    expect(cancel.flags).toContain("ambiguous_purchase_identity");
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(2);
+    expect(target.activeSubscriptionIds).toEqual([
+      "sub-conflict-a",
+      "sub-conflict-b",
+    ]);
+  });
 });

@@ -1072,16 +1072,21 @@ function bindPurchaseToSubscription(
       existingSub.activePurchaseIdentityKey = purchase.identityKey;
     }
   } else {
-    const active = purchase.status === "active" && purchase.soldUnits > 0;
+    const hasSeat = purchase.status === "active" && purchase.soldUnits > 0;
+    const released =
+      purchase.status === "refunded" || purchase.status === "canceled";
+    // A recorded_no_seat renewal is unresolved, not a released/canceled
+    // subscription: keep it active with no active purchase so a later
+    // purchase can establish the seat.
     ctx.subscriptions.set(subId, {
       subscriptionId: subId,
       target,
-      active,
+      active: !released,
       initialPurchaseIdentityKey: purchase.identityKey,
-      activePurchaseIdentityKey: active ? purchase.identityKey : null,
+      activePurchaseIdentityKey: hasSeat ? purchase.identityKey : null,
       purchaseIdentityKeys: [purchase.identityKey],
       transactionAliases: new Set(purchase.aliases),
-      ...(!active && purchase.status !== "recorded_no_seat"
+      ...(released
         ? {
             releasedReason:
               purchase.status === "refunded" ? "refund" : "canceled",
@@ -1330,7 +1335,9 @@ function applyPurchase(
       const purchase = basePurchase();
       if (offer.billingModel === "subscription") purchase.quantity = 1;
       registerPurchase(ctx, purchase);
-      existingSub.transactionAliases.add(identityKey);
+      for (const alias of purchase.aliases) {
+        existingSub.transactionAliases.add(alias);
+      }
       existingSub.purchaseIdentityKeys.push(identityKey);
       if (!existingSub.active) {
         return outcomeBase(event, state, {
@@ -1342,6 +1349,42 @@ function applyPurchase(
           ],
           evidenceRefs: refs,
         });
+      }
+      if (existingSub.activePurchaseIdentityKey === null) {
+        // The subscription was previously seen only on an unresolved
+        // renewal (or duplicate that supplied its id late). This purchase
+        // establishes the active seat rather than being suppressed as a
+        // post-cancel renewal.
+        purchase.soldUnits = 1;
+        purchase.status = "active";
+        existingSub.initialPurchaseIdentityKey = identityKey;
+        existingSub.activePurchaseIdentityKey = identityKey;
+        if (event.isRenewal) {
+          flags.push("renewal_without_prior_initial_purchase");
+        }
+        const soldBefore = state.sold;
+        const remainingBefore = remainingFor(state);
+        state.sold += 1;
+        const outcomeFlags = [...flags];
+        const oversoldProbe: OutcomeFlagProbe = {
+          status: "applied",
+          flags: outcomeFlags,
+          simulatedPlatformAction: "would_decrement",
+        };
+        applyOversoldFlags(state, oversoldProbe);
+        return {
+          ...outcomeBase(event, state, {
+            status: "applied",
+            simulatedPlatformAction: oversoldProbe.simulatedPlatformAction,
+            quantity: 1,
+            soldAfter: state.sold,
+            remainingAfter: remainingFor(state),
+            flags: oversoldProbe.flags,
+            evidenceRefs: refs,
+          }),
+          soldBefore,
+          remainingBefore,
+        };
       }
       return outcomeBase(event, state, {
         status: "applied_no_change",
@@ -1455,14 +1498,38 @@ function findPurchaseForRefundOrCancel(
     }
   }
   // If buyer gave only transaction/payment identity, try to resolve its
-  // subscription record as well.
+  // subscription record as well. Require all matched purchases to share one
+  // subscription before treating them as a single subscription match.
+  const matchedPurchases: TrackedPurchase[] = [];
+  const matchedSubscriptionIds = new Set<string>();
+  let matchedSubscription: TrackedSubscription | undefined;
   for (const key of matches) {
     const purchase = ctx.purchasesByKey.get(key);
-    if (purchase?.subscriptionId) {
-      const sub = ctx.subscriptions.get(purchase.subscriptionId);
-      if (sub && subId && sub.subscriptionId !== subId) subscriptionConflict = true;
-      if (sub) subscription = sub;
-    }
+    if (!purchase) continue;
+    matchedPurchases.push(purchase);
+    if (!purchase.subscriptionId) continue;
+    const sub = ctx.subscriptions.get(purchase.subscriptionId);
+    if (!sub) continue;
+    if (subId && sub.subscriptionId !== subId) subscriptionConflict = true;
+    matchedSubscriptionIds.add(sub.subscriptionId);
+    if (!matchedSubscription) matchedSubscription = sub;
+  }
+  if (
+    matchedSubscriptionIds.size === 1 &&
+    matchedSubscription !== undefined &&
+    (subId === undefined || matchedSubscription.subscriptionId === subId)
+  ) {
+    subscription = matchedSubscription;
+  } else if (matchedSubscriptionIds.size > 1) {
+    // Conflicting transaction/payment aliases point at different
+    // subscriptions: leave multiple matches for ambiguous conflict handling.
+    subscription = undefined;
+    if (subId) subscriptionConflict = true;
+  } else if (matches.size > 0 && subId) {
+    // A matched purchase may have no subscription identity while an explicit
+    // subscriptionId was supplied; keep the explicit subscription so any
+    // mismatch is flagged rather than silently releasing another seat.
+    subscription = ctx.subscriptions.get(subId);
   }
   if (event.kind === "cancel" && subscription && !subscriptionConflict) {
     // A cancellation may identify a renewal transaction rather than the
@@ -1472,11 +1539,13 @@ function findPurchaseForRefundOrCancel(
     const subscriptionPurchaseKey =
       subscription.activePurchaseIdentityKey ??
       subscription.initialPurchaseIdentityKey;
-    const conflictingMatchedPurchase = Array.from(matches)
-      .map((key) => ctx.purchasesByKey.get(key))
-      .some(
+    const allMatchedBelongToSubscription = matchedPurchases.every(
+      (purchase) => purchase.subscriptionId === subscription.subscriptionId,
+    );
+    const conflictingMatchedPurchase =
+      !allMatchedBelongToSubscription ||
+      matchedPurchases.some(
         (purchase) =>
-          purchase !== undefined &&
           purchase.identityKey !== subscriptionPurchaseKey &&
           purchase.status === "active" &&
           purchase.soldUnits > 0,
