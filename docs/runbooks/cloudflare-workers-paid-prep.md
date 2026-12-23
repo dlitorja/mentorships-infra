@@ -80,21 +80,23 @@ must be applied to the approved staging D1 database before enabling any feature.
   silently dropped retries. Producer dedupe is an atomic D1 claim row
   (`worker_queue_claims`, unique primary key + conditional lease takeover) with
   a 24h completed TTL; queue send errors release the claim and fail closed.
-- Consumer: `handleWebhookRetryBatch` validates message shape, atomically claims
-  `(idempotencyKey, attempt)` with a short expiring in-flight lease, and requires
-  an approved replay adapter. The Worker scaffold ships **without** an automatic
-  replay adapter, so production consumers must keep queues/replay flags off
-  until an adapter is wired and reviewed; without an adapter, state store, or
-  required DLQ, valid retries are left for redelivery (never acknowledged and
-  dropped). A claim is marked completed only after replay succeeds or a durable
-  queue handoff succeeds; an interrupted in-flight lease expires and is
-  reclaimed instead of skipped. Replay returns ack and record; retryable
-  failures requeue with deterministic exponential backoff
-  `60s * 2^(attempt-1)` capped at `3600s`; after max attempts (or a
-  non-retryable replay failure) the message moves to the dead-letter queue.
-  Dead-letter messages are never auto-replayed. State-store or queue failures
-  release the in-flight claim and request redelivery instead of acking, so
-  temporary D1 outages cannot discard valid retries.
+- Consumer: `handleWebhookRetryBatch` validates message shape and requires the
+  `WORKERS_PAID_REPLAY_ENABLED=true` replay-approval gate before claiming or
+  invoking an adapter (valid retries are left for redelivery while replay is
+  disabled). It then atomically claims `(idempotencyKey, attempt)` with a short
+  expiring in-flight lease and requires an approved replay adapter. The Worker
+  scaffold ships **without** an automatic replay adapter, so production
+  consumers must keep queues/replay flags off until an adapter is wired and
+  reviewed; without an adapter, state store, or required DLQ, valid retries are
+  left for redelivery (never acknowledged and dropped). A claim is marked
+  completed only after replay succeeds or a durable queue handoff succeeds; an
+  interrupted in-flight lease expires and is reclaimed instead of skipped.
+  Replay returns ack and record; retryable failures requeue with deterministic
+  exponential backoff `60s * 2^(attempt-1)` capped at `3600s`; after max
+  attempts (or a non-retryable replay failure) the message moves to the
+  dead-letter queue. Dead-letter messages are never auto-replayed. State-store
+  or queue failures release the in-flight claim and request redelivery instead
+  of acking, so temporary D1 outages cannot discard valid retries.
 - The Worker `queue` handler is fail-safe: queues-disabled acks; unexpected
   handler errors request redelivery rather than silently acknowledging.
 
@@ -108,6 +110,10 @@ must be applied to the approved staging D1 database before enabling any feature.
 - `/health` stays byte-shape compatible when the master flag is off. Only when
   `WORKERS_PAID_ENABLED=true` does it include a `paidPrep` snapshot containing
   booleans and clamped numeric settings (never secrets, IDs, or payloads).
+- When queues are enabled, Cron also deletes expired `worker_queue_claims` rows
+  in bounded batches (at most 500 per run) so completed/expired dedupe state
+  cannot accumulate permanently. Keep Cron enabled alongside queues/retries;
+  expired claims are also reclaimable by `claim` after their lease/TTL expires.
 
 ## Synthetic proof evidence (offline, zero Cloudflare network calls)
 
@@ -123,7 +129,7 @@ MISE_NODE_VERSION=24.24.0 \
 pnpm exec vitest run --config vitest.config.mjs apps/edge-functions/src/lib/paid/paid.test.ts
 ```
 
-Results: typecheck exit `0`; 26/26 synthetic tests passed (42/42 including the
+Results: typecheck exit `0`; 28/28 synthetic tests passed (44/44 including the
 existing edge-function tests). Coverage includes:
 
 - default-off gate (no D1, queue, or state calls) and master/feature double gate;
@@ -137,14 +143,15 @@ existing edge-function tests). Coverage includes:
   signature exclusion, attempt cap, backoff values (`60, 120, 240, 480`, capped
   `3600`), send-failure fail-closed, and concurrent producer single-send proof;
 - consumer success/duplicate dedupe, atomic concurrent single-replay proof,
-  requeue with backoff, max-attempt/non-retryable DLQ, no auto-replay of dead
-  letters, missing adapter/store/DLQ redelivery, D1 claim/complete outage
-  redelivery, interrupted in-flight lease expiry/recovery, and queue-error
-  redelivery;
+  replay-disabled redelivery, requeue with backoff, max-attempt/non-retryable
+  DLQ, no auto-replay of dead letters, missing adapter/store/DLQ redelivery,
+  D1 claim/complete outage redelivery, interrupted in-flight lease
+  expiry/recovery, and queue-error redelivery;
 - synthetic dual-write proof: one sanitized capture + one queue message, duplicate
   enqueue suppressed, successful replay recorded once, no raw data leaked;
 - Cron default-off/no-D1, missing binding, D1 error, aggregate health,
-  retention-disabled vs retention-enabled pruning, and default `/health` shape;
+  retention-disabled vs retention-enabled pruning, bounded expired queue-claim
+  cleanup (max 500/run, disabled when queues off), and default `/health` shape;
 - Worker fetch integration: prep hooks deferred off the response path via
   `waitUntil`, slow hooks do not delay the response, throwing hooks are
   swallowed, and response bytes/headers match flags-off.

@@ -673,6 +673,15 @@ export async function handleWebhookRetryBatch(
       counters.skipped += 1;
       continue;
     }
+    if (!isPaidFeatureEnabled(env, "replay")) {
+      // Replay off is a kill switch for both producers and consumers: never
+      // claim or invoke an adapter while disabled; leave valid retries for
+      // redelivery after replay is re-enabled.
+      retryDelivery(item);
+      counters.deferred += 1;
+      counters.reason = "replay_disabled";
+      continue;
+    }
     if (!replay) {
       retryDelivery(item);
       counters.deferred += 1;

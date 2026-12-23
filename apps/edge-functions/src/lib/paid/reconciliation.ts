@@ -3,6 +3,8 @@ import { getCaptureRetentionDays } from "./captures";
 import { isPaidFeatureEnabled, isPaidMasterEnabled } from "./flags";
 import { getWebhookRetryMaxAttempts } from "./webhook-queues";
 
+export const MAX_QUEUE_CLAIM_CLEANUP_PER_RUN = 500;
+
 /**
  * Cloudflare Workers Paid staging prep: scheduled reconciliation and health
  * snapshot. Default-off and fail-closed. Never calls D1 unless
@@ -28,6 +30,7 @@ export type ScheduledReconciliationResult = {
   retryCaptures?: number;
   deadLetterCaptures?: number;
   reconciliationCaptures?: number;
+  deletedExpiredClaims?: number;
   healthy?: boolean;
 };
 
@@ -158,6 +161,27 @@ export async function runScheduledReconciliation(
       reason = "retention_disabled";
     }
 
+    // Bound D1 queue-claim storage when retries are enabled. Each Cron run
+    // deletes at most MAX_QUEUE_CLAIM_CLEANUP_PER_RUN expired claim rows.
+    let deletedExpiredClaims = 0;
+    if (isPaidFeatureEnabled(env, "queues")) {
+      const claimDelete = await db
+        .prepare(
+          `DELETE FROM worker_queue_claims
+           WHERE claim_key IN (
+             SELECT claim_key FROM worker_queue_claims
+             WHERE lease_expires_at <= ? LIMIT ?
+           )`
+        )
+        .bind(now, MAX_QUEUE_CLAIM_CLEANUP_PER_RUN)
+        .run();
+      const claimChanges = claimDelete.meta?.changes;
+      deletedExpiredClaims =
+        typeof claimChanges === "number" && claimChanges >= 0
+          ? claimChanges
+          : 0;
+    }
+
     return {
       ...base,
       ran: true,
@@ -168,6 +192,7 @@ export async function runScheduledReconciliation(
       retryCaptures,
       deadLetterCaptures,
       reconciliationCaptures,
+      deletedExpiredClaims,
       healthy: deadLetterCaptures === 0,
     };
   } catch {

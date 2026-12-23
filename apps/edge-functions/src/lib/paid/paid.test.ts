@@ -972,13 +972,35 @@ describe("Queues retry/DLQ scaffold", () => {
     expect(dlqBatch.acked).toEqual([]);
   });
 
-  it("never acks/drops when replay, state, or DLQ is unavailable", async (): Promise<void> => {
+  it("never acks/drops when replay, replay-gate, state, or DLQ is unavailable", async (): Promise<void> => {
     const message = await buildRetryMessage();
     const d1 = makeFakeD1();
+    const replayDisabledBatch = makeBatch([message]);
+    const replayDisabledSpy = vi.fn(
+      async (): Promise<{ ok: true }> => ({ ok: true })
+    );
+    const replayDisabled = await handleWebhookRetryBatch(
+      replayDisabledBatch.batch,
+      retryableEnv(d1, { retry: makeFakeQueue(), dlq: makeFakeQueue() }, {
+        WORKERS_PAID_REPLAY_ENABLED: "false",
+      }),
+      { replay: replayDisabledSpy, now: 39_000 }
+    );
+    expect(replayDisabled).toMatchObject({
+      replayed: 0,
+      deferred: 1,
+      reason: "replay_disabled",
+    });
+    expect(replayDisabledSpy).not.toHaveBeenCalled();
+    expect(replayDisabledBatch.retried).toEqual([0]);
+    expect(replayDisabledBatch.acked).toEqual([]);
+    expect(d1.claimRows.size).toBe(0);
+
+    const d1NoReplay = makeFakeD1();
     const noReplayBatch = makeBatch([message]);
     const noReplay = await handleWebhookRetryBatch(
       noReplayBatch.batch,
-      retryableEnv(d1, { retry: makeFakeQueue(), dlq: makeFakeQueue() }),
+      retryableEnv(d1NoReplay, { retry: makeFakeQueue(), dlq: makeFakeQueue() }),
       { now: 40_000 }
     );
     expect(noReplay).toMatchObject({
@@ -1241,6 +1263,7 @@ describe("Cron reconciliation and health snapshot", () => {
     expired?: number;
     kinds?: Array<{ kind: string; count: number }>;
     changes?: number;
+    claimChanges?: number;
     fail?: boolean;
   }): { db: unknown; runs: D1Run[] } {
     const runs: D1Run[] = [];
@@ -1288,7 +1311,11 @@ describe("Cron reconciliation and health snapshot", () => {
             runs.push({ sql, args: statement.args });
             return {
               success: true,
-              meta: { changes: options.changes ?? 0 },
+              meta: {
+                changes: sql.includes("worker_queue_claims")
+                  ? options.claimChanges ?? 0
+                  : options.changes ?? 0,
+              },
               results: [],
             };
           },
@@ -1390,6 +1417,50 @@ describe("Cron reconciliation and health snapshot", () => {
       run.sql.startsWith("DELETE")
     );
     expect(deleteRun?.args).toEqual([5000]);
+  });
+
+  it("prunes expired queue claims in bounded Cron batches when queues are enabled", async (): Promise<void> => {
+    const d1 = makeReconcileD1({ total: 0, expired: 0, claimChanges: 7 });
+    const env = {
+      WORKERS_PAID_ENABLED: "true",
+      WORKERS_PAID_CRON_ENABLED: "true",
+      WORKERS_PAID_QUEUES_ENABLED: "true",
+      WORKER_CAPTURE_DB: d1.db,
+    } as unknown as Env;
+    const result = await runScheduledReconciliation(
+      env,
+      { scheduledTime: 7000, cron: "*/15 * * * *" },
+      5000
+    );
+    expect(result).toMatchObject({
+      ran: true,
+      deletedExpired: 0,
+      deletedExpiredClaims: 7,
+    });
+    const claimDelete = d1.runs.find((run): boolean =>
+      run.sql.includes("worker_queue_claims")
+    );
+    expect(claimDelete?.sql).toContain("LIMIT ?");
+    expect(claimDelete?.args).toEqual([5000, 500]);
+  });
+
+  it("does not run queue-claim cleanup when queues are disabled", async (): Promise<void> => {
+    const d1 = makeReconcileD1({ total: 0, expired: 0, claimChanges: 9 });
+    const env = {
+      WORKERS_PAID_ENABLED: "true",
+      WORKERS_PAID_CRON_ENABLED: "true",
+      WORKERS_PAID_QUEUES_ENABLED: "false",
+      WORKER_CAPTURE_DB: d1.db,
+    } as unknown as Env;
+    const result = await runScheduledReconciliation(
+      env,
+      { scheduledTime: 7000, cron: "*/15 * * * *" },
+      5000
+    );
+    expect(result.deletedExpiredClaims).toBe(0);
+    expect(
+      d1.runs.some((run): boolean => run.sql.includes("worker_queue_claims"))
+    ).toBe(false);
   });
 
   it("exposes only boolean/value health snapshot and leaves default health unchanged", async (): Promise<void> => {
