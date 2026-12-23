@@ -1,6 +1,6 @@
 "use node";
 
-import { internalAction } from "../_generated/server";
+import { internalAction, env } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { v } from "convex/values";
 
@@ -119,7 +119,7 @@ export const fetchAndStore = internalAction({
     unchanged: number;
     attempts: number;
   }> => {
-    const apiKey = process.env.RESEND_API_KEY;
+    const apiKey = env.RESEND_API_KEY;
     if (!apiKey) {
       throw new Error("RESEND_API_KEY is not set (required for daily metrics ingestion)");
     }

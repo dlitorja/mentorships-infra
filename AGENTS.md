@@ -136,7 +136,7 @@ Current known version snapshots (verify before relying on these):
 | `inngest-cli` | `^1.40.0` | `1.40.0` | Latest as of last check. |
 | `@clerk/nextjs` (platform) | `^7.3.4` | `7.6.4` | Newer patch/minor available. |
 | `@clerk/nextjs` (web) | `^6.36.5` | `7.6.4` | Major version behind; upgrade separately. |
-| `convex` | `^1.50.0` | `1.50.0` | Aligned across root, `apps/platform`, `apps/marketing`, `apps/huckleberry-drive` (was 1.43 / 1.45 / 1.46 split). |
+| `convex` | `^1.52.0` | `1.52.0` | Aligned across root, `apps/platform`, `apps/marketing`, `apps/huckleberry-drive`; triggering pin `convex@1.52.0` in `trigger.config.ts` / backup fallback; staging soak only (not promoted to production). |
 | `@supabase/supabase-js` | `^2.81.1` | `2.111.0` | Minor update available. |
 | `@trigger.dev/sdk` | `4.9.7` | `4.9.7` | Pinned exactly. 4.9.6 shipped the Node.js December 2026 security releases (Node 24.24.0 on `node-24`); 4.9.7 closes a build-variable permission loophole and requires CLI Node.js >= 22.22. Keep the OTEL log exporter matched to core (`0.219.0`). |
 | `@trigger.dev/build` | `4.9.7` | `4.9.7` | Pinned exactly; keep in lockstep with the SDK. |

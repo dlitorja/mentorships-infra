@@ -1,6 +1,6 @@
 "use node";
 
-import { internalAction } from "../_generated/server";
+import { internalAction, env } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { v } from "convex/values";
 
@@ -41,7 +41,7 @@ export const seedSuppressionEventsFromList = internalAction({
     after: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const apiKey = process.env.RESEND_API_KEY;
+    const apiKey = env.RESEND_API_KEY;
     if (!apiKey) {
       throw new Error("RESEND_API_KEY is not set (required for Suppression List backfill)");
     }
@@ -130,7 +130,7 @@ export const reconcileSuppressionListPage = internalAction({
       return { aborted: true, reason: ownership.reason };
     }
 
-    const apiKey = process.env.RESEND_API_KEY;
+    const apiKey = env.RESEND_API_KEY;
     if (!apiKey) {
       throw new Error("RESEND_API_KEY is not set (required for Suppression List reconcile)");
     }

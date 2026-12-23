@@ -1,5 +1,5 @@
 import { httpRouter } from "convex/server";
-import { httpAction } from "./_generated/server";
+import { httpAction, env } from "./_generated/server";
 import { api } from "./_generated/api";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -1994,7 +1994,7 @@ type ResendWebhookEvent = {
 };
 
 export const httpPostResendWebhook = httpAction(async (ctx, request) => {
-  const RESEND_WEBHOOK_SECRET = process.env.RESEND_WEBHOOK_SECRET;
+  const RESEND_WEBHOOK_SECRET = env.RESEND_WEBHOOK_SECRET;
 
   if (!RESEND_WEBHOOK_SECRET) {
     console.error("RESEND_WEBHOOK_SECRET is not configured");
@@ -3599,7 +3599,7 @@ const httpKajabiPurchaseOnboarding = httpAction(async (ctx, request) => {
       }
     );
 
-    const eventKey = process.env.INNGEST_EVENT_KEY;
+    const eventKey = env.INNGEST_EVENT_KEY;
     if (!eventKey) {
       throw new Error(
         "INNGEST_EVENT_KEY is not configured on the Convex deployment"
@@ -5884,9 +5884,9 @@ const httpEmailConfigHealth = httpAction(async (_ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   return new Response(
     JSON.stringify({
-      resendConfigured: Boolean(process.env.RESEND_API_KEY),
+      resendConfigured: Boolean(env.RESEND_API_KEY),
       senderConfigured: Boolean(
-        process.env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM
+        env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM
       ),
     }),
     { headers: { "Content-Type": "application/json" } }
