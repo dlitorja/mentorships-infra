@@ -23,11 +23,11 @@ const convex = defineApp({
     // to POST `questionnaire/submitted` events to `inn.gs`.
     // The same key is also configured in
     // `apps/platform/inngest/client.ts` for the Next.js-side
-    // SDK calls. We declare it here for documentation and
-    // audit-ability — the action still reads via
-    // `process.env.INNGEST_EVENT_KEY` so tests can mock it
-    // without depending on the typed `ctx.env` API which is
-    // not yet surfaced by `convex-test@0.0.55`. The deploy
+    // SDK calls. We declare it here for type-safe reads via
+    // the generated `env` export from `_generated/server`; in
+    // dev/tests that export aliases `process.env`, so
+    // `convex-test` harnesses can keep mocking env vars by
+    // setting `process.env.INNGEST_EVENT_KEY`. The deploy
     // script syncs the value here AND in the Next.js
     // `.env*` files; a missing value is treated as "skip the
     // send" rather than a hard fail so a misconfigured env

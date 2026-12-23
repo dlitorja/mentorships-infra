@@ -79,7 +79,7 @@ export default defineConfig({
       // it; install it in the image and pin the version the repo's
       // Convex client uses. Bump together with `convex` in
       // package.json (see scripts/check-convex-version.mjs).
-      additionalPackages({ packages: ["convex@1.51.2"] }),
+      additionalPackages({ packages: ["convex@1.52.0"] }),
       // Recording-health FFmpeg extension: installs static FFmpeg 7 and sets
       // FFMPEG_PATH/FFPROBE_PATH in the deployment image. Off by default so a
       // deploy without an exact gate value is unchanged. Explicit deploy-time
