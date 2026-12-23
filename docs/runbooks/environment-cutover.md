@@ -4,6 +4,22 @@
 **Date:** 2026-12-01 (original); current state verified 2026-12-07
 **Goal:** stop `apps/platform` from being simultaneously the development environment and the site real customers use, without a big-bang cutover and without a window where test credentials can reach a customer.
 
+> **Current-state note (added 2026-12-23):** the 2026-12-07 facts and phases
+> below are retained as the provisioning history. For current promotion and
+> branch-protection rules, use [`deploy-promotion.md`](./deploy-promotion.md)
+> and [`review-gate.md`](./review-gate.md). In particular:
+> - `main` and `staging` have diverged; do not assume `main` is currently an
+>   ancestor of `staging`. Normal promotion still goes through a `staging` PR
+>   to `main` with a merge commit, then merges `origin/main` back into
+>   `staging`; a narrow, explicitly approved selective-promotion exception also
+>   exists for staging-equivalent changes, with normal checks/review and guard
+>   conditions (see `deploy-promotion.md`).
+> - Branch protection observed 2026-12-23 requires `Review Gate` +
+>   `Fast-forward guard` on `main`, and `convex-codegen`, `typecheck-apps`,
+>   `typecheck-convex`, `build-apps`, `Review Gate`, + `Fast-forward guard` on
+>   `staging` (strict/up-to-date). `enforce_admins` is observed `false` on both;
+>   repo policy still forbids admin/force/bypass and branch-protection edits.
+
 **Verified facts (2026-12-07):**
 
 | Fact | Value |
@@ -17,7 +33,7 @@
 | Clerk production instance | 39 users; registered domain **only** `mentorships.huckleberry.art` (primary, not satellite) |
 | Clerk development instance | 3 users (test) — used by staging |
 | Current Clerk session lifetime | 7 days (604800 s) |
-| Staging branch | **exists**; `main` is an ancestor of `staging` (fast-forward compatible) |
+| Staging branch | **exists**; created from `main` (on 2026-12-07 `main` was an ancestor; branches have since diverged — see current-state note) |
 | Non-production Convex deployment | **exists**: project `mentorships-staging`, deployment `hardy-alligator-227` |
 | Production Convex deployment | `fine-bulldog-260` |
 | Staging host | `staging.mentorships.huckleberry.art` — `/api/health` returns 200 and the `origin/staging` commit SHA |
@@ -52,7 +68,7 @@ Staging is live and isolated from production:
 
 **Why a new `staging.` host instead of turning `dev.` into staging:** `dev.` is the URL customers have bookmarked today. Repointing it to test credentials would eventually serve a test environment to a customer with an old bookmark. A permanent redirect from `dev.` to production preserves every old link and makes it structurally impossible for a customer to land on staging.
 
-**Promotion model:** `staging` is the QA gate; `main` is production. Work merges into `staging`, is verified on `staging.`, then fast-forwards into `main`. `main` accepts only fast-forward merges from `staging`, so the code tested is exactly the code released. Each environment builds separately because `NEXT_PUBLIC_*` is baked at build time and the credentials differ by design.
+**Promotion model (updated):** `staging` is the QA gate; `main` is production. Work merges into `staging`, is verified on `staging.`, then is promoted to `main` through a reviewed PR/merge commit; normal promotion preserves staging ancestry, and `origin/main` is merged back into `staging` to keep history aligned. The earlier literal "fast-forward only" description applied at 2026-12-07; a narrow, explicitly approved selective-promotion exception now exists for staging-equivalent changes (see [`deploy-promotion.md`](./deploy-promotion.md)), with normal checks/review and no admin/force bypass. Each environment builds separately because `NEXT_PUBLIC_*` is baked at build time and the credentials differ by design.
 
 ---
 
@@ -63,12 +79,12 @@ Staging is live and isolated from production:
 All items are done. Kept as the provisioning record; §0 is the verification that matters when checking the environment today.
 
 1. ✅ **Staging Convex deployment.** `mentorships-staging` with deployment `hardy-alligator-227`; production remains `fine-bulldog-260`. Staging no longer writes to production data.
-2. ✅ **`staging` branch** created from `main`; `main` remains an ancestor of `staging`.
+2. ✅ **`staging` branch** created from `main` (on 2026-12-07 `main` was an ancestor; branches have since diverged — see current-state note).
 3. ✅ **Vercel custom environment `staging`** bound to branch `staging`, serving `staging.mentorships.huckleberry.art`.
 4. ✅ **Staging variable set** (§3), including `NEXT_PUBLIC_URL=https://staging.mentorships.huckleberry.art`.
 5. ✅ **`deploy-on-staging.yml`** deploys `convex/` to `hardy-alligator-227` after CI on `staging`, then verifies the alias serves the pushed SHA. Production's `convex-deploy.yml` / `deploy-on-main.yml` are unchanged.
 6. ✅ **Staging seeded** with an admin, instructor, and test product; the Clerk dev instance has the `convex` JWT template and staging webhook. Bootstrap detail: [`deploy-promotion.md`](./deploy-promotion.md#fresh-staging-bootstrap-one-time-after-the-project-exists).
-7. ✅ **Branch protection:** `main` requires a PR plus `Review Gate` and `Fast-forward guard`; direct pushes are blocked. `staging` requires CI.
+7. ✅ **Branch protection:** `main` requires a PR plus `Review Gate` and `Fast-forward guard`; `staging` requires `convex-codegen`, `typecheck-apps`, `typecheck-convex`, `build-apps`, `Review Gate`, and `Fast-forward guard` (strict/up-to-date). Direct pushes, force pushes, and deletions are blocked; see the current-state note for observed admin/review settings.
 
 **Exit (met):** `staging.` serves the app with test credentials, writes to `hardy-alligator-227`, and `dev.` / `mentorships.` are untouched.
 

@@ -26,10 +26,18 @@ operator procedure.
    `staging` branch) if the Git integration does not create the staging
    deployment; `VERCEL_STAGING_URL` repository variable for the automatic
    health check in `deploy-on-staging.yml`.
-4. Branch protection on `main`: require a PR, require the `Fast-forward guard`
-   and `Review Gate` checks, block direct pushes. On `staging`: require a PR
-   and CI. Add `Fast-forward guard` as a required check **after** this workflow
-   lands on `main` (a required check that never ran blocks every PR).
+4. Branch protection (main and staging): require a PR and block direct pushes,
+   force pushes, and deletions. As observed on 2026-12-23 with strict/up-to-date
+   checks:
+   - `main` requires `Review Gate` and `Fast-forward guard`.
+   - `staging` requires `convex-codegen`, `typecheck-apps`, `typecheck-convex`,
+     `build-apps`, `Review Gate`, and `Fast-forward guard`.
+   The observed review settings are `required_approving_review_count: 0`,
+   `require_code_owner_reviews: false`, and `enforce_admins: false` on both
+   branches. Repo policy still forbids admin/force/bypass and direct pushes; do
+   not treat those observed settings as permission to bypass the required
+   checks. Enabling stricter review/admin enforcement is a separate maintainer
+   branch-protection decision, not a docs or code change.
 5. `dev.mentorships.huckleberry.art` is a permanent 301 to production; it must
    never serve staging (customers have it bookmarked).
 
@@ -81,6 +89,8 @@ sign-in/smoke test.
 
 ## Promotion
 
+### Normal path (`staging` → `main`)
+
 1. Confirm the staging head is the code you want and it is deployed:
    - the `Deploy on Staging` run for that SHA is green;
    - `staging.` was smoke-tested with test credentials (purchase, fulfilment,
@@ -105,6 +115,60 @@ sign-in/smoke test.
    hooks when the Git integration has not already deployed the SHA, and
    verifies `dev.`, `mentorships.` and `drive.` serve that SHA. A red run there
    means production is not serving the merge.
+
+Normal promotion is the default route and still requires a PR from `staging` to
+`main`, normal checks/review, and a merge commit. If `staging` and `main` have
+diverged, merge `origin/main` into `staging` normally (do not assume a literal
+fast-forward is always possible). Never use direct `main` pushes, force pushes,
+admin bypass, or branch-protection edits.
+
+### Selective promotion exception (narrow, explicitly approved ONLY)
+
+A narrow selective-promotion path exists for explicitly approved changes whose
+diff is already reachable from `origin/staging`. It is not a shortcut around
+review, CI, staging verification, or approval.
+
+- **Authorization / history:** Gate G1/G2 (2026-12-19); Step 87 (2026-12-20)
+  allowed `convex/schema.ts`, `convex/_generated/**`, and `docs/runbooks/**`
+  within the existing caps; Step 100 (2026-12-22) added the exact `.env.example`
+  and Next.js #1350 package/lock paths listed below. Each use still requires
+  explicit maintainer/Dee approval and a live guard pass.
+- **Branch / label / base:** same-repo head branch matching
+  `^promote/selective-q[0-9]+-[a-z0-9][a-z0-9-]*-[0-9]{8}$`, with the exact
+  maintainer-applied `selective-promotion` label. The PR base must be current
+  `origin/main`, and `origin/main` must be an ancestor of the PR head. A stale
+  PR base or ancestry fails closed.
+- **Commits / patch-id / caps:** commits between `origin/main` and the PR head
+  must be linear single-parent commits (no merge or root commits), each with
+  stable and verbatim `git patch-id` matching a commit reachable from current
+  `origin/staging` (first-parent diffs of staging merge commits are included).
+  Caps: at most 50 files and 10,000 changed lines, no binary files. Guard label
+  pagination and current-main/ancestry checks fail closed. The guard does not
+  merge.
+- **Allowed / denied paths:** the guard checks every changed path against the
+  exact allowlist before deny patterns. Exact allowed exceptions are:
+  `.env.example`, `package.json`, `apps/home/package.json`,
+  `apps/huckleberry-drive/package.json`, `apps/marketing/package.json`,
+  `apps/platform/package.json`, `apps/web/package.json`,
+  `packages/db/package.json`, `packages/ui/package.json`, and `pnpm-lock.yaml`.
+  Step 87 allows `convex/schema.ts`, `convex/_generated/**`, and
+  `docs/runbooks/**` within the same caps. Remaining denials include
+  `.github/**`, other/nested `.env*` and `deploy-prod.env.example`, other
+  `package.json`/lockfiles/workspace files, `vercel.json`,
+  `convex/auth.config.*`, `AGENTS.md`, and `docs/greptile-cost-policy.md`. The
+  `.github/**` denial includes the self-protected helper
+  `.github/scripts/check-fast-forward-guard-policy.py` and workflow; CODEOWNERS
+  (`/.github/ @dlitorja`) is advisory unless the maintainer enables Code Owner
+  review (currently observed disabled).
+- **Checks:** all normal checks and reviews still apply (`Review Gate`,
+  `Fast-forward guard`, CI/Tests, build/typecheck, Vercel/Snyk). Guard changes
+  cannot ride the selective path; a guard-only main bootstrap is an explicit
+  emergency exception requiring maintainer/Dee approval, normal review/checks,
+  a documented old-guard failure, and a one-time override of only
+  `Fast-forward guard` after everything else is green — never force/admin,
+  direct `main` pushes, or branch-protection edits. Precedent: #1356/#1359.
+- **After selective promotion:** sync `origin/main` into `staging` with a normal
+  merge commit so staging history stays aligned with what production runs.
 
 ## Hotfix
 
@@ -138,9 +202,15 @@ that is not verified is an unverified deploy.
 
 ## Failure modes
 
-- **`Fast-forward guard` fails:** the PR is not from `staging`, or `main` has a
-  commit staging does not. Merge `origin/main` into `staging`, resolve, push,
-  wait for CI, and re-run the guard.
+- **`Fast-forward guard` fails:** on the normal path, the PR is not from
+  `staging`, or `main` has a commit staging does not — merge `origin/main` into
+  `staging`, resolve, push, wait for CI, and re-run the guard. On the selective
+  path, check the branch regex, exact `selective-promotion` label, current-main
+  base/ancestry, linear single-parent commits, stable+verbatim patch-id match
+  to current `origin/staging`, 50-file/10,000-line/no-binary caps, and denied
+  paths; update/rebase the selective branch onto current `main` normally and
+  re-run checks (no force/admin/bypass). A guard-only main bootstrap is handled
+  only as documented under the explicit bootstrap exception.
 - **`staging` pushes deploy nothing:** the custom environment or hook is not
   configured yet. Check the `Deploy on Staging` warning; complete W7b before
   relying on the branch.
