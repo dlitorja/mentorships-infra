@@ -8,7 +8,11 @@ import {
   type PendingRequestCapture,
 } from "./lib/paid/captures";
 import { runScheduledReconciliation } from "./lib/paid/reconciliation";
-import { enqueueWebhookRetry, handleWebhookRetryBatch } from "./lib/paid/webhook-queues";
+import {
+  enqueueWebhookRetry,
+  handleWebhookRetryBatch,
+  RETRY_CLAIM_LEASE_SECONDS,
+} from "./lib/paid/webhook-queues";
 import { handleHealth } from "./routes/health";
 import { handleCacheInvalidation } from "./routes/internal";
 import { handleShareRevoke } from "./routes/revoke";
@@ -138,8 +142,7 @@ export default {
     } catch {
       // Unexpected failure must not silently ack valid deliveries.
       for (const message of batch.messages) {
-        if (message.retry) message.retry();
-        else message.ack();
+        message.retry({ delaySeconds: RETRY_CLAIM_LEASE_SECONDS });
       }
     }
   },

@@ -136,7 +136,7 @@ export type WebhookRetryQueueLike = {
 export type RetryMessageLike = {
   body: unknown;
   ack(): void;
-  retry?(options?: { delaySeconds?: number }): void;
+  retry(options?: { delaySeconds?: number }): void;
 };
 
 export type RetryBatchLike = {
@@ -408,8 +408,9 @@ async function completeClaim(
 }
 
 function retryDelivery(item: RetryMessageLike): void {
-  if (item.retry) item.retry();
-  else item.ack();
+  // Delay redelivery long enough for an interrupted in-flight lease to expire
+  // instead of spinning immediately until Cloudflare max_retries is hit.
+  item.retry({ delaySeconds: RETRY_CLAIM_LEASE_SECONDS });
 }
 
 /** Producer: enqueues only retryable downstream failures, default-off/deduped. */

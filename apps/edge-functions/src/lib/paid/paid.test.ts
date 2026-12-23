@@ -217,26 +217,29 @@ type FakeBatch = {
   batch: RetryBatchLike;
   acked: number[];
   retried: number[];
+  retryDelays: number[];
 };
 
 function makeBatch(bodies: unknown[]): FakeBatch {
   const acked: number[] = [];
   const retried: number[] = [];
+  const retryDelays: number[] = [];
   const messages = bodies.map(
     (
       body,
       index
-    ): { body: unknown; ack(): void; retry(): void } => ({
+    ): { body: unknown; ack(): void; retry(options?: { delaySeconds?: number }): void } => ({
       body,
       ack(): void {
         acked.push(index);
       },
-      retry(): void {
+      retry(options?: { delaySeconds?: number }): void {
         retried.push(index);
+        retryDelays.push(options?.delaySeconds ?? 0);
       },
     })
   );
-  return { batch: { messages }, acked, retried };
+  return { batch: { messages }, acked, retried, retryDelays };
 }
 
 const bodyHash = "a".repeat(64);
@@ -993,6 +996,7 @@ describe("Queues retry/DLQ scaffold", () => {
     });
     expect(replayDisabledSpy).not.toHaveBeenCalled();
     expect(replayDisabledBatch.retried).toEqual([0]);
+    expect(replayDisabledBatch.retryDelays).toEqual([120]);
     expect(replayDisabledBatch.acked).toEqual([]);
     expect(d1.claimRows.size).toBe(0);
 
@@ -1091,6 +1095,29 @@ describe("Queues retry/DLQ scaffold", () => {
     expect(completeDownBatch.retried).toEqual([0]);
     expect(completeDownBatch.acked).toEqual([]);
     expect(completeDownD1.claimRows.get(processedKeyFor(message))).toBeUndefined();
+
+    // Redelivery after the released claim replays again: adapters must be
+    // idempotent because state completion failures are at-least-once.
+    const redeliveryBatch = makeBatch([message]);
+    const replayRedelivery = vi.fn(
+      async (): Promise<{ ok: true }> => ({ ok: true })
+    );
+    const redelivered = await handleWebhookRetryBatch(
+      redeliveryBatch.batch,
+      retryableEnv(completeDownD1, {
+        retry: makeFakeQueue(),
+        dlq: makeFakeQueue(),
+      }),
+      { replay: replayRedelivery, now: 44_000 }
+    );
+    expect(redelivered).toMatchObject({
+      replayed: 0,
+      deferred: 1,
+      reason: "state_store_error",
+    });
+    expect(replayRedelivery).toHaveBeenCalledTimes(1);
+    expect(redeliveryBatch.retried).toEqual([0]);
+    expect(redeliveryBatch.acked).toEqual([]);
   });
 
   it("recovers interrupted in-flight claims after lease expiry instead of skipping", async (): Promise<void> => {

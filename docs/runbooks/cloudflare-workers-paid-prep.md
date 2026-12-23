@@ -95,10 +95,13 @@ must be applied to the approved staging D1 database before enabling any feature.
   exponential backoff `60s * 2^(attempt-1)` capped at `3600s`; after max
   attempts (or a non-retryable replay failure) the message moves to the
   dead-letter queue. Dead-letter messages are never auto-replayed. State-store
-  or queue failures release the in-flight claim and request redelivery instead
-  of acking, so temporary D1 outages cannot discard valid retries.
+  or queue failures release the in-flight claim and request redelivery with a
+  delay (never acknowledging), so temporary D1 outages cannot discard valid
+  retries. Delivery is at-least-once: a recovered lease or failed completion
+  write can replay an attempt again, so any future replay adapter must be
+  idempotent per `idempotencyKey`/`attempt`.
 - The Worker `queue` handler is fail-safe: queues-disabled acks; unexpected
-  handler errors request redelivery rather than silently acknowledging.
+  handler errors request delayed redelivery rather than silently acknowledging.
 
 ## Cron reconciliation and health
 
