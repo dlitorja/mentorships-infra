@@ -25,6 +25,7 @@ string `"true"`; missing, blank, unknown, or `"false"` values keep the path off.
 | `WORKERS_PAID_ENABLED` | `"false"` | Master kill switch. All prep features require this. |
 | `WORKERS_PAID_CAPTURES_ENABLED` | `"false"` | Sanitized D1 capture write on Worker responses. |
 | `WORKERS_PAID_QUEUES_ENABLED` | `"false"` | Retry producer/consumer + DLQ scaffold. |
+| `WORKERS_PAID_REPLAY_ENABLED` | `"false"` | Explicit approved-replay-adapter gate required for queue producer enqueue. |
 | `WORKERS_PAID_CRON_ENABLED` | `"false"` | Scheduled reconciliation/health pass. |
 | `WORKERS_PAID_RETENTION_ENABLED` | `"false"` | Allows Cron to prune expired capture rows. |
 | `WORKERS_PAID_DUAL_WRITE_ENABLED` | `"false"` | Reserved for explicit dual-write cutover stage (not enabled by prep). |
@@ -36,8 +37,10 @@ No live IDs or secrets are committed in `wrangler.jsonc`; optional bindings are
 commented placeholders only.
 
 Optional bindings (only after approved provisioning):
-`WORKER_CAPTURE_DB` (D1), `WEBHOOK_RETRY_QUEUE` (Queues), `WEBHOOK_DEAD_LETTER_QUEUE`
-(Queues), `WEBHOOK_RETRY_STATE_KV` (KV dedupe state).
+`WORKER_CAPTURE_DB` (D1; captures plus atomic queue claims),
+`WEBHOOK_RETRY_QUEUE` (Queues), `WEBHOOK_DEAD_LETTER_QUEUE` (Queues).
+Both prep migrations (`0001_worker_captures.sql`, `0002_worker_queue_claims.sql`)
+must be applied to the approved staging D1 database before enabling any feature.
 
 ## D1 captures/logs prep
 
@@ -50,10 +53,16 @@ Optional bindings (only after approved provisioning):
   and timestamps.
 - Privacy: raw request/response bodies, PII/emails, signatures, tokens, signed
   URLs, and arbitrary error text are never accepted or persisted. Webhook bodies
-  are only SHA-256 hashed (not stored) up to 64 KiB; larger bodies are not
-  hashed. Dedupe uses a unique SHA-256 `dedupe_key` with `INSERT OR IGNORE`.
-- Fail-safe: D1 errors and missing bindings return `{ recorded: false }` without
-  throwing into webhook/share handlers or changing the HTTP response.
+  are only SHA-256 hashed (not stored) from a bounded streaming read capped at
+  64 KiB: a declared `Content-Length` over the cap is rejected before cloning,
+  larger chunked streams are cancelled as soon as the limit is crossed, and the
+  full body is never buffered or hashed. Dedupe uses a unique SHA-256
+  `dedupe_key` with `INSERT OR IGNORE`.
+- Fail-safe/latency: D1 errors and missing bindings return `{ recorded: false }`
+  without throwing into webhook/share handlers or changing the HTTP response.
+  Response-side prep hooks are deferred with `ExecutionContext.waitUntil`, so
+  slow D1/queue/state work never delays the finished response; hook errors are
+  swallowed and response bytes are unchanged with flags on.
 - Retention: rows carry `expires_at` from the clamped retention days; pruning is
   only performed by Cron when `WORKERS_PAID_RETENTION_ENABLED=true`.
 
@@ -65,19 +74,29 @@ Optional bindings (only after approved provisioning):
 - Producer: `enqueueWebhookRetry` only queues retryable downstream failures
   (HTTP 408/429/5xx or explicit retryable failure codes). 2xx/3xx, 4xx, invalid
   signatures, validation errors, and sandbox PayPal routes are never queued.
-  Dedupe keys are stored in KV with a 24-hour TTL; queue send errors fail closed
-  and are not recorded as sent.
-- Consumer: `handleWebhookRetryBatch` validates message shape, dedupes by
-  `(idempotencyKey, attempt)`, and requires an approved replay adapter. The
-  Worker scaffold ships **without** an automatic replay adapter so it
-  acknowledges and skips rather than guessing at live replay. Successful
-  replays ack; retryable failures requeue with deterministic exponential
-  backoff `60s * 2^(attempt-1)` capped at `3600s`; after max attempts (or a
+  It refuses to enqueue unless the replay-approval gate
+  (`WORKERS_PAID_REPLAY_ENABLED=true`), retry queue, dead-letter queue, and D1
+  state binding are all present, preventing queue-only enablement from creating
+  silently dropped retries. Producer dedupe is an atomic D1 claim row
+  (`worker_queue_claims`, unique primary key + conditional lease takeover) with
+  a 24h completed TTL; queue send errors release the claim and fail closed.
+- Consumer: `handleWebhookRetryBatch` validates message shape, atomically claims
+  `(idempotencyKey, attempt)` with a short expiring in-flight lease, and requires
+  an approved replay adapter. The Worker scaffold ships **without** an automatic
+  replay adapter, so production consumers must keep queues/replay flags off
+  until an adapter is wired and reviewed; without an adapter, state store, or
+  required DLQ, valid retries are left for redelivery (never acknowledged and
+  dropped). A claim is marked completed only after replay succeeds or a durable
+  queue handoff succeeds; an interrupted in-flight lease expires and is
+  reclaimed instead of skipped. Replay returns ack and record; retryable
+  failures requeue with deterministic exponential backoff
+  `60s * 2^(attempt-1)` capped at `3600s`; after max attempts (or a
   non-retryable replay failure) the message moves to the dead-letter queue.
-  Dead-letter messages are never auto-replayed. Queue failures clear the
-  processed marker and request platform redelivery instead of silent ack.
-- The Worker `queue` handler is fail-safe: unexpected errors ack rather than
-  causing a retry storm in the prep stage.
+  Dead-letter messages are never auto-replayed. State-store or queue failures
+  release the in-flight claim and request redelivery instead of acking, so
+  temporary D1 outages cannot discard valid retries.
+- The Worker `queue` handler is fail-safe: queues-disabled acks; unexpected
+  handler errors request redelivery rather than silently acknowledging.
 
 ## Cron reconciliation and health
 
@@ -104,23 +123,31 @@ MISE_NODE_VERSION=24.24.0 \
 pnpm exec vitest run --config vitest.config.mjs apps/edge-functions/src/lib/paid/paid.test.ts
 ```
 
-Results: typecheck exit `0`; 19/19 synthetic tests passed. Coverage includes:
+Results: typecheck exit `0`; 26/26 synthetic tests passed (42/42 including the
+existing edge-function tests). Coverage includes:
 
-- default-off gate (no D1, queue, or KV calls) and master/feature double gate;
+- default-off gate (no D1, queue, or state calls) and master/feature double gate;
 - route/event/body-hash sanitization proving no synthetic PII, raw payload,
   signature, query token, or signed URL appears in D1 bind args, queue messages,
-  KV state, or health output;
-- capture dedupe, D1 error swallowing, body-size limit, and retryable status
-  classification;
-- retry producer dedupe, 4xx/invalid-signature exclusion, attempt cap, backoff
-  values (`60, 120, 240, 480`, capped `3600`), send-failure fail-closed;
-- consumer success/dedupe, requeue with backoff, max-attempt DLQ, non-retryable
-  DLQ, no auto-replay of dead letters, queue-error redelivery, missing
-  store/replay fail-closed;
+  state rows, or health output;
+- capture dedupe, D1 error swallowing, bounded streaming body reads (including
+  oversized chunked streams and declared Content-Length rejection) and retryable
+  status classification;
+- retry producer dedupe, approved-replay/DLQ/state refusal gates, 4xx/invalid
+  signature exclusion, attempt cap, backoff values (`60, 120, 240, 480`, capped
+  `3600`), send-failure fail-closed, and concurrent producer single-send proof;
+- consumer success/duplicate dedupe, atomic concurrent single-replay proof,
+  requeue with backoff, max-attempt/non-retryable DLQ, no auto-replay of dead
+  letters, missing adapter/store/DLQ redelivery, D1 claim/complete outage
+  redelivery, interrupted in-flight lease expiry/recovery, and queue-error
+  redelivery;
 - synthetic dual-write proof: one sanitized capture + one queue message, duplicate
   enqueue suppressed, successful replay recorded once, no raw data leaked;
 - Cron default-off/no-D1, missing binding, D1 error, aggregate health,
-  retention-disabled vs retention-enabled pruning, and default `/health` shape.
+  retention-disabled vs retention-enabled pruning, and default `/health` shape;
+- Worker fetch integration: prep hooks deferred off the response path via
+  `waitUntil`, slow hooks do not delay the response, throwing hooks are
+  swallowed, and response bytes/headers match flags-off.
 
 ## D1 permission blocker and operator gate
 
@@ -140,10 +167,13 @@ After approval only:
 
 1. Provision staging-only D1 database and retry/dead-letter queues; record only
    non-secret resource names/IDs in the approved environment config, never in git.
-2. Apply `migrations/0001_worker_captures.sql` with `wrangler d1 migrations apply`
+2. Apply `migrations/0001_worker_captures.sql` and
+   `migrations/0002_worker_queue_claims.sql` with `wrangler d1 migrations apply`
    against the approved staging database and environment.
-3. Add the commented bindings from `wrangler.jsonc` plus a KV namespace for
-   retry dedupe state in the approved staging environment.
+3. Add the commented bindings from `wrangler.jsonc` in the approved staging
+   environment; queue dedupe uses atomic rows in the same D1 `WORKER_CAPTURE_DB`
+   (no separate KV namespace). Only flip `WORKERS_PAID_REPLAY_ENABLED=true` when
+   an approved replay adapter has been wired, tested, and reviewed.
 4. Run synthetic/dual-write proof against staging with flags off, then enable
    captures/dual-write in staging while keeping cutover disabled; verify no
    duplicate downstream effects and no raw payload/PII in D1/queue output.

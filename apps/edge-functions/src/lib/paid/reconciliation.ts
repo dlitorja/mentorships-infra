@@ -34,14 +34,20 @@ export type ScheduledReconciliationResult = {
 export type PaidHealthSnapshot = {
   enabled: boolean;
   features: Record<
-    "captures" | "queues" | "cron" | "retention" | "dualWrite" | "cutover",
+    | "captures"
+    | "queues"
+    | "replay"
+    | "cron"
+    | "retention"
+    | "dualWrite"
+    | "cutover",
     boolean
   >;
   bindings: {
     captureDb: boolean;
     retryQueue: boolean;
     deadLetterQueue: boolean;
-    retryStateKv: boolean;
+    retryStateDb: boolean;
   };
   captureRetentionDays: number;
   queueMaxAttempts: number;
@@ -65,6 +71,7 @@ export function getPaidHealthSnapshot(env: Env): PaidHealthSnapshot {
     features: {
       captures: isPaidFeatureEnabled(env, "captures"),
       queues: isPaidFeatureEnabled(env, "queues"),
+      replay: isPaidFeatureEnabled(env, "replay"),
       cron: isPaidFeatureEnabled(env, "cron"),
       retention: isPaidFeatureEnabled(env, "retention"),
       dualWrite: isPaidFeatureEnabled(env, "dualWrite"),
@@ -74,7 +81,7 @@ export function getPaidHealthSnapshot(env: Env): PaidHealthSnapshot {
       captureDb: Boolean(env.WORKER_CAPTURE_DB),
       retryQueue: Boolean(env.WEBHOOK_RETRY_QUEUE),
       deadLetterQueue: Boolean(env.WEBHOOK_DEAD_LETTER_QUEUE),
-      retryStateKv: Boolean(env.WEBHOOK_RETRY_STATE_KV),
+      retryStateDb: Boolean(env.WORKER_CAPTURE_DB),
     },
     captureRetentionDays: getCaptureRetentionDays(env),
     queueMaxAttempts: getWebhookRetryMaxAttempts(env),

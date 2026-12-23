@@ -25,11 +25,12 @@ import { handleSharedDownload } from "./routes/shared";
  */
 async function runResponsePrepHooks(
   env: Env,
-  pending: PendingRequestCapture | null,
+  pendingCapture: Promise<PendingRequestCapture | null>,
   response: Response
 ): Promise<void> {
-  if (!pending || (!pending.captureEnabled && !pending.queueEnabled)) return;
   try {
+    const pending = await pendingCapture;
+    if (!pending || (!pending.captureEnabled && !pending.queueEnabled)) return;
     const eventId = await extractSafeEventId(response);
     if (pending.captureEnabled) {
       await finishRequestCapture(env, pending, response, eventId);
@@ -62,12 +63,14 @@ export default {
   async fetch(
     request: Request,
     env: Env,
-    _ctx: ExecutionContext
+    ctx: ExecutionContext
   ): Promise<Response> {
     const corsPreflight = handleCorsPreflight(request, env);
     if (corsPreflight) return corsPreflight;
 
-    const pendingCapture = await beginRequestCapture(env, request);
+    // Start the bounded body-hash clone synchronously before the handler can
+    // consume the request, then defer all prep work off the response path.
+    const pendingCapture = beginRequestCapture(env, request, Date.now());
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -111,13 +114,19 @@ export default {
     }
 
     const finalResponse = withCors(response, request, env);
-    await runResponsePrepHooks(env, pendingCapture, finalResponse);
+    const prepHooks = runResponsePrepHooks(env, pendingCapture, finalResponse);
+    try {
+      ctx.waitUntil(prepHooks);
+    } catch {
+      // If waitUntil is unavailable, prep hooks still run fail-safe.
+    }
     return finalResponse;
   },
 
   /**
-   * Cloudflare Queues consumer scaffold. Default-off: with queues disabled or
-   * no approved replay adapter, every message is acknowledged without replay.
+   * Cloudflare Queues consumer scaffold. Default-off. With queues enabled but
+   * no approved replay adapter/state store, valid retries are left for
+   * redelivery rather than acknowledged and dropped.
    */
   async queue(
     batch: MessageBatch,
@@ -127,8 +136,11 @@ export default {
     try {
       await handleWebhookRetryBatch(batch, env);
     } catch {
-      // Fail safe: do not throw a retry storm from the prep consumer.
-      for (const message of batch.messages) message.ack();
+      // Unexpected failure must not silently ack valid deliveries.
+      for (const message of batch.messages) {
+        if (message.retry) message.retry();
+        else message.ack();
+      }
     }
   },
 

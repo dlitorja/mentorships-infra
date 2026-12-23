@@ -12,6 +12,7 @@ import type { Env } from "../env";
 export type PaidFeature =
   | "captures"
   | "queues"
+  | "replay"
   | "cron"
   | "retention"
   | "dualWrite"
@@ -20,6 +21,7 @@ export type PaidFeature =
 const FEATURE_FLAG: Record<PaidFeature, keyof Env> = {
   captures: "WORKERS_PAID_CAPTURES_ENABLED",
   queues: "WORKERS_PAID_QUEUES_ENABLED",
+  replay: "WORKERS_PAID_REPLAY_ENABLED",
   cron: "WORKERS_PAID_CRON_ENABLED",
   retention: "WORKERS_PAID_RETENTION_ENABLED",
   dualWrite: "WORKERS_PAID_DUAL_WRITE_ENABLED",

@@ -178,14 +178,17 @@ export function classifyHttpOutcome(status: number): CaptureOutcome {
   return "server_error";
 }
 
-export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value)
-  );
+async function sha256HexBytes(value: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(value.byteLength);
+  copy.set(value);
+  const digest = await crypto.subtle.digest("SHA-256", copy);
   return Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0")
   ).join("");
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  return sha256HexBytes(new TextEncoder().encode(value));
 }
 
 export function getCaptureRetentionDays(env: Env): number {
@@ -434,18 +437,87 @@ export type PendingRequestCapture = {
   startedAt: number;
 };
 
+/**
+ * Reads at most `maxBytes` from a cloned request body stream. Returns null as
+ * soon as more bytes arrive (cancelling the clone branch immediately) so a
+ * large body is never fully buffered or hashed.
+ */
+async function readBoundedBody(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number
+): Promise<Uint8Array | null> {
+  if (!body) return new Uint8Array(0);
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        // Cancel without awaiting: tee'd request bodies can keep a branch
+        // cancel promise pending until the other branch is consumed. The size
+        // decision is already final and the original request remains usable.
+        try {
+          void reader.cancel().catch((): void => {});
+        } catch {
+          // Best-effort cancellation.
+        }
+        return null;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch {
+    try {
+      void reader.cancel().catch((): void => {});
+    } catch {
+      // Ignore stream cancellation errors while failing closed.
+    }
+    return null;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock may already be released after cancellation.
+    }
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
 async function bodyHashForRequest(
   request: Request,
   routeInfo: WorkerRouteInfo
 ): Promise<string | null> {
   if (request.method !== "POST" || !routeInfo.hashBody) return null;
   try {
-    const clone = request.clone();
-    const text = await clone.text();
-    if (new TextEncoder().encode(text).length > MAX_BODY_HASH_BYTES) {
-      return null;
+    // Fast reject before cloning/reading when a valid Content-Length is over
+    // the limit. Chunked/absent/invalid lengths still use the bounded reader.
+    const contentLength = request.headers.get("content-length");
+    if (contentLength !== null) {
+      const declaredBytes = Number(contentLength);
+      if (
+        Number.isFinite(declaredBytes) &&
+        declaredBytes > MAX_BODY_HASH_BYTES
+      ) {
+        return null;
+      }
     }
-    return await sha256Hex(text);
+
+    const clone = request.clone();
+    const bytes = await readBoundedBody(clone.body, MAX_BODY_HASH_BYTES);
+    if (!bytes) return null;
+    return await sha256HexBytes(bytes);
   } catch {
     return null;
   }

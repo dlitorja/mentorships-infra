@@ -63,6 +63,7 @@ export interface Env {
   WORKERS_PAID_ENABLED?: string;
   WORKERS_PAID_CAPTURES_ENABLED?: string;
   WORKERS_PAID_QUEUES_ENABLED?: string;
+  WORKERS_PAID_REPLAY_ENABLED?: string;
   WORKERS_PAID_CRON_ENABLED?: string;
   WORKERS_PAID_RETENTION_ENABLED?: string;
   WORKERS_PAID_DUAL_WRITE_ENABLED?: string;
@@ -72,8 +73,8 @@ export interface Env {
 
   // Optional prep bindings. Created only by an approved operator after the
   // D1/Queues permission gate is cleared; no live IDs are committed here.
+  // WORKER_CAPTURE_DB also holds atomic queue claims in worker_queue_claims.
   WORKER_CAPTURE_DB?: D1Database;
   WEBHOOK_RETRY_QUEUE?: Queue<unknown>;
   WEBHOOK_DEAD_LETTER_QUEUE?: Queue<unknown>;
-  WEBHOOK_RETRY_STATE_KV?: KVNamespace;
 }
