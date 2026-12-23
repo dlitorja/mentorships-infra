@@ -83,6 +83,9 @@ export default defineSchema({
     // booking; these fields only record the vendor-side mirror.
     neetoTeamMemberId: v.optional(v.string()),
     neetoMeetingSid: v.optional(v.string()),
+    // Count from NeetoCal `available_calendars`: 0 means not connected, >0
+    // means connected. Store only the count (never Google tokens/calendar ids).
+    neetoAvailableCalendarCount: v.optional(v.number()),
     neetoCalendarProvider: v.optional(v.union(
       v.literal("google"),
       v.literal("outlook"),
@@ -250,9 +253,12 @@ export default defineSchema({
     .index("by_scheduledAt", ["scheduledAt"])
     .index("by_studentId_status_scheduledAt", ["studentId", "status", "scheduledAt"])
     .index("by_googleCalendarEventId", ["googleCalendarEventId"])
-    // Widen for the NeetoCal projection. Staged so the backfill does not
-    // block deploy; nothing queries it in the scaffold PR.
-    .index("by_neetoBookingSid", { fields: ["neetoBookingSid"], staged: true })
+    // Widen for the NeetoCal projection. Promoted from staged to a normal
+    // index for the N2-A webhook guardrail lookup (existing sessions only).
+    // The sessions table is tiny on staging; before any future production
+    // deploy, confirm the staged backfill is complete so this promotion is
+    // instant and non-blocking.
+    .index("by_neetoBookingSid", ["neetoBookingSid"])
     .index("by_instructorId_status_scheduledAt", ["instructorId", "status", "scheduledAt"])
     .index("by_videoRoomName", ["videoRoomName"])
     .index("by_instructorId_isAdhoc", ["instructorId", "isAdhoc"])
@@ -496,6 +502,10 @@ export default defineSchema({
   neetocalWebhookEvents: defineTable({
     providerEventId: v.optional(v.string()),
     bodyHash: v.string(),
+    // Canonical JSON SHA-256 (key-order/whitespace independent) for vendor
+    // retries whose body is semantically identical with a different JSON key
+    // order. Vendor has no per-event id; raw-body hash remains primary.
+    payloadFingerprint: v.optional(v.string()),
     type: v.string(),
     bookingSid: v.optional(v.string()),
     receivedAt: v.number(),
@@ -508,6 +518,28 @@ export default defineSchema({
     ),
     error: v.optional(v.string()),
     processedAt: v.optional(v.number()),
+    // N2-A quarantine/mapping guardrails (widen; all optional, no backfill).
+    // Reason codes are stable, sanitized policy labels — never raw vendor
+    // text, emails, payload fragments, or free-form error strings.
+    quarantineReasonCode: v.optional(v.union(
+      v.literal("missing_correlation"),
+      v.literal("unknown_booking_sid"),
+      v.literal("ambiguous_correlation"),
+      v.literal("conflicting_booking_time"),
+      v.literal("unmapped_host"),
+      v.literal("unmapped_link"),
+      v.literal("unexpected_payment_event"),
+      v.literal("unrecognized_shape"),
+      v.literal("stale_or_out_of_order_event"),
+      v.literal("vendor_error"),
+      v.literal("internal_error")
+    )),
+    // Existing-session mapping reference. Webhooks never create sessions; this
+    // points at a pre-existing sessions row (set by guardrails or admin manual
+    // mapping) and is never exposed publicly.
+    mappingSessionId: v.optional(v.id("sessions")),
+    mappedBy: v.optional(v.string()),
+    mappedAt: v.optional(v.number()),
     rawPayload: v.string(),
     // PII retention: the raw body is cleared by the purge cron after this
     // timestamp. The body hash remains for idempotency.
@@ -515,11 +547,18 @@ export default defineSchema({
     rawPayloadPurgedAt: v.optional(v.number()),
   })
     .index("by_bodyHash", ["bodyHash"])
+    .index("by_payloadFingerprint", ["payloadFingerprint"])
     .index("by_providerEventId", ["providerEventId"])
     .index("by_bookingSid", ["bookingSid"])
     .index("by_receivedAt", ["receivedAt"])
     .index("by_rawPayloadRetainUntil", ["rawPayloadRetainUntil"])
-    .index("by_status_receivedAt", ["status", "receivedAt"]),
+    .index("by_status_receivedAt", ["status", "receivedAt"])
+    .index("by_quarantineReasonCode_receivedAt", ["quarantineReasonCode", "receivedAt"])
+    .index("by_status_quarantineReasonCode_receivedAt", [
+      "status",
+      "quarantineReasonCode",
+      "receivedAt",
+    ]),
 
   products: defineTable({
     instructorId: v.optional(v.string()),
@@ -2402,6 +2441,131 @@ export default defineSchema({
     .index("by_expiresAt", ["expiresAt"]),
 
   /**
+   * Tech Queue #52 — sanitized recording-health results retained 180 days
+   * (purged by `convex/recordingHealth.ts` cron). Only safe hashes/refs,
+   * sanitized check ids/outcomes/reasons, timestamps, retention/deployment
+   * metadata, and idempotency keys are stored here; raw recording keys/URLs,
+   * signed URLs, PII, secrets, and media never enter this table.
+   */
+  recordingHealthResults: defineTable({
+    sessionIdRef: v.string(),
+    recordingKeyHash: v.string(),
+    sweepPath: v.union(v.literal("new"), v.literal("catchup")),
+    idempotencyKey: v.string(),
+    status: v.union(v.literal("pass"), v.literal("warn"), v.literal("fail")),
+    checks: v.array(
+      v.object({
+        id: v.string(),
+        outcome: v.union(v.literal("pass"), v.literal("warn"), v.literal("fail")),
+        reason: v.string(),
+      })
+    ),
+    checkedAt: v.number(),
+    recordedAt: v.number(),
+    retainUntil: v.number(),
+    infrastructureFailure: v.boolean(),
+    deploymentVersion: v.optional(v.string()),
+  })
+    .index("by_idempotencyKey", ["idempotencyKey"])
+    .index("by_recordedAt", ["recordedAt"])
+    .index("by_retainUntil", ["retainUntil"])
+    .index("by_recordingKeyHash", ["recordingKeyHash"])
+    .index("by_sessionIdRef", ["sessionIdRef"]),
+
+  /**
+   * Tech Queue #52 — singleton rollout state. `shadowStartedAt` is persisted
+   * server-side and anchors the 7-day digest-only shadow gate; existing rows
+   * are never backdated and hard-failure Discord delivery remains fail-closed.
+   */
+  recordingHealthRolloutState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — support-inbox alerting shadow singleton state.
+   * `shadowStartedAt` is persisted server-side on first enabled run and is
+   * never accepted from request bodies or backdated. `lastReceivedAt` /
+   * `lastEmailIdHash` form a monotonic watermark alongside immutable
+   * `supportInboxMessages.emailIdHash` dedupe.
+   */
+  supportInboxShadowState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    lastReceivedAt: v.number(),
+    lastEmailIdHash: v.string(),
+    lastDigestWindowEnd: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — minimal sanitized metadata per processed support message.
+   * No bodies, excerpts, HTML, attachments, links, or credentials are stored.
+   * Rows are deduped by `emailIdHash` and bounded by `retainUntil`.
+   */
+  supportInboxMessages: defineTable({
+    emailIdHash: v.string(),
+    groupKey: v.string(),
+    sender: v.string(),
+    subject: v.string(),
+    receivedAt: v.number(),
+    firstSeenAt: v.number(),
+    priority: v.union(
+      v.literal("P1"),
+      v.literal("P2"),
+      v.literal("P3"),
+      v.literal("P4")
+    ),
+    urgent: v.boolean(),
+    quarantined: v.boolean(),
+    signalCode: v.string(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_groupKey", ["groupKey"])
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_firstSeenAt", ["firstSeenAt"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — hashes of checked non-support messages so unrelated mail
+   * is not detail-fetched on every poll. Stores no sender/subject/body.
+   */
+  supportInboxIgnoredEmails: defineTable({
+    emailIdHash: v.string(),
+    firstSeenAt: v.number(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — atomic day-level claim/delivery ledger for gated daily
+   * Muse digest delivery (one row per UTC day; unique `key`).
+   */
+  supportInboxAlertRuns: defineTable({
+    key: v.string(),
+    kind: v.union(v.literal("muse_digest")),
+    status: v.union(
+      v.literal("claimed"),
+      v.literal("delivered"),
+      v.literal("undelivered")
+    ),
+    attempts: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    deliveredAt: v.optional(v.number()),
+    deliveryError: v.optional(v.string()),
+  })
+    .index("by_key", ["key"])
+    .index("by_createdAt", ["createdAt"]),
+
+  /**
    * Operational alerts (W6). A row is written before the alert is delivered so
    * dedupe survives across serverless instances; `delivered` + `deliveryError`
    * make a missing/broken alert channel visible on the Admin dashboard.
@@ -2434,7 +2598,8 @@ export default defineSchema({
   })
     .index("by_dedupeKey", ["dedupeKey"])
     .index("by_event", ["event"])
-    .index("by_createdAt", ["createdAt"]),
+    .index("by_createdAt", ["createdAt"])
+    .index("by_event_createdAt", ["event", "createdAt"]),
 
   /**
    * Stripe failed-payment draft queue. Temporary: this table and its admin

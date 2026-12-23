@@ -7,6 +7,7 @@ import { requireAuth } from "@/lib/auth-helpers";
 import { isUnauthorizedError } from "@/lib/errors";
 import { sendEmail } from "@/lib/email";
 import { buildBookingConfirmationEmail, buildInstructorNotificationEmail } from "@mentorships/emails/booking";
+import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
 
 const schema = z.object({
   bookingId: z.string().min(1),
@@ -46,13 +47,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     // Student email
-    if (booking.studentEmail) {
+    if (booking.studentEmail && shouldSendHuckleberryEmail(booking.studentEmail)) {
       const built = buildBookingConfirmationEmail(new Date(booking.startUtc), booking.studentName, instructor.name || "Instructor", booking.timezone);
       await sendEmail({ to: booking.studentEmail, subject: built.subject, text: built.text, html: built.html, headers: built.headers, kind: "transactional" });
     }
 
     // Instructor email
-    if (instructor.email && booking.studentEmail) {
+    if (
+      instructor.email &&
+      booking.studentEmail &&
+      shouldSendHuckleberryEmail(instructor.email)
+    ) {
       const built = buildInstructorNotificationEmail(new Date(booking.startUtc), instructor.name || "Instructor", booking.studentName, booking.studentEmail, instructor.timeZone || null);
       await sendEmail({ to: instructor.email, subject: built.subject, text: built.text, html: built.html, headers: built.headers, kind: "transactional" });
     }

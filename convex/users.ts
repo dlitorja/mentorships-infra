@@ -256,6 +256,7 @@ export const createUser = internalMutation({
     // order, pack, and workspace all pointed at the real Clerk subject. Look up
     // by the canonical identifiers first, repair the link, and only fall back
     // to email so an existing row is never duplicated.
+    const email = args.email.trim().toLowerCase();
     const clerkId =
       args.clerkId ??
       (args.userId.startsWith("user_")
@@ -273,7 +274,7 @@ export const createUser = internalMutation({
         .first()) ??
       (await ctx.db
         .query("users")
-        .withIndex("by_email", (q) => q.eq("email", args.email))
+        .withIndex("by_email", (q) => q.eq("email", email))
         .first());
 
     if (existing) {
@@ -304,7 +305,7 @@ export const createUser = internalMutation({
 
     return await ctx.db.insert("users", {
       userId: args.userId,
-      email: args.email,
+      email,
       clerkId,
       ...(args.firstName !== undefined ? { firstName: args.firstName } : {}),
       ...(args.lastName !== undefined ? { lastName: args.lastName } : {}),

@@ -148,7 +148,13 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const clerkInvitationIds: Record<string, string> = {};
     let clerkInvitationId: string | undefined;
     let clerkInviteFailed = false;
-    if (nonRenewalInstructorIds.length > 0) {
+    // The preview resolves a real existing student account (including
+    // plus-addressed / mixed-case matches). That account is already
+    // provisioned, so creating another Clerk invitation would either be
+    // redundant or fail with "already exists" and block the onboarding commit.
+    // The commit itself now attaches the new pack/seat/workspace directly to
+    // that existing student.
+    if (nonRenewalInstructorIds.length > 0 && !preview.existingStudent) {
       // Guard: without NEXT_PUBLIC_APP_URL the redirect template literal
       // produces "undefined/sign-up", which Clerk rejects and silently
       // flips the row to failed on every attempt. Greptile cloud

@@ -3,6 +3,7 @@
 **Status:** draft, not yet provisioned.
 **Derived from:** `main` at `7d4d34c4`, December 8 2026.
 **Rule:** this document does not assume the missing Dec 6 v2 note. Everything below comes from the current code and configuration names. No alert webhook or Axiom credential value is reproduced here.
+**Related (staging-only, default-off):** [`docs/runbooks/posthog-axiom-alerts.md`](runbooks/posthog-axiom-alerts.md) covers PostHog → Discord policy, low-severity digest, shared correlation, entity-ID guards, recurrence-check resolution, recipient cleanup, B2 scoped-env confirmation, and Axiom infra log/trace monitor definitions (I1–I3; not provisioned).
 
 ---
 

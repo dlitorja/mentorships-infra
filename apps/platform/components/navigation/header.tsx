@@ -116,34 +116,24 @@ function MobileMyFilesLink(): ReactElement | null {
 }
 
 /**
- * Renders sign-in/sign-up buttons when Clerk is available but the user is signed out.
+ * Renders the sign-in button when Clerk is available but the user is signed out.
  */
 function FallbackAuthButtons(): ReactElement {
   return (
-    <>
-      <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white hover:bg-white/10 uppercase tracking-wide text-xs">
-        <Link href="/sign-in">Sign In</Link>
-      </Button>
-      <Button asChild size="sm" className="bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold">
-        <Link href="/sign-up">Get Started</Link>
-      </Button>
-    </>
+    <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white hover:bg-white/10 uppercase tracking-wide text-xs">
+      <Link href="/sign-in">Sign In</Link>
+    </Button>
   );
 }
 
 /**
- * Renders sign-in/sign-up buttons inside the mobile sheet when Clerk is unavailable.
+ * Renders the sign-in button inside the mobile sheet when Clerk is unavailable.
  */
 function FallbackMobileAuthButtons(): ReactElement {
   return (
-    <div className="flex flex-col gap-4">
-      <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white w-full justify-start uppercase tracking-wide">
-        <Link href="/sign-in">Sign In</Link>
-      </Button>
-      <Button asChild size="sm" className="bg-primary text-primary-foreground hover:bg-primary/90 w-full uppercase tracking-wide font-semibold">
-        <Link href="/sign-up">Get Started</Link>
-      </Button>
-    </div>
+    <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white w-full justify-start uppercase tracking-wide">
+      <Link href="/sign-in">Sign In</Link>
+    </Button>
   );
 }
 
@@ -179,9 +169,6 @@ function MobileNavContent({ hasClerk = true }: { hasClerk?: boolean }): ReactEle
               <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white w-full justify-start uppercase tracking-wide">
                 <Link href="/sign-in">Sign In</Link>
               </Button>
-              <Button asChild size="sm" className="bg-primary text-primary-foreground hover:bg-primary/90 w-full uppercase tracking-wide font-semibold">
-                <Link href="/sign-up">Get Started</Link>
-              </Button>
             </Show>
             <Show when="signed-in">
               <MobileDashboardButton />
@@ -201,7 +188,7 @@ function MobileNavContent({ hasClerk = true }: { hasClerk?: boolean }): ReactEle
 
 /**
  * Site-wide header component with logo, navigation links, and Clerk authentication.
- * Shows dashboard button and user menu for signed-in users, sign-in/sign-up buttons for guests.
+ * Shows dashboard button and user menu for signed-in users, sign-in button for guests.
  * Includes a mobile sheet navigation with the same links.
  *
  * @param hasClerk - Whether Clerk authentication is available (defaults to true)
@@ -241,9 +228,6 @@ export function Header({ hasClerk = true }: HeaderProps): ReactElement {
               <Show when="signed-out">
                 <Button asChild variant="ghost" size="sm" className="text-muted-foreground hover:text-white hover:bg-white/10 uppercase tracking-wide text-xs">
                   <Link href="/sign-in">Sign In</Link>
-                </Button>
-                <Button asChild size="sm" className="bg-primary text-primary-foreground hover:bg-primary/90 uppercase tracking-wide text-xs font-semibold">
-                  <Link href="/sign-up">Get Started</Link>
                 </Button>
               </Show>
               <Show when="signed-in">

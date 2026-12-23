@@ -625,15 +625,21 @@ export const getUserWorkspaces = query({
     if (!user) {
       return [];
     }
+    // Do not let a signed-in caller read another user's workspace list by
+    // passing a different `ownerId` argument. The picker/sidebar always
+    // pass the current Clerk subject.
+    if (args.ownerId !== user.subject) {
+      return [];
+    }
     const ownedWorkspaces = await ctx.db
       .query("workspaces")
-      .withIndex("by_ownerId", (q) => q.eq("ownerId", args.ownerId))
+      .withIndex("by_ownerId", (q) => q.eq("ownerId", user.subject))
       .collect();
 
     // Also get workspaces where the user is the instructor
     const instructor = await ctx.db
       .query("instructors")
-      .withIndex("by_userId", (q) => q.eq("userId", args.ownerId))
+      .withIndex("by_userId", (q) => q.eq("userId", user.subject))
       .first();
 
     let instructorWorkspaces: typeof ownedWorkspaces = [];

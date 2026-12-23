@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { isNeetoCalWebhookEnabled } from "@/lib/neetocal/flags";
 import {
@@ -7,11 +8,22 @@ import {
   hasNeetoCalWebhookConfig,
 } from "@/lib/neetocal/config";
 import { verifyNeetoSignature } from "@/lib/neetocal/signature";
+import { computeNeetoCalPayloadFingerprint } from "@/lib/neetocal/webhookFingerprint";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 256_000;
+
+const processWebhookResponseSchema = z.object({
+  status: z.string(),
+  processed: z.boolean(),
+  quarantineReasonCode: z.string().nullable().optional(),
+});
+
+const failWebhookResponseSchema = z.object({
+  updated: z.boolean(),
+});
 
 type JsonRecord = Record<string, unknown>;
 
@@ -44,11 +56,11 @@ function nested(obj: JsonRecord | null, keys: string[]): JsonRecord | null {
 }
 
 /**
- * Best-effort classification for the scaffold ledger.
+ * Best-effort ledger labeling for the scaffold row.
  *
- * The payload shape is not publicly documented. We deliberately do not use
- * these values to write sessions in this phase; they only label the ledger
- * row so a captured payload can drive the mapper in a later PR.
+ * The guardrail processor (convex/lib/neetocalWebhook.ts) makes the mapping vs
+ * quarantine decision. These values only populate the ledger row so a captured
+ * payload can be classified; they never write sessions.
  */
 function classify(payload: unknown): {
   type: string;
@@ -76,15 +88,26 @@ function classify(payload: unknown): {
     "event_name",
   ]);
 
+  if (webhook) {
+    // Step 52 wrapper: method is the event label, providerEventId is absent
+    // (the shared booking UUID id is never an event id), and sid is the only
+    // correlation key. Never fall back to root/booking_id fields for a
+    // wrapper delivery.
+    return {
+      type: pick(webhook, ["method"]) ?? "unknown",
+      providerEventId: undefined,
+      bookingSid: pick(webhook, ["sid"]),
+    };
+  }
+
   return {
-    type: rootEventType ?? pick(webhook, ["method"]) ?? "unknown",
+    type: rootEventType ?? "unknown",
     providerEventId:
-      rootEventId ?? (webhook ? undefined : pick(data, ["id", "event_id", "eventId"])),
+      rootEventId ?? pick(data, ["id", "event_id", "eventId"]),
     bookingSid:
       pick(root, ["booking_sid", "bookingSid", "booking_id"]) ??
       pick(booking, ["sid", "id"]) ??
       pick(bookingData, ["sid", "id"]) ??
-      pick(webhook, ["sid", "id"]) ??
       pick(data, ["booking_sid", "bookingSid"]),
   };
 }
@@ -132,9 +155,10 @@ async function readBoundedBody(
 /**
  * POST /api/webhooks/neetocal
  *
- * P1 scaffold: verify the HMAC, record a ledger row, and stop. No session
- * writes. B2 keeps Convex authoritative for booking; this route becomes useful
- * for reconciliation in a later phase, never for creating a session.
+ * Verify the HMAC, record/dedupe a ledger row, then run the N2-A guardrail
+ * processor. Existing sessions may be mapped/no-op only; everything else is
+ * quarantined with a sanitized reason code. No session or booking is ever
+ * created by this route, and no live vendor call is made.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   if (!(await isNeetoCalWebhookEnabled())) {
@@ -174,6 +198,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const classified = classify(payload);
   const hash = bodyHash(rawBody);
+  const payloadFingerprint = computeNeetoCalPayloadFingerprint(payload);
 
   try {
     const recorded = await convexServerCall<{
@@ -183,6 +208,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }>("/neetocal/webhook-events/record", {
       providerEventId: classified.providerEventId,
       bodyHash: hash,
+      payloadFingerprint,
       type: classified.type,
       bookingSid: classified.bookingSid,
       receivedAt: Date.now(),
@@ -195,21 +221,56 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     try {
-      await convexServerCall("/neetocal/webhook-events/mark", {
-        id: recorded.id,
-        status: "processed",
-      });
-    } catch (error) {
-      // The delivery is recorded; a failed status patch is diagnostic only.
-      // Do not ask the vendor to redeliver a body we already accepted.
-      console.error("[neetocal] failed to mark webhook event processed:", error);
-      return NextResponse.json({ ok: true, id: recorded.id, processed: false });
-    }
+      const rawProcessed = await convexServerCall<unknown>(
+        "/neetocal/webhook-events/process",
+        { id: recorded.id }
+      );
+      const parsedProcessed =
+        processWebhookResponseSchema.safeParse(rawProcessed);
+      if (!parsedProcessed.success) {
+        throw new Error("Invalid process response");
+      }
+      const processed = parsedProcessed.data;
 
-    return NextResponse.json({ ok: true, id: recorded.id, processed: true });
-  } catch (error) {
+      return NextResponse.json({
+        ok: true,
+        id: recorded.id,
+        processed: processed.processed,
+        status: processed.status,
+        ...(processed.quarantineReasonCode
+          ? { quarantineReasonCode: processed.quarantineReasonCode }
+          : {}),
+      });
+    } catch {
+      // The delivery is recorded. Best-effort conditional failure mark (only
+      // still-received rows) with a static sanitized reason; never log
+      // payload/error objects or ask the vendor to redeliver a body we already
+      // accepted. If /process committed before the response was lost, /fail
+      // returns updated:false and leaves the completed outcome untouched.
+      let failedUpdated = false;
+      try {
+        const rawFailed = await convexServerCall<unknown>(
+          "/neetocal/webhook-events/fail",
+          { id: recorded.id }
+        );
+        const parsedFailed = failWebhookResponseSchema.safeParse(rawFailed);
+        failedUpdated = parsedFailed.success && parsedFailed.data.updated;
+      } catch {
+        // Failure mark failed too; the row remains received for ops review.
+      }
+      console.error("[neetocal] failed to process webhook event (internal_error)");
+      return NextResponse.json({
+        ok: true,
+        id: recorded.id,
+        processed: false,
+        status: failedUpdated ? "failed" : "unconfirmed",
+        ...(failedUpdated ? { quarantineReasonCode: "internal_error" } : {}),
+      });
+    }
+  } catch {
     // A ledger write failure is transient: return 5xx so the vendor retries.
-    console.error("[neetocal] failed to record webhook event:", error);
+    // Log only a static code — never raw payload/PII or error objects.
+    console.error("[neetocal] failed to record webhook event (internal_error)");
     return NextResponse.json(
       { error: "Failed to record webhook event" },
       { status: 500 }
