@@ -74,7 +74,10 @@ must be applied to the approved staging D1 database before enabling any feature.
 - Producer: `enqueueWebhookRetry` only queues retryable downstream failures
   (HTTP 408/429/5xx or explicit retryable failure codes). 2xx/3xx, 4xx, invalid
   signatures, validation errors, and sandbox PayPal routes are never queued.
-  It refuses to enqueue unless the replay-approval gate
+  The Daily handler tags Convex `signature verification failed` rejects
+  internally (response remains 500) so invalid Daily signatures are excluded
+  from queueing while genuine downstream 5xx failures still retry. It refuses
+  to enqueue unless the replay-approval gate
   (`WORKERS_PAID_REPLAY_ENABLED=true`), retry queue, dead-letter queue, and D1
   state binding are all present, preventing queue-only enablement from creating
   silently dropped retries. Producer dedupe is an atomic D1 claim row
@@ -84,7 +87,9 @@ must be applied to the approved staging D1 database before enabling any feature.
   `WORKERS_PAID_REPLAY_ENABLED=true` replay-approval gate before claiming or
   invoking an adapter (valid retries are left for redelivery while replay is
   disabled). It then atomically claims `(idempotencyKey, attempt)` with a short
-  expiring in-flight lease and requires an approved replay adapter. The Worker
+  expiring in-flight lease, reading the current time fresh for each claim,
+  completion, and handoff so a slow earlier replay cannot create a later claim
+  that is already expired, and requires an approved replay adapter. The Worker
   scaffold ships **without** an automatic replay adapter, so production
   consumers must keep queues/replay flags off until an adapter is wired and
   reviewed; without an adapter, state store, or required DLQ, valid retries are
@@ -132,7 +137,7 @@ MISE_NODE_VERSION=24.24.0 \
 pnpm exec vitest run --config vitest.config.mjs apps/edge-functions/src/lib/paid/paid.test.ts
 ```
 
-Results: typecheck exit `0`; 28/28 synthetic tests passed (44/44 including the
+Results: typecheck exit `0`; 32/32 synthetic tests passed (48/48 including the
 existing edge-function tests). Coverage includes:
 
 - default-off gate (no D1, queue, or state calls) and master/feature double gate;
@@ -145,11 +150,13 @@ existing edge-function tests). Coverage includes:
 - retry producer dedupe, approved-replay/DLQ/state refusal gates, 4xx/invalid
   signature exclusion, attempt cap, backoff values (`60, 120, 240, 480`, capped
   `3600`), send-failure fail-closed, and concurrent producer single-send proof;
-- consumer success/duplicate dedupe, atomic concurrent single-replay proof,
-  replay-disabled redelivery, requeue with backoff, max-attempt/non-retryable
-  DLQ, no auto-replay of dead letters, missing adapter/store/DLQ redelivery,
-  D1 claim/complete outage redelivery, interrupted in-flight lease
-  expiry/recovery, and queue-error redelivery;
+- consumer success/duplicate dedupe, fresh-clock per-claim expiry regression,
+  atomic concurrent single-replay proof, replay-disabled redelivery, requeue
+  with backoff, max-attempt/non-retryable DLQ, no auto-replay of dead letters,
+  missing adapter/store/DLQ redelivery, D1 claim/complete outage redelivery,
+  interrupted in-flight lease expiry/recovery, and queue-error redelivery;
+- Daily invalid-signature failures excluded from retries (JSON error and
+  non-OK Convex responses) while genuine downstream Daily 5xx still retries;
 - synthetic dual-write proof: one sanitized capture + one queue message, duplicate
   enqueue suppressed, successful replay recorded once, no raw data leaked;
 - Cron default-off/no-D1, missing binding, D1 error, aggregate health,

@@ -25,6 +25,7 @@ import {
   enqueueWebhookRetry,
   getWebhookRetryMaxAttempts,
   handleWebhookRetryBatch,
+  RETRY_CLAIM_LEASE_SECONDS,
   RETRY_STATE_TTL_SECONDS,
   shouldRetryWebhookFailure,
   type RetryBatchLike,
@@ -1205,6 +1206,48 @@ describe("Queues retry/DLQ scaffold", () => {
     expect(d1.claimRows.get(processedKeyFor(message))?.status).toBe("completed");
   });
 
+  it("reads a fresh clock per claim so an earlier slow replay cannot make a later claim start expired", async (): Promise<void> => {
+    const d1 = makeFakeD1();
+    const env = retryableEnv(d1, {
+      retry: makeFakeQueue(),
+      dlq: makeFakeQueue(),
+    });
+    const first = await buildRetryMessage({ eventId: "evt_clock_1" });
+    const second = await buildRetryMessage({ eventId: "evt_clock_2" });
+    let currentTime = 1_000;
+    let replayCount = 0;
+    const replay = vi.fn(
+      async (): Promise<{ ok: true }> => {
+        replayCount += 1;
+        if (replayCount === 1) {
+          currentTime += 180_000;
+        }
+        return { ok: true };
+      }
+    );
+    const batch = makeBatch([first, second]);
+    const result = await handleWebhookRetryBatch(batch.batch, env, {
+      replay,
+      clock: (): number => currentTime,
+    });
+    expect(result).toMatchObject({
+      processed: 2,
+      replayed: 2,
+      deferred: 0,
+      skipped: 0,
+    });
+    const secondClaimRun = d1.runs.find(
+      (run): boolean =>
+        run.sql.includes("INSERT OR IGNORE INTO worker_queue_claims") &&
+        run.args[0] === processedKeyFor(second)
+    );
+    expect(secondClaimRun).toBeDefined();
+    expect(secondClaimRun!.args[2]).toBe(181_000);
+    expect(secondClaimRun!.args[1]).toBe(
+      181_000 + RETRY_CLAIM_LEASE_SECONDS * 1000
+    );
+  });
+
   it("proves synthetic dual-write: capture + queue metadata only, no duplicates", async (): Promise<void> => {
     const d1 = makeFakeD1();
     const retry = makeFakeQueue();
@@ -1585,6 +1628,49 @@ describe("Worker fetch prep hook isolation", () => {
     );
   }
 
+  const dailyPayload = JSON.stringify({
+    type: "recording.ready-to-download",
+    payload: {
+      recording_id: "rec_synthetic_1",
+      room_name: "room_synthetic_1",
+      s3_key: "recordings/synthetic.mp4",
+      duration: 60,
+    },
+  });
+
+  function makeDailyRequest(): Request {
+    return new Request("https://worker.test/webhooks/daily", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-Webhook-Signature": "synthetic-signature-value",
+        "X-Webhook-Timestamp": "1700000000",
+      },
+      body: dailyPayload,
+    });
+  }
+
+  function makeDailyPaidEnv(): {
+    env: Env;
+    d1: FakeD1;
+    retry: FakeQueue;
+    dlq: FakeQueue;
+  } {
+    const d1 = makeFakeD1();
+    const retry = makeFakeQueue();
+    const dlq = makeFakeQueue();
+    const env = {
+      WORKERS_PAID_ENABLED: "true",
+      WORKERS_PAID_QUEUES_ENABLED: "true",
+      WORKERS_PAID_REPLAY_ENABLED: "true",
+      WORKER_CAPTURE_DB: d1.db,
+      WEBHOOK_RETRY_QUEUE: retry.queue,
+      WEBHOOK_DEAD_LETTER_QUEUE: dlq.queue,
+      CONVEX_URL: "https://convex.synthetic.test",
+    } as unknown as Env;
+    return { env, d1, retry, dlq };
+  }
+
   it("returns response without awaiting slow prep hooks and keeps bytes identical", async (): Promise<void> => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation((): void => {});
     try {
@@ -1685,6 +1771,106 @@ describe("Worker fetch prep hook isolation", () => {
       expect(onCtx.waitUntilPromises).toHaveLength(1);
       await expect(Promise.all(onCtx.waitUntilPromises)).resolves.toHaveLength(1);
     } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("excludes invalid Daily signatures from retries (Convex JSON error)", async (): Promise<void> => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((): void => {});
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (): Promise<Response> =>
+            Response.json({
+              status: "error",
+              errorMessage: "Daily webhook signature verification failed",
+            })
+        )
+      );
+      const { env, d1, retry } = makeDailyPaidEnv();
+      const ctx = makeTestContext();
+      const response = await worker.fetch(makeDailyRequest(), env, ctx.ctx);
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe(
+        JSON.stringify({ error: "Failed to persist recording" })
+      );
+      await Promise.all(ctx.waitUntilPromises);
+      expect(retry.sent).toHaveLength(0);
+      expect(d1.claimRows.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("excludes invalid Daily signatures from retries (Convex non-OK response)", async (): Promise<void> => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((): void => {});
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (): Promise<Response> =>
+            new Response("Daily webhook signature verification failed", {
+              status: 500,
+            })
+        )
+      );
+      const { env, d1, retry } = makeDailyPaidEnv();
+      const ctx = makeTestContext();
+      const response = await worker.fetch(makeDailyRequest(), env, ctx.ctx);
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe(
+        JSON.stringify({ error: "Failed to persist recording" })
+      );
+      await Promise.all(ctx.waitUntilPromises);
+      expect(retry.sent).toHaveLength(0);
+      expect(d1.claimRows.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("still retries genuine downstream Daily 5xx failures", async (): Promise<void> => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((): void => {});
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (): Promise<Response> =>
+            Response.json({
+              status: "error",
+              errorMessage: "Convex backend temporarily unavailable",
+            })
+        )
+      );
+      const { env, d1, retry } = makeDailyPaidEnv();
+      const ctx = makeTestContext();
+      const response = await worker.fetch(makeDailyRequest(), env, ctx.ctx);
+      expect(response.status).toBe(500);
+      expect(await response.text()).toBe(
+        JSON.stringify({ error: "Failed to persist recording" })
+      );
+      await Promise.all(ctx.waitUntilPromises);
+      expect(retry.sent).toHaveLength(1);
+      const message = retry.sent[0]!.message as WebhookRetryMessage;
+      expect(message).toMatchObject({
+        version: 1,
+        kind: "retry",
+        provider: "daily",
+        route: "/webhooks/daily",
+        eventId: null,
+        bodySha256: await sha256Hex(dailyPayload),
+        status: 500,
+        failureCode: "http_500",
+        attempt: 1,
+      });
+      expect(message.idempotencyKey).toMatch(/^whretry:/);
+      expect(d1.claimRows.size).toBe(1);
+      expect(JSON.stringify(retry.sent)).not.toContain("synthetic-signature");
+    } finally {
+      vi.unstubAllGlobals();
       errorSpy.mockRestore();
     }
   });

@@ -149,7 +149,14 @@ export type WebhookQueueDeps = {
   stateStore?: WebhookRetryStateStore;
   maxAttempts?: number;
   now?: number;
+  /** Injectable clock for tests that advance time between batch messages. */
+  clock?: () => number;
 };
+
+function readNow(deps: WebhookQueueDeps): number {
+  if (deps.clock) return deps.clock();
+  return deps.now ?? Date.now();
+}
 
 export type WebhookEnqueueResult = {
   enqueued: boolean;
@@ -437,7 +444,7 @@ export async function enqueueWebhookRetry(
   const store = resolveStateStore(env, deps);
   if (!store) return { enqueued: false, reason: "state_store_not_configured" };
 
-  const now = deps.now ?? Date.now();
+  const now = readNow(deps);
   const message = await buildWebhookRetryMessage(input, now);
   if (!message) return { enqueued: false, reason: "invalid_message" };
 
@@ -472,7 +479,7 @@ export async function enqueueWebhookRetry(
     return { enqueued: false, reason: "queue_send_error" };
   }
 
-  const stateRecorded = await completeClaim(store, dedupeKey, now);
+  const stateRecorded = await completeClaim(store, dedupeKey, readNow(deps));
 
   if (isPaidFeatureEnabled(env, "captures")) {
     await recordWorkerCapture(env, {
@@ -625,7 +632,7 @@ async function handoffFailedAttempt(
   }
   // The message is durably enqueued; complete the enqueue claim best-effort.
   // A failed write leaves a short lease that expires without blocking work.
-  await completeClaim(store, nextEnqueueKey, now);
+  await completeClaim(store, nextEnqueueKey, readNow(deps));
   return { outcome: "requeued" };
 }
 
@@ -657,7 +664,6 @@ export async function handleWebhookRetryBatch(
 
   const store = resolveStateStore(env, deps);
   const replay = deps.replay;
-  const now = deps.now ?? Date.now();
 
   for (const item of batch.messages) {
     counters.processed += 1;
@@ -701,7 +707,7 @@ export async function handleWebhookRetryBatch(
     try {
       claim = await store.claim(
         processedKey,
-        now,
+        readNow(deps),
         RETRY_CLAIM_LEASE_SECONDS
       );
     } catch {
@@ -734,7 +740,8 @@ export async function handleWebhookRetryBatch(
     }
 
     if (replayResult.ok) {
-      if (!(await completeClaim(store, processedKey, now))) {
+      const completedAt = readNow(deps);
+      if (!(await completeClaim(store, processedKey, completedAt))) {
         await releaseClaimBestEffort(store, processedKey);
         retryDelivery(item);
         counters.deferred += 1;
@@ -754,7 +761,7 @@ export async function handleWebhookRetryBatch(
           outcome: "ok",
           retryable: false,
           attempt: message.attempt,
-          occurredAt: now,
+          occurredAt: completedAt,
         });
       }
       continue;
@@ -765,7 +772,7 @@ export async function handleWebhookRetryBatch(
       message,
       store,
       deps,
-      now,
+      readNow(deps),
       replayResult.retryable !== false
     );
 
@@ -777,7 +784,8 @@ export async function handleWebhookRetryBatch(
       continue;
     }
 
-    if (!(await completeClaim(store, processedKey, now))) {
+    const completedAt = readNow(deps);
+    if (!(await completeClaim(store, processedKey, completedAt))) {
       await releaseClaimBestEffort(store, processedKey);
       retryDelivery(item);
       counters.deferred += 1;
@@ -803,7 +811,7 @@ export async function handleWebhookRetryBatch(
         outcome: replayResult.retryable === false ? "server_error" : "retryable_error",
         retryable: replayResult.retryable !== false,
         attempt: message.attempt,
-        occurredAt: now,
+        occurredAt: completedAt,
       });
     }
   }

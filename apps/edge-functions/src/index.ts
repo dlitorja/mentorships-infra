@@ -21,6 +21,10 @@ import { handlePayPalWebhook } from "./routes/webhooks/paypal";
 import { handleStripeWebhook } from "./routes/webhooks/stripe";
 import { handleSharedDownload } from "./routes/shared";
 
+type RequestPrepState = {
+  signatureVerificationFailed: boolean;
+};
+
 /**
  * Runs prep-only capture/queue hooks after the real response is built.
  * Default-off and fail-safe: any error is swallowed and the response is never
@@ -30,7 +34,8 @@ import { handleSharedDownload } from "./routes/shared";
 async function runResponsePrepHooks(
   env: Env,
   pendingCapture: Promise<PendingRequestCapture | null>,
-  response: Response
+  response: Response,
+  prepState: RequestPrepState
 ): Promise<void> {
   try {
     const pending = await pendingCapture;
@@ -43,6 +48,7 @@ async function runResponsePrepHooks(
       pending.queueEnabled &&
       pending.webhook &&
       pending.queueEligible &&
+      !prepState.signatureVerificationFailed &&
       isRetryableHttpStatus(response.status)
     ) {
       await enqueueWebhookRetry(
@@ -75,6 +81,7 @@ export default {
     // Start the bounded body-hash clone synchronously before the handler can
     // consume the request, then defer all prep work off the response path.
     const pendingCapture = beginRequestCapture(env, request, Date.now());
+    const prepState: RequestPrepState = { signatureVerificationFailed: false };
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -90,7 +97,11 @@ export default {
       } else if (path === "/webhooks/paypal/sandbox" && request.method === "POST") {
         response = await handlePayPalWebhook(request, env, { mode: "sandbox" });
       } else if (path === "/webhooks/daily" && request.method === "POST") {
-        response = await handleDailyWebhook(request, env);
+        response = await handleDailyWebhook(request, env, {
+          onSignatureVerificationFailed: (): void => {
+            prepState.signatureVerificationFailed = true;
+          },
+        });
       } else {
         const sharedMatch = path.match(/^\/shared\/([^/]+)\/?$/);
         if (sharedMatch && sharedMatch[1] && request.method === "POST") {
@@ -118,7 +129,12 @@ export default {
     }
 
     const finalResponse = withCors(response, request, env);
-    const prepHooks = runResponsePrepHooks(env, pendingCapture, finalResponse);
+    const prepHooks = runResponsePrepHooks(
+      env,
+      pendingCapture,
+      finalResponse,
+      prepState
+    );
     try {
       ctx.waitUntil(prepHooks);
     } catch {

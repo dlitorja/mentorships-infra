@@ -20,6 +20,16 @@ interface DailyWebhookEvent {
   event_ts?: number;
 }
 
+export interface DailyWebhookOptions {
+  /** Internal prep-hook signal; never alters the HTTP response. */
+  onSignatureVerificationFailed?: () => void;
+}
+
+function isDailySignatureVerificationFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /signature verification failed|invalid signature/i.test(message);
+}
+
 /**
  * POST /webhooks/daily
  * Worker-side port of apps/platform/app/api/webhooks/daily/recordings/route.ts.
@@ -28,7 +38,8 @@ interface DailyWebhookEvent {
  */
 export async function handleDailyWebhook(
   request: Request,
-  env: Env
+  env: Env,
+  options: DailyWebhookOptions = {}
 ): Promise<Response> {
   const source = "webhooks/daily";
 
@@ -103,6 +114,13 @@ export async function handleDailyWebhook(
     logInfo(source, "Forwarded Daily recording webhook to Convex", { roomName });
     return json({ received: true, path: "verified" });
   } catch (err) {
+    if (isDailySignatureVerificationFailure(err)) {
+      try {
+        options.onSignatureVerificationFailed?.();
+      } catch {
+        // Prep-hook metadata only; never alter handler behavior.
+      }
+    }
     logError(source, err, "Failed to persist recording metadata", { roomName });
     return json({ error: "Failed to persist recording" }, 500);
   }
