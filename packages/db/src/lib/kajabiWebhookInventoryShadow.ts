@@ -1638,6 +1638,31 @@ function applyRefundOrCancel(
         evidenceRefs,
       });
     }
+    if (!isRefund) {
+      const subscription =
+        matched.subscription ??
+        (purchase.subscriptionId
+          ? ctx.subscriptions.get(purchase.subscriptionId)
+          : undefined);
+      if (subscription && subscription.active) {
+        // Cancellation must be recorded even when this subscription has not
+        // yet established a seat (e.g. unresolved renewal + late subscription
+        // id). Otherwise a later purchase would establish a seat after cancel.
+        subscription.active = false;
+        subscription.activePurchaseIdentityKey = null;
+        subscription.releasedReason = "canceled";
+        purchase.status = "canceled";
+        return outcomeBase(event, state, {
+          status: "applied_no_change",
+          simulatedPlatformAction: "would_skip_flagged",
+          flags: [
+            "cancel_matched_to_purchase",
+            "subscription_canceled_without_active_seat",
+          ],
+          evidenceRefs,
+        });
+      }
+    }
     return outcomeBase(event, state, {
       status: "flagged_no_change",
       simulatedPlatformAction: "would_skip_flagged",

@@ -1675,6 +1675,98 @@ describe("refresh review regression coverage", () => {
     expect(target.activeSubscriptionIds).toEqual(["sub-late-renew"]);
   });
 
+  it("records cancellation of an unresolved subscription and blocks a later seat", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        crosswalks: [
+          {
+            kajabiOfferId: "9000000903",
+            publicOfferToken: "tokenAAA",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            billingModel: "subscription",
+            verification: "synthetic_fixture",
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000903",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "cancel-unresolved-renewal",
+            offerRef: "tokenAAA",
+            transactionId: "tx-cancel-unresolved-renewal",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "purchase",
+            eventId: "cancel-unresolved-duplicate",
+            offerRef: "tokenAAA",
+            transactionId: "tx-cancel-unresolved-renewal",
+            subscriptionId: "sub-cancel-unresolved",
+            isRenewal: true,
+            rawEventType: "payment.succeeded",
+          },
+          {
+            kind: "cancel",
+            eventId: "cancel-unresolved",
+            cancelId: "cancel-unresolved-1",
+            subscriptionId: "sub-cancel-unresolved",
+            source: "manual_admin",
+          },
+          {
+            kind: "purchase",
+            eventId: "cancel-unresolved-later",
+            offerRef: "tokenAAA",
+            transactionId: "tx-cancel-unresolved-later",
+            subscriptionId: "sub-cancel-unresolved",
+            rawEventType: "purchase.created",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "cancel-unresolved-renewal").status).toBe(
+      "flagged_no_change",
+    );
+    expect(outcomeFor(result, "cancel-unresolved-duplicate").status).toBe(
+      "duplicate_ignored",
+    );
+    const cancel = outcomeFor(result, "cancel-unresolved");
+    expect(cancel).toMatchObject({
+      status: "applied_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      soldAfter: 0,
+    });
+    expect(cancel.flags).toEqual(
+      expect.arrayContaining([
+        "cancel_matched_to_purchase",
+        "subscription_canceled_without_active_seat",
+      ]),
+    );
+    const later = outcomeFor(result, "cancel-unresolved-later");
+    expect(later).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      soldBefore: 0,
+      soldAfter: 0,
+    });
+    expect(later.flags).toContain(
+      "subscription_after_cancel_requires_review",
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(0);
+    expect(target.activeSubscriptionIds).toEqual([]);
+  });
+
   it("rejects cancellation when transaction and payment aliases point at different subscriptions", () => {
     const result = runWebhookInventoryShadow(
       makeInput({
