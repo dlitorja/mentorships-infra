@@ -51,18 +51,18 @@ async function runResponsePrepHooks(
       !prepState.signatureVerificationFailed &&
       isRetryableHttpStatus(response.status)
     ) {
-      await enqueueWebhookRetry(
-        env,
-        {
-          provider: pending.provider,
-          route: pending.route,
-          eventId,
-          bodySha256: pending.bodySha256,
-          status: response.status,
-          failureCode: `http_${response.status}`,
-        },
-        { now: pending.startedAt }
-      );
+      await enqueueWebhookRetry(env, {
+        provider: pending.provider,
+        route: pending.route,
+        eventId,
+        bodySha256: pending.bodySha256,
+        status: response.status,
+        failureCode: `http_${response.status}`,
+        // Preserve when the request started, but let the retry producer read
+        // the current clock for its claim/lease timestamps so a slow handler
+        // cannot enqueue already-expired claims.
+        firstFailedAt: pending.startedAt,
+      });
     }
   } catch {
     // Prep hooks must never affect webhook/share responses.

@@ -26,6 +26,7 @@ import {
   getWebhookRetryMaxAttempts,
   handleWebhookRetryBatch,
   RETRY_CLAIM_LEASE_SECONDS,
+  RETRY_ENQUEUE_CLAIM_LEASE_SECONDS,
   RETRY_STATE_TTL_SECONDS,
   shouldRetryWebhookFailure,
   type RetryBatchLike,
@@ -72,6 +73,7 @@ type FakeD1 = {
 function makeFakeD1(options: FakeD1Options = {}): FakeD1 {
   const runs: D1Run[] = [];
   const captureRuns: D1Run[] = [];
+  const captureKeys = new Set<string>();
   const claimRows = new Map<string, ClaimRow>();
   const counters = { claim: 0, complete: 0, release: 0 };
 
@@ -81,9 +83,19 @@ function makeFakeD1(options: FakeD1Options = {}): FakeD1 {
     if (sql.includes("INSERT OR IGNORE INTO worker_captures")) {
       captureRuns.push({ sql, args });
       if (options.failCaptures) throw new Error("synthetic capture d1 failure");
+      const dedupeKey = typeof args[0] === "string" ? args[0] : "";
+      let changes: number;
+      if (options.captureChanges !== undefined) {
+        changes = options.captureChanges;
+      } else if (captureKeys.has(dedupeKey)) {
+        changes = 0;
+      } else {
+        captureKeys.add(dedupeKey);
+        changes = 1;
+      }
       return {
         success: true,
-        meta: { changes: options.captureChanges ?? 1 },
+        meta: { changes },
         results: [],
       };
     }
@@ -413,29 +425,26 @@ describe("privacy-safe D1 capture prep", () => {
     expect(d1.runs).toHaveLength(0);
   });
 
-  it("inserts only sanitized metadata and dedupes duplicate rows", async (): Promise<void> => {
-    const d1 = makeFakeD1({ captureChanges: 1 });
+  it("inserts only sanitized metadata and dedupes deterministic event/body-hash rows", async (): Promise<void> => {
+    const d1 = makeFakeD1();
     const env = {
       WORKERS_PAID_ENABLED: "true",
       WORKERS_PAID_CAPTURES_ENABLED: "true",
       WORKER_CAPTURE_DB: d1.db,
     } as unknown as Env;
+    const deterministicInput = {
+      kind: "request" as const,
+      route: "/webhooks/stripe?raw=secret",
+      provider: "stripe",
+      method: "POST",
+      eventId: "evt_safe_1",
+      bodySha256: bodyHash,
+      status: 500,
+      durationMs: 12,
+      attempt: 1,
+    };
 
-    const first = await recordWorkerCapture(
-      env,
-      {
-        kind: "request",
-        route: "/webhooks/stripe?raw=secret",
-        provider: "stripe",
-        method: "POST",
-        eventId: "evt_safe_1",
-        bodySha256: bodyHash,
-        status: 500,
-        durationMs: 12,
-        attempt: 1,
-      },
-      5000
-    );
+    const first = await recordWorkerCapture(env, deterministicInput, 5000);
     expect(first).toEqual({ recorded: true });
     expect(d1.captureRuns).toHaveLength(1);
     expect(d1.captureRuns[0]!.sql).toContain("INSERT OR IGNORE INTO worker_captures");
@@ -448,12 +457,44 @@ describe("privacy-safe D1 capture prep", () => {
     expect(serialized).not.toContain(PII);
     expect(serialized).not.toContain("raw=secret");
 
-    const duplicateD1 = makeFakeD1({ captureChanges: 0 });
-    const duplicate = await recordWorkerCapture(
-      { ...env, WORKER_CAPTURE_DB: duplicateD1.db } as unknown as Env,
-      { route: "/webhooks/stripe", provider: "stripe", eventId: "evt_safe_1" }
-    );
+    const duplicate = await recordWorkerCapture(env, deterministicInput, 6000);
     expect(duplicate).toEqual({ recorded: false, duplicate: true });
+    expect(d1.captureRuns).toHaveLength(2);
+    expect(d1.captureRuns[1]!.args[0]).toBe(d1.captureRuns[0]!.args[0]);
+  });
+
+  it("persists same-millisecond un-hashed captures without dropping concurrent requests", async (): Promise<void> => {
+    const d1 = makeFakeD1();
+    const env = {
+      WORKERS_PAID_ENABLED: "true",
+      WORKERS_PAID_CAPTURES_ENABLED: "true",
+      WORKER_CAPTURE_DB: d1.db,
+    } as unknown as Env;
+    const unHashedInput = {
+      kind: "request" as const,
+      route: "/health",
+      provider: "worker",
+      method: "GET",
+      status: 200,
+      outcome: "ok" as const,
+      retryable: false,
+      attempt: 1,
+      occurredAt: 1000,
+    };
+
+    const [first, second] = await Promise.all([
+      recordWorkerCapture(env, unHashedInput, 1000),
+      recordWorkerCapture(env, unHashedInput, 1000),
+    ]);
+    expect(first).toEqual({ recorded: true });
+    expect(second).toEqual({ recorded: true });
+    expect(d1.captureRuns).toHaveLength(2);
+    const firstKey = d1.captureRuns[0]!.args[0];
+    const secondKey = d1.captureRuns[1]!.args[0];
+    expect(typeof firstKey).toBe("string");
+    expect(typeof secondKey).toBe("string");
+    expect(firstKey).not.toBe(secondKey);
+    expect(JSON.stringify(d1.captureRuns)).not.toContain("requestId");
   });
 
   it("swallows D1 failures without throwing into webhook handling", async (): Promise<void> => {
@@ -804,6 +845,82 @@ describe("Queues retry/DLQ scaffold", () => {
         (r): boolean => r.duplicate === true && (r.reason === "duplicate" || r.reason === "in_flight")
       )
     ).toHaveLength(1);
+  });
+
+  it("uses fresh producer clock after a slow request so a concurrent delivery cannot double-send", async (): Promise<void> => {
+    const d1 = makeFakeD1();
+    const dlq = makeFakeQueue();
+    const sent: Array<{
+      message: unknown;
+      options?: { delaySeconds?: number };
+    }> = [];
+    let notifySendStarted: (() => void) | undefined;
+    const sendStarted = new Promise<void>((resolve): void => {
+      notifySendStarted = resolve;
+    });
+    let releaseSend: (() => void) | undefined;
+    const sendGate = new Promise<void>((resolve): void => {
+      releaseSend = resolve;
+    });
+    const slowQueue = {
+      async send(
+        message: unknown,
+        options?: { delaySeconds?: number }
+      ): Promise<{ success: true }> {
+        notifySendStarted?.();
+        await sendGate;
+        sent.push({ message, ...(options ? { options } : {}) });
+        return { success: true };
+      },
+    };
+    const env = {
+      WORKERS_PAID_ENABLED: "true",
+      WORKERS_PAID_QUEUES_ENABLED: "true",
+      WORKERS_PAID_REPLAY_ENABLED: "true",
+      WORKER_CAPTURE_DB: d1.db,
+      WEBHOOK_RETRY_QUEUE: slowQueue,
+      WEBHOOK_DEAD_LETTER_QUEUE: dlq.queue,
+    } as unknown as Env;
+    const currentTime = 71_000;
+    const input = {
+      provider: "stripe",
+      route: "/webhooks/stripe",
+      eventId: "evt_slow_send_1",
+      bodySha256: bodyHash,
+      status: 502,
+      attempt: 1,
+      firstFailedAt: 1_000,
+    };
+
+    const firstPromise = enqueueWebhookRetry(env, input, {
+      clock: (): number => currentTime,
+    });
+    await sendStarted;
+    const second = await enqueueWebhookRetry(env, input, {
+      clock: (): number => currentTime,
+    });
+    expect(second).toMatchObject({
+      enqueued: false,
+      duplicate: true,
+      reason: "in_flight",
+    });
+    expect(sent).toHaveLength(0);
+    releaseSend?.();
+    const first = await firstPromise;
+    expect(first.enqueued).toBe(true);
+    expect(sent).toHaveLength(1);
+    const message = sent[0]!.message as WebhookRetryMessage;
+    expect(message.firstFailedAt).toBe(1_000);
+    expect(message.lastFailedAt).toBe(currentTime);
+    const enqueueRun = d1.runs.find(
+      (run): boolean =>
+        run.sql.includes("INSERT OR IGNORE INTO worker_queue_claims") &&
+        run.args[0] === `enqueue:${message.idempotencyKey}:1`
+    );
+    expect(enqueueRun?.args[2]).toBe(currentTime);
+    expect(enqueueRun?.args[1]).toBe(
+      currentTime + RETRY_ENQUEUE_CLAIM_LEASE_SECONDS * 1000
+    );
   });
 
   it("replays once, requeues retryable failures, and dead-letters after max attempts", async (): Promise<void> => {
@@ -1870,6 +1987,58 @@ describe("Worker fetch prep hook isolation", () => {
       expect(d1.claimRows.size).toBe(1);
       expect(JSON.stringify(retry.sent)).not.toContain("synthetic-signature");
     } finally {
+      vi.unstubAllGlobals();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("enqueues after a slow Daily handler with fresh claim timestamps and preserved firstFailedAt", async (): Promise<void> => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation((): void => {});
+    let currentTime = 1_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(
+      (): number => currentTime
+    );
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (): Promise<Response> => {
+          currentTime += 70_000;
+          return Response.json({
+            status: "error",
+            errorMessage: "Convex backend temporarily unavailable",
+          });
+        })
+      );
+      const { env, d1, retry } = makeDailyPaidEnv();
+      const firstCtx = makeTestContext();
+      const response = await worker.fetch(makeDailyRequest(), env, firstCtx.ctx);
+      expect(response.status).toBe(500);
+      await Promise.all(firstCtx.waitUntilPromises);
+      expect(retry.sent).toHaveLength(1);
+      const message = retry.sent[0]!.message as WebhookRetryMessage;
+      expect(message.firstFailedAt).toBe(1_000_000);
+      expect(message.lastFailedAt).toBe(1_070_000);
+      const enqueueRun = d1.runs.find(
+        (run): boolean =>
+          run.sql.includes("INSERT OR IGNORE INTO worker_queue_claims") &&
+          run.args[0] === `enqueue:${message.idempotencyKey}:1`
+      );
+      expect(enqueueRun?.args[2]).toBe(1_070_000);
+      expect(enqueueRun?.args[1]).toBe(
+        1_070_000 + RETRY_ENQUEUE_CLAIM_LEASE_SECONDS * 1000
+      );
+
+      const retryCtx = makeTestContext();
+      const duplicateResponse = await worker.fetch(
+        makeDailyRequest(),
+        env,
+        retryCtx.ctx
+      );
+      expect(duplicateResponse.status).toBe(500);
+      await Promise.all(retryCtx.waitUntilPromises);
+      expect(retry.sent).toHaveLength(1);
+    } finally {
+      nowSpy.mockRestore();
       vi.unstubAllGlobals();
       errorSpy.mockRestore();
     }

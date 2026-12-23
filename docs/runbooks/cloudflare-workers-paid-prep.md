@@ -57,7 +57,10 @@ must be applied to the approved staging D1 database before enabling any feature.
   64 KiB: a declared `Content-Length` over the cap is rejected before cloning,
   larger chunked streams are cancelled as soon as the limit is crossed, and the
   full body is never buffered or hashed. Dedupe uses a unique SHA-256
-  `dedupe_key` with `INSERT OR IGNORE`.
+  `dedupe_key` with `INSERT OR IGNORE`: event-ID/body-hash captures keep
+  deterministic duplicate suppression, while un-hashed captures include a
+  per-request unique seed (hashed only, never persisted) so concurrent
+  same-millisecond requests do not collide.
 - Fail-safe/latency: D1 errors and missing bindings return `{ recorded: false }`
   without throwing into webhook/share handlers or changing the HTTP response.
   Response-side prep hooks are deferred with `ExecutionContext.waitUntil`, so
@@ -80,9 +83,12 @@ must be applied to the approved staging D1 database before enabling any feature.
   to enqueue unless the replay-approval gate
   (`WORKERS_PAID_REPLAY_ENABLED=true`), retry queue, dead-letter queue, and D1
   state binding are all present, preventing queue-only enablement from creating
-  silently dropped retries. Producer dedupe is an atomic D1 claim row
-  (`worker_queue_claims`, unique primary key + conditional lease takeover) with
-  a 24h completed TTL; queue send errors release the claim and fail closed.
+  silently dropped retries. Producer claims/completion use the current clock
+  (injectable in tests) and preserve the request start time separately as
+  `firstFailedAt`, so a slow handler cannot create an already-expired enqueue
+  claim. Producer dedupe is an atomic D1 claim row (`worker_queue_claims`,
+  unique primary key + conditional lease takeover) with a 24h completed TTL;
+  queue send errors release the claim and fail closed.
 - Consumer: `handleWebhookRetryBatch` validates message shape and requires the
   `WORKERS_PAID_REPLAY_ENABLED=true` replay-approval gate before claiming or
   invoking an adapter (valid retries are left for redelivery while replay is
@@ -137,19 +143,22 @@ MISE_NODE_VERSION=24.24.0 \
 pnpm exec vitest run --config vitest.config.mjs apps/edge-functions/src/lib/paid/paid.test.ts
 ```
 
-Results: typecheck exit `0`; 32/32 synthetic tests passed (48/48 including the
+Results: typecheck exit `0`; 35/35 synthetic tests passed (51/51 including the
 existing edge-function tests). Coverage includes:
 
 - default-off gate (no D1, queue, or state calls) and master/feature double gate;
 - route/event/body-hash sanitization proving no synthetic PII, raw payload,
   signature, query token, or signed URL appears in D1 bind args, queue messages,
   state rows, or health output;
-- capture dedupe, D1 error swallowing, bounded streaming body reads (including
-  oversized chunked streams and declared Content-Length rejection) and retryable
-  status classification;
+- capture dedupe, same-millisecond un-hashed concurrent-capture preservation,
+  deterministic event/body-hash duplicate suppression, D1 error swallowing,
+  bounded streaming body reads (including oversized chunked streams and
+  declared Content-Length rejection) and retryable status classification;
 - retry producer dedupe, approved-replay/DLQ/state refusal gates, 4xx/invalid
   signature exclusion, attempt cap, backoff values (`60, 120, 240, 480`, capped
-  `3600`), send-failure fail-closed, and concurrent producer single-send proof;
+  `3600`), send-failure fail-closed, concurrent producer single-send proof, and
+  slow-request fresh-clock claim proof with preserved `firstFailedAt`
+  (including Worker fetch integration);
 - consumer success/duplicate dedupe, fresh-clock per-claim expiry regression,
   atomic concurrent single-replay proof, replay-disabled redelivery, requeue
   with backoff, max-attempt/non-retryable DLQ, no auto-replay of dead letters,

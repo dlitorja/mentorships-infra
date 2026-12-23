@@ -207,6 +207,8 @@ export type WorkerCaptureInput = {
   method?: unknown;
   eventId?: unknown;
   bodySha256?: unknown;
+  /** Optional stable per-request dedupe seed (hashed only, never persisted). */
+  requestId?: unknown;
   status?: unknown;
   outcome?: unknown;
   retryable?: unknown;
@@ -275,6 +277,12 @@ function safeBodyHash(value: unknown): string | null {
   return SHA256_HEX.test(lower) ? lower : null;
 }
 
+function safeRequestId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed && SAFE_TOKEN.test(trimmed) ? trimmed : null;
+}
+
 function safeStatus(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isInteger(value)) return null;
   return value >= 0 && value <= 599 ? value : null;
@@ -332,6 +340,10 @@ export async function sanitizeCaptureRecord(
       ? Math.min(MAX_CAPTURE_DURATION_MS, Math.floor(input.durationMs))
       : null;
   const attempt = boundedInteger(input.attempt, 1, 1, MAX_CAPTURE_ATTEMPT);
+  const requestId =
+    eventId || bodySha256
+      ? null
+      : (safeRequestId(input.requestId) ?? crypto.randomUUID());
   const expiresAt =
     occurredAt + getCaptureRetentionDays(env) * 24 * 60 * 60 * 1000;
 
@@ -351,10 +363,12 @@ export async function sanitizeCaptureRecord(
           kind,
           route,
           provider,
+          method,
           status ?? "",
           outcome,
           attempt,
           occurredAt,
+          requestId ?? "",
         ].join("|");
 
   return {
