@@ -666,4 +666,139 @@ describe("purchase ledger edge cases", () => {
       ]),
     );
   });
+
+  it("excludes a canceled subscription seat even when another paid renewal remains", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000104",
+          publicOfferToken: "tokenSubCancel",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "subscription",
+          verification: "synthetic_fixture",
+        },
+      ],
+      mappings: [],
+      purchases: [
+        {
+          transactionId: "t1",
+          offerRef: "9000000104",
+          status: "paid",
+          quantity: 1,
+          subscriptionId: "sub-cancel",
+        },
+        {
+          transactionId: "t2",
+          offerRef: "9000000104",
+          status: "paid",
+          quantity: 1,
+          subscriptionId: "sub-cancel",
+          isRenewal: true,
+        },
+        {
+          transactionId: "t1",
+          offerRef: "9000000104",
+          status: "canceled",
+          quantity: 1,
+          subscriptionId: "sub-cancel",
+        },
+      ],
+    };
+    const resolution = resolveOfferMappings(snapshot);
+    const ledger = computePurchaseLedger(
+      snapshot.purchases,
+      resolution,
+      new Set(["a"]),
+    );
+    expect(ledger.consumedByTarget.get("a|one-on-one") ?? 0).toBe(0);
+    expect(Array.from(ledger.flagsByTarget.get("a|one-on-one") ?? [])).toContain(
+      "canceled_released",
+    );
+
+    const report = compareKajabiInventoryShadow(snapshot);
+    const row = rowFor(report, "a");
+    expect(row).toMatchObject({
+      cumulativePurchases: 0,
+      expectedSpots: 2,
+      platformSpots: 2,
+      status: "match",
+    });
+  });
+
+  it("tracks subscription cancellation separately from transaction refunds", () => {
+    const base: ShadowSnapshot = {
+      instructors: [
+        { slug: "a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000105",
+          publicOfferToken: "tokenSubRefundCancel",
+          instructorSlug: "a",
+          mentorshipType: "one-on-one",
+          billingModel: "subscription",
+          verification: "synthetic_fixture",
+        },
+      ],
+      mappings: [],
+      purchases: [
+        {
+          transactionId: "t1",
+          offerRef: "9000000105",
+          status: "paid",
+          quantity: 1,
+          subscriptionId: "sub-refund-cancel",
+        },
+        {
+          transactionId: "t2",
+          offerRef: "9000000105",
+          status: "paid",
+          quantity: 1,
+          subscriptionId: "sub-refund-cancel",
+          isRenewal: true,
+        },
+        {
+          transactionId: "t2",
+          offerRef: "9000000105",
+          status: "refunded",
+          quantity: 1,
+          subscriptionId: "sub-refund-cancel",
+        },
+      ],
+    };
+    const refundOnlyLedger = computePurchaseLedger(
+      base.purchases,
+      resolveOfferMappings(base),
+      new Set(["a"]),
+    );
+    expect(refundOnlyLedger.consumedByTarget.get("a|one-on-one")).toBe(1);
+
+    const withCancellation: ShadowSnapshot = {
+      ...base,
+      purchases: [
+        ...base.purchases,
+        {
+          transactionId: "cancel-event-1",
+          offerRef: "9000000105",
+          status: "canceled",
+          quantity: 1,
+          subscriptionId: "sub-refund-cancel",
+          eventType: "subscription.cancelled",
+        },
+      ],
+    };
+    const canceledLedger = computePurchaseLedger(
+      withCancellation.purchases,
+      resolveOfferMappings(withCancellation),
+      new Set(["a"]),
+    );
+    expect(canceledLedger.consumedByTarget.get("a|one-on-one") ?? 0).toBe(0);
+    expect(
+      Array.from(canceledLedger.flagsByTarget.get("a|one-on-one") ?? []),
+    ).toContain("canceled_released");
+  });
 });

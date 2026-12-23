@@ -767,6 +767,10 @@ export function computePurchaseLedger(
       contributingTransactions: Set<string>;
     }
   >();
+  // Subscription cancellations are tracked independently of transaction
+  // refunds: a refund releases only that transaction, while a cancellation
+  // releases the subscription and excludes its seat from the final count.
+  const canceledSubscriptionIds = new Set<string>();
 
   for (const [groupKey, rows] of groups.entries()) {
     const resolvedRows = rows.filter(
@@ -821,6 +825,12 @@ export function computePurchaseLedger(
     const hasRefunded = statuses.has("refunded");
     const hasCanceled = statuses.has("canceled");
     const hasPartial = statuses.has("partially_refunded");
+    if (hasCanceled) {
+      for (const row of resolvedRows) {
+        const subId = row.event.subscriptionId?.trim();
+        if (subId) canceledSubscriptionIds.add(subId);
+      }
+    }
     const onlyNonBillable = resolvedRows.every(
       (r) => r.event.status === "pending" || r.event.status === "failed",
     );
@@ -951,6 +961,7 @@ export function computePurchaseLedger(
   }
 
   for (const entry of subscriptionSeats.values()) {
+    if (canceledSubscriptionIds.has(entry.subscriptionId)) continue;
     // One active seat per subscription id regardless of renewal count.
     addConsumed(entry.target, 1);
     if (entry.contributingTransactions.size > 1) {

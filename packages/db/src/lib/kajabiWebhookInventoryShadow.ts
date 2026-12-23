@@ -570,7 +570,9 @@ function remainingFor(state: Pick<InternalTargetState, "storedLimit" | "sold">):
   return state.storedLimit === null ? null : state.storedLimit - state.sold;
 }
 
-function limitSetEffectiveAt(event: LimitSetShadowEvent): string | null {
+function eventEffectiveTime(
+  event: Pick<WebhookShadowEvent, "occurredAt" | "receivedAt">,
+): string | null {
   // The event's occurrence time is the effective time; fall back to receipt
   // time only when occurrence time is unavailable/unparseable.
   for (const candidate of [event.occurredAt, event.receivedAt]) {
@@ -1828,7 +1830,7 @@ function applyLimitSet(
   // or tied with, the selected stored-limit snapshot/event cannot overwrite it.
   // Effective date ordering takes precedence over event source (even manual
   // limit events cannot resurrect an older limit).
-  const eventEffectiveAt = limitSetEffectiveAt(event);
+  const eventEffectiveAt = eventEffectiveTime(event);
   const eventEffectiveMs = eventEffectiveAt
     ? Date.parse(eventEffectiveAt)
     : NaN;
@@ -2900,7 +2902,19 @@ export function runWebhookInventoryShadow(
     outcomes: [],
   };
 
-  for (const event of input.events) {
+  // Filter dated events against the same evaluation time as stored-limit
+  // snapshots: events occurring after asOf are excluded, boundary-equal events
+  // are included, and undated legacy events keep processing-order behavior.
+  const asOfMs = input.asOf ? Date.parse(input.asOf) : NaN;
+  const hasAsOf = Number.isFinite(asOfMs);
+  const events = hasAsOf
+    ? input.events.filter((event) => {
+        const eventTime = eventEffectiveTime(event);
+        if (!eventTime) return true;
+        return Date.parse(eventTime) <= asOfMs;
+      })
+    : input.events;
+  for (const event of events) {
     const outcome = processEvent(ctx, event);
     ctx.outcomes.push(outcome);
   }

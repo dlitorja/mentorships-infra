@@ -2095,3 +2095,107 @@ describe("limit event effective-time guard", () => {
     });
   });
 });
+
+describe("asOf event filtering", () => {
+  it("excludes future dated events and preserves boundary and undated events", () => {
+    const asOf = "2026-12-15T00:00:00Z";
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        asOf,
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000901",
+          },
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 5,
+            source: "manual_config_snapshot",
+            effectiveAt: "2026-12-20T00:00:00Z",
+            canonicalOfferId: "9000000901",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "boundary-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-boundary",
+            quantity: 1,
+            occurredAt: asOf,
+          },
+          {
+            kind: "purchase",
+            eventId: "undated-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-undated",
+            quantity: 1,
+          },
+          {
+            kind: "purchase",
+            eventId: "future-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-future",
+            quantity: 1,
+            occurredAt: "2026-12-20T00:00:00Z",
+          },
+          {
+            kind: "refund",
+            eventId: "future-refund",
+            refundId: "rf-future",
+            offerRef: "tokenAAA",
+            transactionId: "tx-boundary",
+            refundType: "full",
+            quantity: 1,
+            receivedAt: "2026-12-20T00:00:00Z",
+          },
+          {
+            kind: "limit_set",
+            eventId: "future-limit",
+            adjustmentId: "adj-future",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 5,
+            occurredAt: "2026-12-20T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target).toMatchObject({
+      storedLimit: 2,
+      storedLimitSource: "fixture_synthetic",
+      sold: 2,
+      remaining: 0,
+    });
+    expect(result.ledger.outcomes.map((o) => o.eventId)).toEqual([
+      "boundary-purchase",
+      "undated-purchase",
+    ]);
+    expect(result.ledger.auditTrailSummary.eventsProcessed).toBe(2);
+    expect(outcomeFor(result, "boundary-purchase").status).toBe("applied");
+    expect(outcomeFor(result, "undated-purchase").status).toBe("applied");
+    expect(
+      result.ledger.outcomes.some((o) => o.eventId === "future-purchase"),
+    ).toBe(false);
+    expect(
+      result.ledger.outcomes.some((o) => o.eventId === "future-refund"),
+    ).toBe(false);
+    expect(
+      result.ledger.outcomes.some((o) => o.eventId === "future-limit"),
+    ).toBe(false);
+    expect(
+      result.ledger.purchaseRecords.some((r) => r.transactionId === "tx-future"),
+    ).toBe(false);
+    expect(result.storedLimitCoverage.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "stored_limit_future_snapshot" }),
+      ]),
+    );
+  });
+});
