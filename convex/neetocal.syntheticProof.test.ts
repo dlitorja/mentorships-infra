@@ -7,7 +7,7 @@ import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 const T0 = 1_800_000_000_000;
-const BOOKING_SID = "synthetic_proof_sid";
+const BOOKING_SID = "8wqtujz";
 const INSTRUCTOR_NAME = "Synthetic NeetoCal Staging Proof Instructor";
 const INSTRUCTOR_EMAIL = "synthetic.neetocal.instructor@example.test";
 const STUDENT_ID = "synthetic.neetocal.student@example.test";
@@ -72,7 +72,16 @@ async function seedQuarantinedEvent(
   return recorded.id;
 }
 
-async function counts(t: ReturnType<typeof convexTest>) {
+type ProofCounts = {
+  sessions: number;
+  instructors: number;
+  bookings: number;
+  events: number;
+};
+
+async function counts(
+  t: ReturnType<typeof convexTest>
+): Promise<ProofCounts> {
   return await t.run(async (ctx) => ({
     sessions: (await ctx.db.query("sessions").collect()).length,
     instructors: (await ctx.db.query("instructors").collect()).length,
@@ -81,7 +90,7 @@ async function counts(t: ReturnType<typeof convexTest>) {
   }));
 }
 
-test("synthetic proof provisioning maps a hostless cancel event to one synthetic session via the real guardrail path, idempotently", async () => {
+test("synthetic proof provisioning maps a hostless cancel event to one synthetic session via the real guardrail path, idempotently", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const eventId = await seedQuarantinedEvent(t, {
     type: "cancel",
@@ -210,7 +219,7 @@ test("synthetic proof provisioning maps a hostless cancel event to one synthetic
   });
 });
 
-test("synthetic proof provisioning rejects non-.test identities, non-synthetic names, and ineligible events without writes", async () => {
+test("synthetic proof provisioning rejects non-.test identities, non-synthetic names, unapproved booking SIDs, and ineligible events without writes", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const validArgs = {
     confirmSynthetic: true as const,
@@ -245,6 +254,18 @@ test("synthetic proof provisioning rejects non-.test identities, non-synthetic n
       { ...validArgs, bookingSid: "bad sid!" }
     )
   ).rejects.toThrow("synthetic-safe");
+  await expect(
+    t.mutation(
+      internal.neetocalSyntheticProof.provisionSyntheticCancelProof,
+      { ...validArgs, bookingSid: "abc123" }
+    )
+  ).rejects.toThrow("approved synthetic staging proof booking");
+  await expect(
+    t.mutation(
+      internal.neetocalSyntheticProof.provisionSyntheticCancelProof,
+      { ...validArgs, bookingSid: "synthetic_other" }
+    )
+  ).rejects.toThrow("approved synthetic staging proof booking");
   expect(await counts(t)).toEqual({
     sessions: 0,
     instructors: 0,
@@ -265,12 +286,11 @@ test("synthetic proof provisioning rejects non-.test identities, non-synthetic n
     )
   ).rejects.toThrow("hostless synthetic cancel event");
 
-  const hostedSid = "synthetic_hosted_cancel";
   await seedQuarantinedEvent(t, {
     type: "cancel",
-    bookingSid: hostedSid,
+    bookingSid: BOOKING_SID,
     bodyHash: "synthetic_hosted_cancel",
-    rawPayload: cancelWrapper(hostedSid, {
+    rawPayload: cancelWrapper(BOOKING_SID, {
       hosts: [
         { name: "Synthetic Host", email: "synthetic.host@example.test" },
       ],
@@ -279,7 +299,7 @@ test("synthetic proof provisioning rejects non-.test identities, non-synthetic n
   await expect(
     t.mutation(
       internal.neetocalSyntheticProof.provisionSyntheticCancelProof,
-      { ...validArgs, bookingSid: hostedSid }
+      validArgs
     )
   ).rejects.toThrow("hostless synthetic cancel event");
 

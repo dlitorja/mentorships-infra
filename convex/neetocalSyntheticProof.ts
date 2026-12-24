@@ -22,6 +22,7 @@ import { parseNeetoCalWebhookPayload } from "./lib/neetocalWebhook";
  *   vendor APIs; never deletes rows.
  */
 
+const APPROVED_SYNTHETIC_BOOKING_SID = "8wqtujz";
 const SYNTHETIC_BOOKING_SID_PATTERN = /^[A-Za-z0-9_-]{3,64}$/;
 const SYNTHETIC_EMAIL_PATTERN =
   /^[a-z0-9][a-z0-9._%+-]*@[a-z0-9.-]+\.test$/;
@@ -74,6 +75,11 @@ export const provisionSyntheticCancelProof = internalMutation({
     const bookingSid = args.bookingSid.trim();
     if (!SYNTHETIC_BOOKING_SID_PATTERN.test(bookingSid)) {
       throw new Error("bookingSid must be a synthetic-safe identifier");
+    }
+    if (bookingSid !== APPROVED_SYNTHETIC_BOOKING_SID) {
+      throw new Error(
+        "bookingSid is not the approved synthetic staging proof booking"
+      );
     }
 
     const instructorName = args.instructorName.trim();
