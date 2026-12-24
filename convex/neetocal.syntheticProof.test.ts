@@ -82,7 +82,7 @@ type ProofCounts = {
 async function counts(
   t: ReturnType<typeof convexTest>
 ): Promise<ProofCounts> {
-  return await t.run(async (ctx) => ({
+  return await t.run(async (ctx): Promise<ProofCounts> => ({
     sessions: (await ctx.db.query("sessions").collect()).length,
     instructors: (await ctx.db.query("instructors").collect()).length,
     bookings: (await ctx.db.query("bookings").collect()).length,
@@ -133,8 +133,8 @@ test("synthetic proof provisioning maps a hostless cancel event to one synthetic
   });
   expect(result.processed.mappingSessionId).toBe(result.sessionId);
 
-  const instructor: Doc<"instructors"> | null = await t.run((ctx) =>
-    ctx.db.get(result.instructorId)
+  const instructor: Doc<"instructors"> | null = await t.run(
+    (ctx): Promise<Doc<"instructors"> | null> => ctx.db.get(result.instructorId)
   );
   expect(instructor).toMatchObject({
     name: INSTRUCTOR_NAME,
@@ -145,8 +145,8 @@ test("synthetic proof provisioning maps a hostless cancel event to one synthetic
   });
   expect(instructor?.deletedAt).toBeUndefined();
 
-  const session: Doc<"sessions"> | null = await t.run((ctx) =>
-    ctx.db.get(result.sessionId)
+  const session: Doc<"sessions"> | null = await t.run(
+    (ctx): Promise<Doc<"sessions"> | null> => ctx.db.get(result.sessionId)
   );
   expect(session).toMatchObject({
     instructorId: result.instructorId,
@@ -159,8 +159,9 @@ test("synthetic proof provisioning maps a hostless cancel event to one synthetic
   });
   expect(session?.notes).toContain("Synthetic staging-only NeetoCal mapped-proof fixture");
 
-  const row: Doc<"neetocalWebhookEvents"> | null = await t.run((ctx) =>
-    ctx.db.get(eventId)
+  const row: Doc<"neetocalWebhookEvents"> | null = await t.run(
+    (ctx): Promise<Doc<"neetocalWebhookEvents"> | null> =>
+      ctx.db.get(eventId)
   );
   expect(row).toMatchObject({
     type: "cancel",
@@ -210,7 +211,14 @@ test("synthetic proof provisioning maps a hostless cancel event to one synthetic
     quarantineReasonCode: null,
     error: null,
   });
-  expect((await t.run((ctx) => ctx.db.get(eventId)))?.mappedAt).toBe(mappedAt);
+  expect(
+    (
+      await t.run(
+        (ctx): Promise<Doc<"neetocalWebhookEvents"> | null> =>
+          ctx.db.get(eventId)
+      )
+    )?.mappedAt
+  ).toBe(mappedAt);
   expect(await counts(t)).toEqual({
     sessions: 1,
     instructors: 1,

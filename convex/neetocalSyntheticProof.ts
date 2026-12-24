@@ -105,13 +105,13 @@ export const provisionSyntheticCancelProof = internalMutation({
       .collect();
     const cancelEvents = events
       .filter(
-        (event) =>
+        (event): boolean =>
           event.type === "cancel" &&
           event.signatureValid === true &&
           typeof event.rawPayload === "string" &&
           event.rawPayload.length > 0
       )
-      .sort((a, b) => b.receivedAt - a.receivedAt);
+      .sort((a, b): number => b.receivedAt - a.receivedAt);
 
     let target:
       | (typeof cancelEvents)[number]
