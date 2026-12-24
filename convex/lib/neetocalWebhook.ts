@@ -156,13 +156,36 @@ function parseHosts(value: unknown): {
   if (!Array.isArray(value)) {
     return { ok: false, hasHostsField: true, hosts: [] };
   }
+  if (value.length === 0) {
+    return { ok: true, hasHostsField: true, hosts: [] };
+  }
+
   const hosts: string[] = [];
+  if (value.every((item) => typeof item === "string")) {
+    for (const item of value) {
+      const trimmed = item.trim();
+      if (trimmed) hosts.push(normalizeEmail(trimmed));
+    }
+    return {
+      ok: true,
+      hasHostsField: true,
+      hosts: Array.from(new Set(hosts)),
+    };
+  }
+
   for (const item of value) {
-    if (typeof item !== "string") {
+    const host = asRecord(item);
+    if (!host) {
       return { ok: false, hasHostsField: true, hosts: [] };
     }
-    const trimmed = item.trim();
-    if (trimmed) hosts.push(normalizeEmail(trimmed));
+    const email = readNonEmptyString(host.email);
+    if (!email) {
+      return { ok: false, hasHostsField: true, hosts: [] };
+    }
+    if (host.name !== undefined && typeof host.name !== "string") {
+      return { ok: false, hasHostsField: true, hosts: [] };
+    }
+    hosts.push(normalizeEmail(email));
   }
   return {
     ok: true,
