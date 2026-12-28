@@ -7,28 +7,44 @@ function readRepoFile(relativePath: string): string {
 }
 
 describe("recording-health Trigger task declaration safety", () => {
-  const files = [
-    "src/trigger/recording-health-check.ts",
-    "src/trigger/recording-health-sweep.ts",
-    "src/trigger/recording-health-digest.ts",
-  ];
+  const sweepFile = "src/trigger/recording-health-sweep.ts";
+  const digestFile = "src/trigger/recording-health-digest.ts";
+  const checkFile = "src/trigger/recording-health-check.ts";
 
-  it("declares plain tasks only: no schedules.task, no live cron, no Schedule API call", () => {
-    for (const file of files) {
+  it("keeps the per-recording check as a manual-only plain task with no cron or Schedule API call", () => {
+    const check = readRepoFile(checkFile);
+    expect(check).toMatch(/export const recordingHealthCheck = task\(/);
+    expect(check).not.toMatch(/schedules\.task\s*\(/);
+    expect(check).not.toMatch(/^\s*cron\s*:/m);
+    expect(check).not.toMatch(/schedules\.create\s*\(/);
+    expect(check).toContain('from "@trigger.dev/sdk"');
+  });
+
+  it("declares the three orchestration tasks schedulable via schedules.task without declarative cron or runtime schedule creation", () => {
+    for (const file of [sweepFile, digestFile]) {
       const source = readRepoFile(file);
-      expect(source, file).not.toMatch(/schedules\.task\s*\(/);
+      expect(source, file).toContain('from "@trigger.dev/sdk"');
+      expect(source, file).toMatch(
+        /^export const \w+ = schedules\.task\s*\(\s*\{/m
+      );
       expect(source, file).not.toMatch(/^\s*cron\s*:/m);
       expect(source, file).not.toMatch(/schedules\.create\s*\(/);
       expect(source, file).not.toMatch(/schedule\s*created\s*:\s*true/i);
-      expect(source, file).toContain('from "@trigger.dev/sdk"');
     }
-    const sweep = readRepoFile("src/trigger/recording-health-sweep.ts");
+    const sweep = readRepoFile(sweepFile);
+    expect(
+      sweep.match(/^export const \w+ = schedules\.task\s*\(\s*\{/gm)
+    ).toHaveLength(2);
     expect(sweep).toContain('id: "recording-health-new-sweep"');
     expect(sweep).toContain('id: "recording-health-daily-catchup"');
     expect(sweep).toContain("scheduleCreated: false");
     expect(sweep).toContain("concurrency: recordingHealthSweepLimit");
     expect(sweep).toContain("recordingHealthSweepSelection");
-    const digest = readRepoFile("src/trigger/recording-health-digest.ts");
+    expect(sweep).toContain("normalizeRecordingHealthSweepTaskPayload");
+    const digest = readRepoFile(digestFile);
+    expect(digest).toContain(
+      'export const recordingHealthDigest = schedules.task({'
+    );
     expect(digest).toContain('id: "recording-health-digest"');
     expect(digest).toContain("shouldRetryRecordingHealthDigestDelivery");
   });
