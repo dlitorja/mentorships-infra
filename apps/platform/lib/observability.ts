@@ -116,7 +116,7 @@ export function errorToContext(error: unknown): Record<string, JsonValue> {
       // Stack can contain paths; keep it, but redact and truncate to avoid huge payloads.
       errorStack:
         typeof error.stack === "string"
-          ? redactLogString(error.stack.slice(0, 4000))
+          ? redactLogString(error.stack, 4000)
           : null,
       ...errorProperties(error),
     };

@@ -144,5 +144,15 @@ describe("platform observability PII redaction", () => {
     expect(sanitizeLogContext({ orderId: "orders_1" })).toEqual({
       orderId: "orders_1",
     });
+    const safeOps = sanitizeLogContext({
+      emailSent: true,
+      emailDomain: "example.com",
+      emailAddress: SYNTHETIC_EMAIL,
+    });
+    expect(safeOps).toEqual({
+      emailSent: true,
+      emailDomain: "example.com",
+      emailAddress: "[email]",
+    });
   });
 });

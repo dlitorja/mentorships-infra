@@ -21,8 +21,12 @@ export const MAX_LOG_ARRAY_ITEMS = 50;
 /** Existing safe pattern used by ops-alerts for scrubbing mailbox addresses. */
 export const EMAIL_IN_TEXT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
-const DROPPED_LOG_KEY =
-  /(token|secret|password|authorization|cookie|api[-_]?key|credential|studentEmail|buyerEmail|memberEmail|email|purchase[-_]?id)/i;
+// Secret keys keep substring matching for defense in depth; buyer PII keys are
+// matched exactly so benign operational keys such as emailSent/emailDomain stay.
+const SENSITIVE_LOG_KEY =
+  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
+const BUYER_PII_LOG_KEY =
+  /^(?:studentEmail|buyerEmail|memberEmail|email|purchase[-_]?id)$/i;
 
 export type RedactedLogValue =
   | null
@@ -33,7 +37,7 @@ export type RedactedLogValue =
   | { [key: string]: RedactedLogValue };
 
 export function isDroppedLogKey(key: string): boolean {
-  return DROPPED_LOG_KEY.test(key);
+  return SENSITIVE_LOG_KEY.test(key) || BUYER_PII_LOG_KEY.test(key);
 }
 
 export function redactLogString(
