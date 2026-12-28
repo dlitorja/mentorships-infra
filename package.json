@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit --skipLibCheck",
     "check": "pnpm run lint && pnpm run typecheck",
     "check:ci": "pnpm run lint && pnpm run typecheck && pnpm run build",
-    "postinstall": "node scripts/convex-codegen-or-skip.js",
+    "codegen:convex": "node scripts/convex-codegen-or-skip.js --allow",
     "prepare": "husky",
     "test": "playwright test --config apps/web/playwright.config.mts",
     "test:ui": "playwright test --ui --config apps/web/playwright.config.mts",

@@ -1,6 +1,6 @@
 # Mentorship Platform Web App
 
-Note: Convex codegen runs in Vercel builds via postinstall. Ensure `CONVEX_DEPLOY_KEY` and `CONVEX_DEPLOYMENT` are set for Preview and Production environments.
+Note: Convex codegen is not run by postinstall or Vercel installs; the committed `convex/_generated/` tree is used by default and is refreshed only by the trusted main-only CI codegen step (or explicitly via `pnpm run codegen:convex` with the required opt-in).
 
 Next.js App Router application for the mentorship platform.
 
