@@ -3,7 +3,10 @@ import {
   triggerRecordingHealthDigestRun,
   type RecordingHealthDigestRunResponse,
 } from "./lib/recording-health-convex-client";
-import { RECORDING_HEALTH_CHECK_RETRY } from "./lib/recording-health-scheduling";
+import {
+  RECORDING_HEALTH_CHECK_RETRY,
+  shouldRetryRecordingHealthDigestDelivery,
+} from "./lib/recording-health-scheduling";
 
 /**
  * Tech Queue #52 — ops-only digest task (manual/scheduled-ready definition;
@@ -37,6 +40,11 @@ export const recordingHealthDigest = task({
       hardFailuresSent: result.hardFailures.sent,
       hardFailuresHeldDuringShadow: result.hardFailures.heldDuringShadow,
     });
+    if (shouldRetryRecordingHealthDigestDelivery(result)) {
+      throw new Error(
+        `Recording health digest delivery failed (${result.digest.deliveryError ?? "unknown"}); retrying`
+      );
+    }
     return result;
   },
 });
