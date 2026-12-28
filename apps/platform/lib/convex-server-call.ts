@@ -32,12 +32,21 @@
  */
 export class ConvexServerCallError extends Error {
   readonly status: number;
+  readonly retryAfter?: number;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, retryAfter?: number) {
     super(message);
     this.name = "ConvexServerCallError";
     this.status = status;
+    this.retryAfter = retryAfter;
   }
+}
+
+function parseRetryAfterSeconds(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
+  return Math.ceil(parsed);
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -128,7 +137,10 @@ export async function convexServerCall<T>(
     const safeText = text.length > 500 ? `${text.slice(0, 500)}…` : text;
     throw new ConvexServerCallError(
       `Convex HTTP ${response.status} at ${path}: ${safeText}`,
-      response.status
+      response.status,
+      response.status === 429
+        ? parseRetryAfterSeconds(response.headers.get("retry-after"))
+        : undefined
     );
   }
 

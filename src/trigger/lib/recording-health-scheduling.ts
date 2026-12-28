@@ -421,10 +421,12 @@ function isInfrastructureFailureCheck(
       return /range request failed/i.test(reason);
     case "temp_copy_download":
       return (
-        /temporary copy download failed/i.test(reason) &&
-        /(?:timed out|HTTP 5\d\d|network|fetch failed|ECONN|ETIMEDOUT)/i.test(
-          reason
-        )
+        /createTempDir failed/i.test(reason) ||
+        (/temporary copy download failed/i.test(reason) &&
+          (/(?:timed out|HTTP 5\d\d|network|fetch failed|ECONN|ETIMEDOUT)/i.test(
+            reason
+          ) ||
+            TRANSIENT_TOOL_ERROR_PATTERN.test(reason)))
       );
     case "ffprobe_container":
       // Broken/corrupt media (e.g. "moov atom not found") is a content
@@ -467,6 +469,29 @@ export function shouldRetryRecordingHealthResult(input: {
   }
   if (input.attemptNumber >= input.maxAttempts) return false;
   return input.result.checks.some(isInfrastructureFailureCheck);
+}
+
+/**
+ * Retry the digest task only for transient delivery failures. Missing webhook
+ * configuration, disabled/skipped runs, deduped sends, and non-retryable HTTP
+ * responses finish without retrying; successful sends keep their daily dedupe.
+ */
+export function shouldRetryRecordingHealthDigestDelivery(input: {
+  digest: {
+    attempted: boolean;
+    delivered: boolean;
+    deliveryError?: string;
+  };
+}): boolean {
+  if (!input.digest.attempted || input.digest.delivered) return false;
+  const error = input.digest.deliveryError ?? "";
+  return (
+    error === "" ||
+    error === "timeout" ||
+    error === "network_error" ||
+    error === "http_429" ||
+    /^http_5\d\d$/.test(error)
+  );
 }
 
 /**
@@ -679,6 +704,10 @@ export type RecordingHealthSweepDeps = {
   ) => Promise<{ inserted: boolean; id?: string }>;
   deploymentVersion?: string;
   log?: HealthLogger;
+  /** Stable selection preserved across retries of the same sweep task run. */
+  resumeKeyHashes?: readonly string[];
+  /** Persist the selected key hashes before processing so retries stay bounded. */
+  onSelectionPlanned?: (recordingKeyHashes: string[]) => Promise<void> | void;
 };
 
 export type SafeRecordingHealthCandidateSummary = {
@@ -782,9 +811,18 @@ export async function runRecordingHealthSweep(
   const day = utcDayForRecordingHealth(deps.now);
   const candidateResponse = await deps.fetchCandidates({ now: deps.now });
   const dayContext = await deps.fetchDayContext({ now: deps.now });
+  const resumeSet =
+    deps.resumeKeyHashes && deps.resumeKeyHashes.length > 0
+      ? new Set(deps.resumeKeyHashes)
+      : null;
+  const plannedCandidates = resumeSet
+    ? candidateResponse.candidates.filter((candidate) =>
+        resumeSet.has(candidate.recordingKeyHash)
+      )
+    : candidateResponse.candidates;
   const plan = planRecordingHealthSweep({
     path: deps.path,
-    candidates: candidateResponse.candidates,
+    candidates: plannedCandidates,
     now: deps.now,
     dailyCheckCount: dayContext.dailyCheckCount,
     existingIdempotencyKeys: dayContext.checkedIdempotencyKeys,
@@ -857,6 +895,12 @@ export async function runRecordingHealthSweep(
       dailyCapReached: plan.dailyCapReached,
     });
     return summary;
+  }
+
+  if (plan.selected.length > 0) {
+    await deps.onSelectionPlanned?.(
+      plan.selected.map((candidate) => candidate.recordingKeyHash)
+    );
   }
 
   let processedCount = 0;

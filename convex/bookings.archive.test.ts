@@ -1,11 +1,19 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
+import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { Id } from "./_generated/dataModel";
 
 const modules = import.meta.glob("./**/*.ts");
+
+function withRateLimiter(
+  t: ReturnType<typeof convexTest>,
+): ReturnType<typeof convexTest> {
+  rateLimiterTest.register(t);
+  return t;
+}
 
 /**
  * Test fixture helpers for the bookings.ts archive-gating
@@ -81,7 +89,7 @@ test("bookings.createPending accepts a student with no workspace pair at all", a
   // must not fire (no pair exists).
   const STUDENT = "user_student_no_pair";
   const INSTRUCTOR_USER = "user_instructor_1";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-no-pair@example.test",
@@ -102,7 +110,7 @@ test("bookings.createPending accepts a student with no workspace pair at all", a
 test("bookings.createPending accepts a student with an active mentorship workspace pair", async () => {
   const STUDENT = "user_student_active";
   const INSTRUCTOR_USER = "user_instructor_2";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-active@example.test",
@@ -130,7 +138,7 @@ test("bookings.createPending rejects a student whose ONLY mentorship pair is arc
   // the same promise.
   const STUDENT = "user_student_archived";
   const INSTRUCTOR_USER = "user_instructor_3";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-archived@example.test",
@@ -156,7 +164,7 @@ test("bookings.createPending rejects a student whose only pair is ended (endedAt
   // unbookable from the student's calendar.
   const STUDENT = "user_student_ended";
   const INSTRUCTOR_USER = "user_instructor_4";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-ended@example.test",
@@ -182,7 +190,7 @@ test("bookings.createPending accepts when student has 1 active + 1 archived pair
   // non-ended pair exists, the student can still book.
   const STUDENT = "user_student_mixed";
   const INSTRUCTOR_USER = "user_instructor_5";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-mixed@example.test",
@@ -216,7 +224,7 @@ test("bookings.createPending accepts a caller with an archived pair when they ha
   // even when the relationship is archived. We exercise the
   // instructor-bypass path here.
   const INSTRUCTOR_USER = "user_instructor_callable";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   await t.run(async (ctx) => {
     await ctx.db.insert("users", {
       userId: INSTRUCTOR_USER,
@@ -277,7 +285,7 @@ test("bookings.createPending rejects when caller has NO users row but owns an ar
   // (admin / support / instructor). After the fix, this case rejects.
   const STUDENT_CLERK = "user_student_no_profile";
   const INSTRUCTOR_USER = "user_instructor_no_profile";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await t.run(async (ctx) => {
     // Seed the instructor row only — no `users` row for the student.
     const instructorId = await ctx.db.insert("instructors", {
@@ -316,7 +324,7 @@ test("bookings.createPending rejects when caller has a users row with UNSET role
   // absence of `role` must not be treated as "not a student".
   const STUDENT_CLERK = "user_student_unset_role";
   const INSTRUCTOR_USER = "user_instructor_unset_role";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await t.run(async (ctx) => {
     // The role field on `users` is optional per the schema. Insert a
     // row whose role is explicitly absent so the cast-heuristic of the
@@ -363,7 +371,7 @@ test("bookings.createPending accepts an admin caller with an archived pair (admi
   // an "admin" user can still book against an archived relationship.
   const ADMIN_CLERK = "user_admin_archived";
   const INSTRUCTOR_USER = "user_instructor_admin";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await t.run(async (ctx) => {
     await ctx.db.insert("users", {
       userId: ADMIN_CLERK,
@@ -416,7 +424,7 @@ test("bookings.createPending idempotent RETRY after caller archives their only w
   // the retry resolves it cleanly.
   const STUDENT = "user_student_archive_after_book";
   const INSTRUCTOR_USER = "user_instructor_archive_after_book";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-archive-after@example.test",
@@ -462,7 +470,7 @@ test("bookings.createPending FRESH (no previous) booking after caller archives t
   // guard for genuinely fresh creation.
   const STUDENT = "user_student_fresh_after_archive";
   const INSTRUCTOR_USER = "user_instructor_fresh_after_archive";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-fresh-after@example.test",
@@ -490,7 +498,7 @@ test("bookings.createPending throws a typed ConvexError with WORKSPACE_ARCHIVED_
   // the routes can detect and return a 409 with the friendly copy.
   const STUDENT = "user_student_archived_r7";
   const INSTRUCTOR_USER = "user_instructor_archived_r7";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "student-r7@example.test",
@@ -524,7 +532,7 @@ test("bookings.createPending throws a typed ConvexError with WORKSPACE_ARCHIVED_
 test("bookings.createPending: archived-only pair surfaces WORKSPACE_ARCHIVED_FOR_BOOKING (round-8)", async () => {
   const STUDENT = "user_student_r8_archived";
   const INSTRUCTOR_USER = "user_instructor_r8_archived";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "r8-archived@example.test",
@@ -554,7 +562,7 @@ test("bookings.createPending: archived-only pair surfaces WORKSPACE_ARCHIVED_FOR
 test("bookings.createPending: ended-only pair surfaces WORKSPACE_ENDED_FOR_BOOKING (round-8)", async () => {
   const STUDENT = "user_student_r8_ended";
   const INSTRUCTOR_USER = "user_instructor_r8_ended";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "r8-ended@example.test",
@@ -584,7 +592,7 @@ test("bookings.createPending: ended-only pair surfaces WORKSPACE_ENDED_FOR_BOOKI
 test("bookings.createPending: archived AND ended pair surfaces WORKSPACE_ARCHIVED_AND_ENDED_FOR_BOOKING (round-8)", async () => {
   const STUDENT = "user_student_r8_both";
   const INSTRUCTOR_USER = "user_instructor_r8_both";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "r8-both@example.test",
@@ -618,7 +626,7 @@ test("bookings.createPending: 1 active + 1 archived pair still allows the bookin
   // because `hasActivePair` is true. Behaviour unchanged.
   const STUDENT = "user_student_r8_mixed";
   const INSTRUCTOR_USER = "user_instructor_r8_mixed";
-  const t = convexTest(schema, modules);
+  const t = withRateLimiter(convexTest(schema, modules));
   const { instructorId } = await seedStudentInstructor(t, {
     studentUserId: STUDENT,
     studentEmail: "r8-mixed@example.test",

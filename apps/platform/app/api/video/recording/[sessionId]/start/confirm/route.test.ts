@@ -3,6 +3,10 @@ import { ConvexError } from "convex/values";
 import { POST } from "./route";
 import { makeRequest } from "tests/unit/api-route-utils";
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: async () => true,
+}));
+
 vi.mock("@clerk/nextjs/server", () => ({
   auth: vi.fn(),
 }));

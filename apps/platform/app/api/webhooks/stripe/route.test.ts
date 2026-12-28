@@ -119,6 +119,15 @@ describe("POST /api/webhooks/stripe", () => {
       "/webhook-events/mark",
       expect.objectContaining({ id: "log_1", status: "processed" })
     );
+    expect(mockReportInfo).toHaveBeenCalledWith({
+      source: "webhooks/stripe",
+      message:
+        "Sent checkout.session.completed event to Inngest for order orders_1",
+      context: { orderId: "orders_1", sessionId: "cs_test_1" },
+    });
+    expect(JSON.stringify(mockReportInfo.mock.calls)).not.toContain(
+      "buyer@example.com"
+    );
   });
 
   it("keeps delivering when the event ledger is unavailable", async () => {

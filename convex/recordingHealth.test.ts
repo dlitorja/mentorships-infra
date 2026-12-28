@@ -208,7 +208,7 @@ async function seedRolloutState(
   });
 }
 
-function makeFetchMock() {
+function makeFetchMock(): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   return fetchMock;
@@ -1187,6 +1187,77 @@ describe("ops-only digest + 7-day digest-only shadow + Discord hard-failure gati
       )
     );
     expect(hardRows).toHaveLength(30);
+  });
+
+  test("retries of failed hard-failure alerts consume current hour slots and cap excess", async () => {
+    const t = convexTest(schema, modules);
+    const fixedNow = Date.UTC(2026, 11, 20, 12, 0, 0);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 9; index += 1) {
+        await ctx.db.insert("opsAlerts", {
+          severity: "critical",
+          event: "recording_health.hard_failure",
+          dedupeKey: `recent:${index}`,
+          message: "recent hard failure",
+          delivered: true,
+          createdAt: fixedNow - 10 * 60 * 1000,
+        });
+      }
+      for (const dedupeKey of ["old-a", "old-b"]) {
+        await ctx.db.insert("opsAlerts", {
+          severity: "critical",
+          event: "recording_health.hard_failure",
+          dedupeKey,
+          message: "old failed hard failure",
+          delivered: false,
+          createdAt: fixedNow - 2 * HOUR,
+        });
+      }
+    });
+    const first = await t.mutation(
+      internal.recordingHealthDigest.reserveRecordingHealthHardFailureAlert,
+      {
+        now: fixedNow,
+        dedupeKey: "old-a",
+        message: "retry old-a",
+        dedupeWindowMs: DAY,
+      }
+    );
+    expect(first).toMatchObject({
+      recorded: true,
+      capped: false,
+      slotAdded: true,
+      alertId: expect.any(String),
+    });
+    const second = await t.mutation(
+      internal.recordingHealthDigest.reserveRecordingHealthHardFailureAlert,
+      {
+        now: fixedNow,
+        dedupeKey: "old-b",
+        message: "retry old-b",
+        dedupeWindowMs: DAY,
+      }
+    );
+    expect(second).toMatchObject({
+      recorded: false,
+      capped: true,
+      slotAdded: false,
+    });
+    const hardRows = await t.run(async (ctx) =>
+      (await ctx.db.query("opsAlerts").collect()).filter(
+        (row) => row.event === "recording_health.hard_failure"
+      )
+    );
+    expect(hardRows).toHaveLength(12);
+    const oldA = hardRows.find(
+      (row) => row.dedupeKey === "old-a" && row.createdAt < fixedNow
+    );
+    expect(oldA?.resolvedAt).toBe(fixedNow);
+    const retryA = hardRows.find(
+      (row) => row.dedupeKey === "old-a" && row.createdAt === fixedNow
+    );
+    expect(retryA?.deliveryClaimedAt).toBe(fixedNow);
+    expect(retryA?.delivered).toBe(false);
   });
 
   test("hard-failure alert slots are reserved atomically across overlapping callers", async () => {

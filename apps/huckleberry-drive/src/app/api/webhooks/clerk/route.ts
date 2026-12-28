@@ -3,6 +3,66 @@ import { verifyWebhook } from "@clerk/nextjs/webhooks";
 import type { WebhookEvent } from "@clerk/nextjs/webhooks";
 import { fetchAction } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
+import { convexServerCall } from "@/lib/convex-server-call";
+import { revokeClerkUserAccess } from "@/lib/clerk-revocation";
+
+type ApplyClerkUserDeletedResult = {
+  receiptKey: string;
+  status: "completed" | "needs_operator_reconciliation" | "failed" | "processing";
+  noOp: boolean;
+  needsRevocation: boolean;
+  revocationTarget: {
+    clerkUserId: string;
+    emails: string[];
+    invitationIds: string[];
+  } | null;
+};
+
+function parseApplyClerkUserDeletedResult(
+  value: unknown
+): ApplyClerkUserDeletedResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid response from /internal/clerk-user-deleted");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.receiptKey !== "string" ||
+    typeof record.noOp !== "boolean" ||
+    typeof record.needsRevocation !== "boolean" ||
+    !["completed", "needs_operator_reconciliation", "failed", "processing"].includes(
+      String(record.status)
+    )
+  ) {
+    throw new Error("Invalid response from /internal/clerk-user-deleted");
+  }
+  if (record.revocationTarget !== null) {
+    if (
+      !record.revocationTarget ||
+      typeof record.revocationTarget !== "object" ||
+      Array.isArray(record.revocationTarget)
+    ) {
+      throw new Error("Invalid response from /internal/clerk-user-deleted");
+    }
+    const target = record.revocationTarget as Record<string, unknown>;
+    if (
+      typeof target.clerkUserId !== "string" ||
+      !Array.isArray(target.emails) ||
+      !target.emails.every((email) => typeof email === "string") ||
+      !Array.isArray(target.invitationIds) ||
+      !target.invitationIds.every((id) => typeof id === "string")
+    ) {
+      throw new Error("Invalid response from /internal/clerk-user-deleted");
+    }
+  }
+  return record as unknown as ApplyClerkUserDeletedResult;
+}
+
+function parseRevocationAck(value: unknown): { ok?: boolean } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid response from /internal/clerk-user-deleted/revocation-result");
+  }
+  return value as { ok?: boolean };
+}
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   console.log("[webhook/clerk] Received POST request");
@@ -29,6 +89,95 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       { error: "Webhook verification failed" },
       { status: 400 }
     );
+  }
+
+  if (evt.type === "user.deleted") {
+    const eventData = evt.data as { id?: string };
+    const userId = eventData.id;
+    if (!userId || typeof userId !== "string") {
+      return NextResponse.json(
+        { error: "Missing user id in user.deleted event" },
+        { status: 400 }
+      );
+    }
+    const rawSvixId = req.headers.get("svix-id")?.trim();
+    const svixId =
+      rawSvixId && /^[A-Za-z0-9_.:-]{1,200}$/.test(rawSvixId)
+        ? rawSvixId
+        : undefined;
+    const eventId = svixId ?? `clerk-user-deleted:${userId}`;
+
+    try {
+      const applied = await convexServerCall<ApplyClerkUserDeletedResult>(
+        "/internal/clerk-user-deleted",
+        {
+          clerkUserId: userId,
+          eventId,
+          occurredAt: Date.now(),
+          source: "drive_clerk_webhook",
+        },
+        parseApplyClerkUserDeletedResult
+      );
+      if (applied.status === "failed") {
+        throw new Error("Clerk deletion receipt is in failed state");
+      }
+
+      if (applied.needsRevocation && applied.revocationTarget) {
+        const revocation = await revokeClerkUserAccess(
+          applied.revocationTarget
+        );
+        const ok = revocation.errorCodes.length === 0;
+        const recorded = await convexServerCall<{ ok?: boolean }>(
+          "/internal/clerk-user-deleted/revocation-result",
+          {
+            clerkUserId: userId,
+            success: ok,
+            sessionsRevoked: revocation.sessionsRevoked,
+            invitationsRevoked: revocation.invitationsRevoked,
+            ...(ok
+              ? {}
+              : {
+                  error: `Clerk revocation incomplete: ${revocation.errorCodes
+                    .slice(0, 5)
+                    .join(",")}`,
+                }),
+          },
+          parseRevocationAck
+        );
+        if (recorded?.ok !== true) {
+          throw new Error("Convex did not acknowledge Clerk revocation result");
+        }
+        if (!ok) {
+          return NextResponse.json(
+            { error: "Clerk revocation incomplete" },
+            { status: 500 }
+          );
+        }
+      }
+
+      if (applied.status === "needs_operator_reconciliation") {
+        console.error(
+          "[webhook/clerk] user.deleted needs operator reconciliation:",
+          applied.receiptKey
+        );
+        return NextResponse.json({
+          success: true,
+          status: applied.status,
+        });
+      }
+
+      return NextResponse.json({
+        success: true,
+        status: applied.status,
+        noOp: applied.noOp,
+      });
+    } catch (err) {
+      console.error("[webhook/clerk] user.deleted processing failed:", err);
+      return NextResponse.json(
+        { error: "Webhook processing failed" },
+        { status: 500 }
+      );
+    }
   }
 
   if (evt.type !== "user.created") {
@@ -81,6 +230,18 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       if (result.reason === "no_pending_invitation") {
         console.warn("Invitation acceptance failed (non-critical):", result.reason);
         return NextResponse.json({ success: true, message: "No matching invitation found" });
+      }
+      if (result.reason === "deleted_account") {
+        return NextResponse.json(
+          { error: "Cannot accept invitation for a deleted account" },
+          { status: 409 }
+        );
+      }
+      if (result.reason === "invitation_not_pending") {
+        return NextResponse.json({
+          success: true,
+          message: "Invitation is no longer pending",
+        });
       }
       console.error("Invitation acceptance failed with unexpected reason:", result.reason);
       return NextResponse.json(

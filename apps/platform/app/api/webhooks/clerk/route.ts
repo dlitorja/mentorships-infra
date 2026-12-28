@@ -240,13 +240,42 @@ export async function POST(req: NextRequest) {
     }
 
     if (eventType === "user.deleted") {
-      const eventData = evt.data as { id: string };
+      const eventData = evt.data as {
+        id: string;
+        created_at?: number;
+        timestamp?: number;
+      };
       const userId = eventData.id;
+      if (!userId || typeof userId !== "string") {
+        return NextResponse.json(
+          { error: "Missing user id in user.deleted event" },
+          { status: 400 }
+        );
+      }
+
+      // Prefer the verified Svix delivery id as the idempotency key; fall back
+      // to a deterministic per-user key so retries/replays still collapse.
+      const rawSvixId = req.headers.get("svix-id")?.trim();
+      const svixId =
+        rawSvixId && /^[A-Za-z0-9_.:-]{1,200}$/.test(rawSvixId)
+          ? rawSvixId
+          : undefined;
+      const eventId = svixId ?? `clerk-user-deleted:${userId}`;
+      const occurredAt =
+        typeof eventData.created_at === "number"
+          ? eventData.created_at
+          : typeof eventData.timestamp === "number"
+            ? eventData.timestamp
+            : Date.now();
 
       await inngest.send({
+        id: eventId,
         name: "clerk/user.deleted",
         data: {
           userId,
+          clerkUserId: userId,
+          eventId,
+          occurredAt,
         },
       });
 

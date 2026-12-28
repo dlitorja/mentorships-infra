@@ -31,6 +31,9 @@ vi.mock("@/convex/_generated/api", () => ({
     admin: {
       getMyRole: "admin.getMyRole",
     },
+    users: {
+      getActiveUserGate: "users.getActiveUserGate",
+    },
   },
 }));
 
@@ -99,11 +102,36 @@ function setClerkApiThrow(err: unknown) {
   });
 }
 
+let gateActive = true;
+let instructorResponse: unknown = null;
+let instructorError: unknown = null;
+let myRoleResponse: unknown = null;
+let myRoleError: unknown = null;
+
 beforeEach(() => {
   mockAuth.mockReset();
   mockClerkClient.mockReset();
   mockFetchQuery.mockReset();
   mockReportError.mockReset();
+  gateActive = true;
+  instructorResponse = null;
+  instructorError = null;
+  myRoleResponse = null;
+  myRoleError = null;
+  mockFetchQuery.mockImplementation((fn: unknown) => {
+    if (fn === "users.getActiveUserGate") {
+      return Promise.resolve({ active: gateActive });
+    }
+    if (fn === "instructors.getCurrentInstructor") {
+      if (instructorError) return Promise.reject(instructorError);
+      return Promise.resolve(instructorResponse);
+    }
+    if (fn === "admin.getMyRole") {
+      if (myRoleError) return Promise.reject(myRoleError);
+      return Promise.resolve(myRoleResponse);
+    }
+    return Promise.resolve(null);
+  });
 });
 
 describe("getConvexAuthToken", () => {
@@ -220,7 +248,11 @@ describe("requireRole — happy path (no Clerk API call)", () => {
     const result = await requireRole("instructor");
     expect(result).toEqual({ id: "user_a", role: "instructor" });
     expect(mockClerkClient).not.toHaveBeenCalled();
-    expect(mockFetchQuery).not.toHaveBeenCalled();
+    expect(mockFetchQuery).toHaveBeenCalledWith(
+      "users.getActiveUserGate",
+      {},
+      expect.objectContaining({ token: "convex-test-token" }),
+    );
   });
 
   it("returns admin when JWT already asserts admin", async () => {
@@ -249,11 +281,11 @@ describe("requireRole('instructor') — DB fallback (HUC-47)", () => {
     async ({ jwtRole }) => {
       setAuth({ userId: "user_a", publicMetadataRole: jwtRole });
       setClerkUser({});
-      mockFetchQuery.mockResolvedValue({
+      instructorResponse = {
         _id: "instructor_1",
         userId: "user_a",
         deletedAt: undefined,
-      });
+      };
       const result = await requireRole("instructor");
       expect(result).toEqual({ id: "user_a", role: "instructor" });
       // Lock down the call shape: getCurrentInstructor is identity-scoped
@@ -271,11 +303,11 @@ describe("requireRole('instructor') — DB fallback (HUC-47)", () => {
   it("throws ForbiddenError when DB row belongs to a different user (identity drift)", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({});
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_b",
       deletedAt: undefined,
-    });
+    };
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -284,11 +316,11 @@ describe("requireRole('instructor') — DB fallback (HUC-47)", () => {
   it("throws ForbiddenError when the instructor row is soft-deleted", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({});
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: 1700000000000,
-    });
+    };
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -297,7 +329,7 @@ describe("requireRole('instructor') — DB fallback (HUC-47)", () => {
   it("throws ForbiddenError when no instructor row exists", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({});
-    mockFetchQuery.mockResolvedValue(null);
+    instructorResponse = null;
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -306,7 +338,7 @@ describe("requireRole('instructor') — DB fallback (HUC-47)", () => {
   it("throws ForbiddenError when Convex DB lookup fails (catch swallows, fallback denies)", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({});
-    mockFetchQuery.mockRejectedValue(new Error("convex down"));
+    instructorError = new Error("convex down");
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -327,11 +359,11 @@ describe("requireRole('instructor') — explicit demotion respected", () => {
   it("throws ForbiddenError when Clerk API has role: 'student' even with active DB row", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({ role: "student" });
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: undefined,
-    });
+    };
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -340,11 +372,11 @@ describe("requireRole('instructor') — explicit demotion respected", () => {
   it("throws ForbiddenError when Clerk API has role: 'support' even with active DB row", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({ role: "support" });
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: undefined,
-    });
+    };
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -353,11 +385,11 @@ describe("requireRole('instructor') — explicit demotion respected", () => {
   it("throws ForbiddenError when JWT already says 'student' AND Clerk API says 'student' (no DB fallback)", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: "student" });
     setClerkUser({ role: "student" });
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: undefined,
-    });
+    };
     await expect(requireRole("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -374,13 +406,17 @@ describe("requireRole — admin gate", () => {
     setAuth({ userId: "user_a", publicMetadataRole: "student" });
     setClerkUser({});
     // Even if there IS an instructor row, admin gate must not upgrade.
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: undefined,
-    });
+    };
     await expect(requireRole("admin")).rejects.toBeInstanceOf(ForbiddenError);
-    expect(mockFetchQuery).not.toHaveBeenCalled();
+    expect(
+      mockFetchQuery.mock.calls.filter(
+        (call) => call[0] === "instructors.getCurrentInstructor",
+      ),
+    ).toHaveLength(0);
   });
 });
 
@@ -395,11 +431,11 @@ describe("requireRoleForApi('instructor')", () => {
   it("returns instructor when stale JWT says 'student' but Clerk has no role key and DB has active instructor row", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: "student" });
     setClerkUser({});
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: undefined,
-    });
+    };
     const result = await requireRoleForApi("instructor");
     expect(result).toEqual({ id: "user_a", role: "instructor" });
   });
@@ -407,11 +443,11 @@ describe("requireRoleForApi('instructor')", () => {
   it("throws ForbiddenError when Clerk API has explicit demotion", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: undefined });
     setClerkUser({ role: "student" });
-    mockFetchQuery.mockResolvedValue({
+    instructorResponse = {
       _id: "instructor_1",
       userId: "user_a",
       deletedAt: undefined,
-    });
+    };
     await expect(requireRoleForApi("instructor")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -436,7 +472,7 @@ describe("requireRoleForApi('instructor')", () => {
 
   it("returns admin when JWT already asserts admin AND Convex getMyRole says 'admin'", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: "admin" });
-    mockFetchQuery.mockResolvedValue({ role: "admin" });
+    myRoleResponse = { role: "admin" };
     const result = await requireRoleForApi("admin");
     expect(result).toEqual({ id: "user_a", role: "admin" });
     expect(mockFetchQuery).toHaveBeenCalledWith(
@@ -452,7 +488,7 @@ describe("requireRoleForApi('instructor')", () => {
     // patched by an existing admin. Without the Convex check, this
     // would slip past the Clerk-only fast path.
     setAuth({ userId: "user_a", publicMetadataRole: "admin" });
-    mockFetchQuery.mockResolvedValue({ role: "student" });
+    myRoleResponse = { role: "student" };
     await expect(requireRoleForApi("admin")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -464,7 +500,7 @@ describe("requireRoleForApi('instructor')", () => {
     // → Inngest → setUserRoleTrusted chain). Deny at this layer — the
     // caller should retry after sync completes.
     setAuth({ userId: "user_a", publicMetadataRole: "admin" });
-    mockFetchQuery.mockResolvedValue({ role: null });
+    myRoleResponse = { role: null };
     await expect(requireRoleForApi("admin")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -472,7 +508,7 @@ describe("requireRoleForApi('instructor')", () => {
 
   it("throws ForbiddenError and reports the failure when Convex getMyRole throws (fail closed)", async () => {
     setAuth({ userId: "user_a", publicMetadataRole: "admin" });
-    mockFetchQuery.mockRejectedValue(new Error("convex outage"));
+    myRoleError = new Error("convex outage");
     await expect(requireRoleForApi("admin")).rejects.toBeInstanceOf(
       ForbiddenError,
     );
@@ -529,7 +565,9 @@ describe("requireRoleForApi('instructor')", () => {
     await expect(
       requireRoleForApi("admin", { skipConvexAdminCheck: true }),
     ).rejects.toBeInstanceOf(ForbiddenError);
-    expect(mockFetchQuery).not.toHaveBeenCalled();
+    expect(
+      mockFetchQuery.mock.calls.filter((call) => call[0] === "admin.getMyRole"),
+    ).toHaveLength(0);
   });
 });
 
@@ -559,5 +597,58 @@ describe("requireAdminOrSupportForApi", () => {
     await expect(requireAdminOrSupportForApi()).rejects.toBeInstanceOf(
       ForbiddenError,
     );
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Deleted-user authorization P0: central active-user gate
+// ---------------------------------------------------------------------------
+
+describe("active-user gate (deleted/stale JWT)", () => {
+  it("rejects requireAuth when the active-user gate is inactive", async () => {
+    gateActive = false;
+    setAuth({ userId: "user_deleted" });
+    await expect(requireAuth()).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("rejects a stale JWT asserting admin when the active-user gate is inactive", async () => {
+    gateActive = false;
+    setAuth({ userId: "user_deleted_admin", publicMetadataRole: "admin" });
+    await expect(requireRole("admin")).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(requireRoleForApi("admin")).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("rejects a deleted user with a stale instructor claim", async () => {
+    gateActive = false;
+    setAuth({ userId: "user_deleted_instructor", publicMetadataRole: "instructor" });
+    instructorResponse = { _id: "instructor_1", userId: "user_deleted_instructor" };
+    await expect(requireRole("instructor")).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(requireRoleForApi("instructor")).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("fails closed when no Convex token is minted", async () => {
+    setAuth({ userId: "user_a", getToken: null });
+    await expect(requireAuth()).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it("fails closed when the Convex active-user gate query throws", async () => {
+    mockFetchQuery.mockRejectedValueOnce(new Error("convex outage"));
+    setAuth({ userId: "user_a", publicMetadataRole: "admin" });
+    await expect(requireRole("admin")).rejects.toBeInstanceOf(ForbiddenError);
+    expect(mockReportError).toHaveBeenCalled();
+  });
+
+  it("keeps active controls working with admin claims", async () => {
+    setAuth({ userId: "user_active", publicMetadataRole: "admin" });
+    myRoleResponse = { role: "admin" };
+    await expect(requireRole("admin")).resolves.toEqual({
+      id: "user_active",
+      role: "admin",
+    });
+    await expect(requireRoleForApi("admin")).resolves.toEqual({
+      id: "user_active",
+      role: "admin",
+    });
   });
 });

@@ -4,6 +4,7 @@ import { fetchQuery } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { reportError } from "@/lib/observability";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 export const runtime = "nodejs";
 
@@ -15,6 +16,9 @@ export async function GET(
     const clerkAuth = await auth();
     if (!clerkAuth.userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(clerkAuth.userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const token = await clerkAuth.getToken({ template: "convex" });
     if (!token) {

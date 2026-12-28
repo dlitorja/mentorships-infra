@@ -98,6 +98,12 @@ test("workspace author labels fall back to roles, never stored IDs", async () =>
   const t = convexTest({ schema, modules });
   const studentUserId = "user_without_profile";
   const workspaceId = await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: studentUserId,
+      clerkId: studentUserId,
+      email: "fallback@example.test",
+      role: "student",
+    });
     const workspaceId = await ctx.db.insert("workspaces", {
       name: "Fallback Test",
       ownerId: studentUserId,

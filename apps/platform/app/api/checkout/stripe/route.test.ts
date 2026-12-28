@@ -5,6 +5,10 @@ import { getConvexClient } from "@/lib/convex";
 import { stripe } from "@/lib/stripe";
 import { convexServerCall } from "@/lib/convex-server-call";
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: async () => true,
+}));
+
 vi.mock("@/lib/convex", () => ({
   getConvexClient: vi.fn(),
 }));
@@ -88,7 +92,10 @@ describe("POST /api/checkout/stripe", () => {
       if (args.status === "failed") return { ...order, status: "failed" }; // updateOrder
       return null;
     });
-    mockConvexServerCall.mockResolvedValue(order);
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/users/deleted-email-status") return { deleted: false };
+      return order;
+    });
     mockStripePricesRetrieve.mockResolvedValue({
       unit_amount: 50000,
       currency: "usd",
@@ -141,6 +148,16 @@ describe("POST /api/checkout/stripe", () => {
     expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
   });
 
+  it("returns 403 for guest checkout whose email belongs to a deleted account", async () => {
+    mockConvexServerCall.mockResolvedValueOnce({ deleted: true });
+    const response = await POST(makeCheckoutRequest());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Account is inactive or deleted",
+    });
+    expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
+  });
+
   it("creates Stripe checkout session for guest user", async () => {
     const response = await POST(makeCheckoutRequest());
     expect(response.status).toBe(200);
@@ -183,6 +200,29 @@ describe("POST /api/checkout/stripe", () => {
     const sessionParams = mockStripeCheckoutCreate.mock.calls[0][0];
     expect(sessionParams.discounts).toEqual([{ promotion_code: "PROMO50" }]);
     expect(sessionParams.allow_promotion_codes).toBe(false);
+  });
+
+  it("returns 429 with Retry-After when /orders/create is rate limited", async () => {
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/users/deleted-email-status") return { deleted: false };
+      if (path === "/orders/create") {
+        throw Object.assign(new Error("Convex HTTP 429 at /orders/create"), {
+          status: 429,
+          retryAfter: 11,
+        });
+      }
+      return order;
+    });
+
+    const response = await POST(makeCheckoutRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("11");
+    expect(await response.json()).toEqual({
+      error: "Too Many Requests",
+      code: "RATE_LIMITED",
+      retryAfter: 11,
+    });
+    expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
   });
 
   it("returns 500 when Stripe session creation fails", async () => {

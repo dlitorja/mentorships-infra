@@ -10,12 +10,19 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
 import { describeProviderError } from "@/lib/checkout-errors";
+import { isActiveUser } from "@/lib/auth-helpers";
+import { buildCheckoutRateLimitKey } from "@/lib/checkout-rate-limit-key";
+import { rateLimitHttpResponse } from "@/lib/rate-limit-errors";
 
 const checkoutSchema = z.object({
   packId: z.string().min(1, "packId is required"),
   email: z.string().email().optional(),
   fullName: z.string().optional(),
   promotionCode: z.string().optional(),
+});
+
+const deletedEmailStatusSchema = z.object({
+  deleted: z.boolean(),
 });
 
 /**
@@ -112,6 +119,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     try {
       const authRes = await auth();
       authedUserId = authRes?.userId ?? null;
+      if (authedUserId && !(await isActiveUser(authedUserId))) {
+        return NextResponse.json({ error: "Account is inactive or deleted" }, { status: 403 });
+      }
     } catch (e: any) {
       const status = e?.status ?? e?.statusCode;
       const code = e?.code ?? (typeof e?.message === "string" ? e.message : undefined);
@@ -133,6 +143,37 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       // Normalize email to avoid duplicate accounts for the same mailbox
       const normalizedEmail = email.trim().toLowerCase();
       customerEmail = normalizedEmail;
+
+      // Deleted-user P0: never recreate a Clerk/Convex identity or order for
+      // an email that belongs to a deleted/revoked account.
+      let deletionStatus: unknown;
+      try {
+        deletionStatus = await convexServerCall<unknown>(
+          "/users/deleted-email-status",
+          { email: normalizedEmail }
+        );
+      } catch (error) {
+        console.error("Failed to preflight deleted-user checkout:", error);
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      const parsedDeletionStatus =
+        deletedEmailStatusSchema.safeParse(deletionStatus);
+      if (!parsedDeletionStatus.success) {
+        console.error("Invalid deleted-user checkout preflight response");
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      if (parsedDeletionStatus.data.deleted) {
+        return NextResponse.json(
+          { error: "Account is inactive or deleted" },
+          { status: 403 }
+        );
+      }
 
       try {
         const client = await clerkClient();
@@ -198,9 +239,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           role: "student",
         });
       } catch (error) {
+        if (
+          error instanceof Error &&
+          /deleted|receipt/i.test(error.message)
+        ) {
+          return NextResponse.json(
+            { error: "Account is inactive or deleted" },
+            { status: 403 }
+          );
+        }
         console.error("Failed to upsert Convex user for guest checkout:", error);
       }
     }
+
+    const rateLimitBuyerKey = buildCheckoutRateLimitKey(
+      authedUserId ? "user" : "guest",
+      authedUserId ?? (email ?? "")
+    );
 
     let order: { _id: string; _creationTime?: number };
     try {
@@ -210,6 +265,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         totalAmount: finalPrice,
         currency: "usd",
         productId: packId,
+        rateLimitBuyerKey,
         // Collapse a double-submit into one pending order. The provider
         // idempotency key below also reuses the Stripe session.
         dedupeWindowMs: 60_000,
@@ -350,6 +406,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ url: session.url });
   } catch (error: unknown) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/checkout/stripe",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
+
     // Prefer Clerk 422 details when available; otherwise sanitized logging
     const isClerkErr = (err: unknown): err is {
       clerkError: true;

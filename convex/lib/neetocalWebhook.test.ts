@@ -153,6 +153,158 @@ test("cancel on an already-canceled existing session is an allowed no-op mapping
   });
 });
 
+test("object-array hosts accept vendor {name,email} entries, normalizing and deduping", () => {
+  const single = parseNeetoCalWebhookPayload(
+    wrapperBody({
+      hosts: [{ name: "Synthetic Host", email: "  HOST@Example.Test  " }],
+    })
+  );
+  expect(single).toMatchObject({
+    recognizedShape: true,
+    hosts: ["host@example.test"],
+    hasHostsField: true,
+  });
+
+  const multiple = parseNeetoCalWebhookPayload(
+    wrapperBody({
+      hosts: [
+        { name: "Synthetic Host", email: " Host@Example.Test " },
+        { email: "co-host@example.test" },
+        { name: "", email: " HOST@example.test " },
+      ],
+    })
+  );
+  expect(multiple).toMatchObject({
+    recognizedShape: true,
+    hosts: ["host@example.test", "co-host@example.test"],
+    hasHostsField: true,
+  });
+});
+
+test("object-array hosts use normalized emails for host guardrails", () => {
+  const matching = wrapperBody({
+    hosts: [
+      { name: "Synthetic Host", email: " INSTRUCTOR@Example.Test " },
+      { name: "Synthetic Duplicate", email: "instructor@example.test" },
+    ],
+  });
+  expect(evaluate(matching)).toMatchObject({
+    status: "processed",
+    mappingSessionId: "sess_existing_1",
+  });
+
+  const unknownHost = wrapperBody({
+    hosts: [{ name: "Synthetic Other", email: "other@example.test" }],
+  });
+  expectQuarantine(evaluate(unknownHost), "unmapped_host");
+});
+
+test("vendor object-array create/update parse as recognized; unmatched bookings still quarantine unknown_booking_sid; cancel is unchanged", () => {
+  for (const method of ["create", "update"] as const) {
+    const body = wrapperBody({
+      method,
+      hosts: [{ name: "Synthetic Host", email: "host@example.test" }],
+    });
+    const parsed = parseNeetoCalWebhookPayload(body);
+    expect(parsed).toMatchObject({
+      recognizedShape: true,
+      method,
+      hosts: ["host@example.test"],
+      hasHostsField: true,
+    });
+    expect(parsed.shapeFailureReason).toBeUndefined();
+    expectQuarantine(
+      evaluate(body, { matchingSessions: [] }),
+      "unknown_booking_sid"
+    );
+  }
+
+  const cancelBody = wrapperBody({ method: "cancel", hosts: undefined });
+  const cancelParsed = parseNeetoCalWebhookPayload(cancelBody);
+  expect(cancelParsed).toMatchObject({
+    recognizedShape: true,
+    method: "cancel",
+    hosts: [],
+    hasHostsField: false,
+  });
+  expect(cancelParsed.shapeFailureReason).toBeUndefined();
+  expectQuarantine(
+    evaluate(cancelBody, { matchingSessions: [] }),
+    "unknown_booking_sid"
+  );
+});
+
+test("string, array-of-strings, empty array, and absent/null hosts remain accepted", () => {
+  const stringParsed = parseNeetoCalWebhookPayload(
+    wrapperBody({ hosts: "  Instructor@Example.Test  " })
+  );
+  expect(stringParsed).toMatchObject({
+    recognizedShape: true,
+    hosts: ["instructor@example.test"],
+    hasHostsField: true,
+  });
+
+  const arrayParsed = parseNeetoCalWebhookPayload(
+    wrapperBody({
+      hosts: [
+        " Instructor@Example.Test ",
+        "INSTRUCTOR@example.test",
+        " ",
+        "other@example.test",
+      ],
+    })
+  );
+  expect(arrayParsed).toMatchObject({
+    recognizedShape: true,
+    hosts: ["instructor@example.test", "other@example.test"],
+    hasHostsField: true,
+  });
+
+  for (const hosts of [[], "", null]) {
+    const parsed = parseNeetoCalWebhookPayload(wrapperBody({ hosts }));
+    expect(parsed).toMatchObject({
+      recognizedShape: true,
+      hosts: [],
+      hasHostsField: hosts !== null,
+    });
+  }
+});
+
+test("malformed object-array hosts fail closed as unrecognized_shape", () => {
+  const malformedHosts: unknown[] = [
+    [null],
+    [["nested"]],
+    [123],
+    [true],
+    [{ name: "Synthetic Host" }],
+    [{ email: "" }],
+    [{ email: "   " }],
+    [{ email: 123 }],
+    [{ email: null }],
+    [{ email: "host@example.test", name: null }],
+    [{ email: "host@example.test", name: 42 }],
+    [{ email: "host@example.test", name: { first: "Synthetic" } }],
+    ["host@example.test", { email: "other@example.test" }],
+    [{ email: "host@example.test" }, "other@example.test"],
+    [{ email: "host@example.test" }, null],
+    { email: "host@example.test" },
+  ];
+  for (const hosts of malformedHosts) {
+    const body = wrapperBody({ hosts });
+    const parsed = parseNeetoCalWebhookPayload(body);
+    expect(parsed).toMatchObject({
+      recognizedShape: false,
+      shapeFailureReason: "unrecognized_shape",
+      hosts: [],
+      hasHostsField: false,
+    });
+    expectQuarantine(
+      evaluate(body, { rowType: "unknown" }),
+      "unrecognized_shape"
+    );
+  }
+});
+
 test("missing_correlation when wrapper sid is absent or blank", () => {
   for (const sid of [undefined, "", "   "]) {
     const body = wrapperBody(sid === undefined ? { sid: undefined } : { sid });
@@ -338,6 +490,9 @@ test("vendor_error is quarantined with no raw vendor error text", () => {
 test("decisions never echo raw hosts, link, SID, UUID, or email values", () => {
   const bodies = [
     wrapperBody({ hosts: ["other@example.test"] }),
+    wrapperBody({
+      hosts: [{ name: "Synthetic Host", email: "other@example.test" }],
+    }),
     wrapperBody({ metadata: { link_sid: "link_other" } }),
     wrapperBody(),
   ];
@@ -345,6 +500,7 @@ test("decisions never echo raw hosts, link, SID, UUID, or email values", () => {
     const decision = evaluate(body);
     const serialized = JSON.stringify(decision);
     expect(serialized).not.toContain("other@example.test");
+    expect(serialized).not.toContain("Synthetic Host");
     expect(serialized).not.toContain("instructor@example.test");
     expect(serialized).not.toContain("link_other");
     expect(serialized).not.toContain("link_1");

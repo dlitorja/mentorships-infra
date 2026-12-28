@@ -119,17 +119,13 @@ export const reserveRecordingHealthHardFailureAlert = internalMutation({
           alertId: existing._id,
         };
       }
-      await ctx.db.patch(existing._id, { deliveryClaimedAt: now });
-      return {
-        recorded: true,
-        deduped: false,
-        inFlight: false,
-        capped: false,
-        slotAdded: false,
-        alertId: existing._id,
-      };
     }
 
+    // Every delivery attempt, including retries of an older failed alert,
+    // must reserve capacity in the current hour/day windows. A retry inserts a
+    // fresh opsAlerts row (new createdAt) and resolves the superseded row; the
+    // compound event+createdAt index therefore counts retries alongside new
+    // failures.
     const hourCutoff = now - 60 * 60 * 1000;
     const dayCutoff = startOfUtcDayForRecordingHealth(now);
     const hourRows = await ctx.db
@@ -163,6 +159,9 @@ export const reserveRecordingHealthHardFailureAlert = internalMutation({
       };
     }
 
+    if (existing) {
+      await ctx.db.patch(existing._id, { resolvedAt: now });
+    }
     const alertId = await ctx.db.insert("opsAlerts", {
       severity: "critical",
       event: HARD_FAILURE_EVENT,

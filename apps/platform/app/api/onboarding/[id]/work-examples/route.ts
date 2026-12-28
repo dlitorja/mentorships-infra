@@ -8,6 +8,7 @@ import { convexIdSchema } from "@/lib/validators";
 import { readJsonBody } from "@/lib/api/read-json-body";
 import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { reportError } from "@/lib/observability";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 /**
  * POST /api/onboarding/[id]/work-examples — finalize an upload. The
@@ -36,6 +37,9 @@ export async function POST(
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { id } = await params;

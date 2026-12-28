@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { api } from "@/convex/_generated/api";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { auth } from "@clerk/nextjs/server";
-import { getClerkUserEmail } from "@/lib/auth-helpers";
+import { getClerkUserEmail, isActiveUser } from "@/lib/auth-helpers";
 import { isUnauthorizedError } from "@/lib/errors";
 
 // Check waitlist status for the authenticated user's email + instructorSlug.
@@ -23,6 +23,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const email = await getClerkUserEmail(userId);

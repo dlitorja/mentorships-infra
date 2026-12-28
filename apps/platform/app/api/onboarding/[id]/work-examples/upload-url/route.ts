@@ -9,6 +9,7 @@ import { readJsonBody } from "@/lib/api/read-json-body";
 import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { reportError } from "@/lib/observability";
 import { randomUUID } from "node:crypto";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 /**
  * POST /api/onboarding/[id]/work-examples/upload-url — mint a presigned
@@ -38,6 +39,9 @@ export async function POST(
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { id } = await params;

@@ -9,6 +9,7 @@ import { reportError } from "@/lib/observability";
 import { ONBOARDING_QUESTIONNAIRE_VERSION } from "@/lib/workspace-constants";
 import { readJsonBody } from "@/lib/api/read-json-body";
 import { z } from "zod";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 /**
  * POST /api/onboarding/[id]/questionnaire/submit — finalize the
@@ -44,6 +45,9 @@ export async function POST(
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { id } = await params;
