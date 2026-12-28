@@ -591,18 +591,22 @@ describe("orchestrator concurrency, dry-run, persistence and idempotency", () =>
   });
 
   it("keeps the original sweep selection across retries so the sweep cap is not reset", async () => {
-    const candidates = Array.from({ length: 20 }, (_, index) =>
+    const selectedCandidates = Array.from({ length: 20 }, (_, index) =>
       makeCandidate(index + 1)
     );
-    const originalKeyHashes = candidates.map(
+    const extraCandidates = [makeCandidate(101), makeCandidate(102)];
+    const candidates = [...selectedCandidates, ...extraCandidates];
+    const originalKeyHashes = selectedCandidates.map(
       (candidate) => candidate.recordingKeyHash
     );
-    const checkedIdempotencyKeys = candidates.slice(0, 18).map((candidate) =>
-      buildRecordingHealthIdempotencyKey({
-        now: NOW,
-        recordingKeyHash: candidate.recordingKeyHash,
-      })
-    );
+    const checkedIdempotencyKeys = selectedCandidates
+      .slice(0, 18)
+      .map((candidate) =>
+        buildRecordingHealthIdempotencyKey({
+          now: NOW,
+          recordingKeyHash: candidate.recordingKeyHash,
+        })
+      );
     const onSelectionPlanned = vi.fn();
     const bundle = makeDeps({
       candidates,
@@ -612,12 +616,23 @@ describe("orchestrator concurrency, dry-run, persistence and idempotency", () =>
       onSelectionPlanned,
     });
     const summary = await runRecordingHealthSweep(bundle.deps);
+    const expectedKeys = selectedCandidates
+      .slice(18)
+      .map((candidate) => candidate.recordingKeyHash);
     expect(summary.plan.selectedCount).toBe(2);
+    expect(summary.plan.selected.map((candidate) => candidate.recordingKeyHash)).toEqual(
+      expectedKeys
+    );
     expect(summary.processedCount).toBe(2);
     expect(summary.persistedCount).toBe(2);
-    expect(onSelectionPlanned).toHaveBeenCalledWith(
-      candidates.slice(18).map((candidate) => candidate.recordingKeyHash)
-    );
+    expect(onSelectionPlanned).toHaveBeenCalledWith(expectedKeys);
+    expect(
+      extraCandidates.some((candidate) =>
+        summary.results.some(
+          (result) => result.recordingKeyHash === candidate.recordingKeyHash
+        )
+      )
+    ).toBe(false);
   });
 
   it("child task errors become sanitized task_execution failures marked infrastructure", async () => {
