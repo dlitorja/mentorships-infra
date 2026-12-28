@@ -62,6 +62,39 @@ export const RECORDING_HEALTH_CHECK_CONCURRENCY = { total: 2 } as const;
 
 export type RecordingHealthSweepPath = "new" | "catchup";
 
+export type RecordingHealthSweepTaskPayload = {
+  /** Optional deterministic clock override; defaults to current time. */
+  now?: number;
+  /** Selection-only dry-run: no checks persisted and no external sends. */
+  dryRun?: boolean;
+};
+
+/**
+ * Manual triggers keep their existing `{ now?, dryRun? }` payload. Trigger's
+ * scheduled-task payload carries schedule metadata (`timestamp`, `scheduleId`,
+ * etc.) and no manual overrides; ignore that metadata so scheduled runs retain
+ * the existing `Date.now()` behavior. Invalid manual clock types are rejected
+ * with the same validation error instead of being silently replaced.
+ */
+export function normalizeRecordingHealthSweepTaskPayload(
+  payload: unknown
+): RecordingHealthSweepTaskPayload {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return {};
+  }
+  const normalized: RecordingHealthSweepTaskPayload = {};
+  if ("now" in payload && payload.now !== undefined && payload.now !== null) {
+    if (typeof payload.now !== "number") {
+      throw new Error("now must be a positive finite timestamp");
+    }
+    normalized.now = payload.now;
+  }
+  if ("dryRun" in payload && payload.dryRun === true) {
+    normalized.dryRun = true;
+  }
+  return normalized;
+}
+
 export type RecordingHealthMetadataSource = "payload" | "read_only_metadata";
 
 /**
