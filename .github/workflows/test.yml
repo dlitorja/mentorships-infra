@@ -179,6 +179,8 @@ jobs:
         run: pnpm exec playwright test --config apps/web/playwright.config.mts --project=chromium
         env:
           PLAYWRIGHT_TEST_BASE_URL: http://localhost:3000
+          STRIPE_SECRET_KEY: placeholder-stripe-secret
+          STRIPE_WEBHOOK_SECRET: placeholder-stripe-webhook-secret
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
