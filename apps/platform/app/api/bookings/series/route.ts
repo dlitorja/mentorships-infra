@@ -138,6 +138,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const results: ResultItem[] = [];
     const createdTimes: number[] = [];
     let rateLimitError: unknown = null;
+    let summaryQueued = false;
 
     for (let i = 1; i <= weeks; i++) {
       // Add i weeks to the local calendar components, then convert the local
@@ -417,6 +418,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           instructorTimeZone: instructor.timeZone || null,
           skippedCount: skipped,
         });
+        summaryQueued = true;
       } catch (e) {
         console.error("Failed to trigger booking-series-notifications task:", e);
       }
@@ -425,7 +427,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (rateLimitError !== null) {
       const rateLimitResponse = rateLimitHttpResponse(rateLimitError, {
         route: "POST /api/bookings/series",
-        details: { created, skipped, results, partial: true },
+        details: { created, skipped, results, partial: true, summaryQueued },
       });
       if (rateLimitResponse) return rateLimitResponse;
     }

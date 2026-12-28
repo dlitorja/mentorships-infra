@@ -18,7 +18,7 @@ function addHours(dateIso: string, hours: number): string {
 
 function getPartialSeriesRateLimit(
   data: unknown,
-): { created: number; skipped: number } | null {
+): { created: number; skipped: number; summaryQueued: boolean } | null {
   if (typeof data !== "object" || data === null) return null;
   if (Reflect.get(data, "partial") !== true) return null;
   const created = Reflect.get(data, "created");
@@ -26,6 +26,7 @@ function getPartialSeriesRateLimit(
   return {
     created: typeof created === "number" ? created : 0,
     skipped: typeof skipped === "number" ? skipped : 0,
+    summaryQueued: Reflect.get(data, "summaryQueued") === true,
   };
 }
 
@@ -108,9 +109,10 @@ export function BookWithGoogle({ instructorId, packs }: { instructorId?: Id<"ins
               ? getPartialSeriesRateLimit(e.data)
               : null;
           if (partial) {
-            // The series route already triggered the consolidated summary for
-            // the initial booking plus any weeks confirmed before throttling.
-            seriesOk = true;
+            // If the route queued the consolidated summary for the initial
+            // booking plus any confirmed weeks, skip the single-booking
+            // fallback. If the summary trigger failed, keep the fallback.
+            seriesOk = partial.summaryQueued;
             if (partial.created > 0) {
               toast.error(
                 `Reserved ${partial.created} future weekly ${partial.created === 1 ? "session" : "sessions"} before a booking rate limit stopped the rest. Please try again later for the remaining weeks.`
@@ -119,6 +121,9 @@ export function BookWithGoogle({ instructorId, packs }: { instructorId?: Id<"ins
               toast.error(
                 "Weekly reservations were rate-limited. Please try again later."
               );
+            }
+            if (!partial.summaryQueued) {
+              console.error("Weekly series summary was not queued; falling back to single notification.");
             }
           } else {
             console.error("Failed to create weekly series; falling back to single notification:", e);

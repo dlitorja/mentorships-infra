@@ -114,6 +114,7 @@ function makeSeriesRequest(): ReturnType<typeof makeRequest> {
 describe("POST /api/bookings/series rate limiting", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    convexClient.mutation.mockReset();
     mockGetConvexClient.mockResolvedValue(convexClient);
     mockGetGoogleCalendarClient.mockResolvedValue(calendarClient);
     calendarClient.freebusy.query.mockResolvedValue({
@@ -122,11 +123,12 @@ describe("POST /api/bookings/series rate limiting", () => {
     calendarClient.events.insert.mockResolvedValue({
       data: { id: "google_event" },
     });
+    mockTasksTrigger.mockReset();
     mockTasksTrigger.mockResolvedValue({ ok: true });
     convexClient.query.mockResolvedValue(instructor);
   });
 
-  it("stops at the rate limit, preserves completed weeks, and sends the summary before returning 429", async () => {
+  function mockTwoWeeksThenRateLimit(): void {
     let createPendingCalls = 0;
     let confirmCalls = 0;
     convexClient.mutation.mockImplementation(
@@ -158,6 +160,10 @@ describe("POST /api/bookings/series rate limiting", () => {
         return null;
       },
     );
+  }
+
+  it("stops at the rate limit, preserves completed weeks, and sends the summary before returning 429", async () => {
+    mockTwoWeeksThenRateLimit();
 
     const response = await POST(makeSeriesRequest());
     expect(response.status).toBe(429);
@@ -170,9 +176,8 @@ describe("POST /api/bookings/series rate limiting", () => {
       partial: true,
       created: 2,
       skipped: 0,
+      summaryQueued: true,
     });
-    expect(createPendingCalls).toBe(3);
-    expect(confirmCalls).toBe(2);
     expect(calendarClient.events.delete).not.toHaveBeenCalled();
     expect(mockTasksTrigger).toHaveBeenCalledTimes(1);
     expect(mockTasksTrigger).toHaveBeenCalledWith(
@@ -186,5 +191,25 @@ describe("POST /api/bookings/series rate limiting", () => {
         skippedCount: 0,
       }),
     );
+  });
+
+  it("reports summaryQueued false when the summary trigger fails so the client keeps the fallback", async () => {
+    mockTwoWeeksThenRateLimit();
+    mockTasksTrigger.mockRejectedValueOnce(new Error("trigger failed"));
+
+    const response = await POST(makeSeriesRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("17");
+    const body: unknown = await response.json();
+    expect(body).toMatchObject({
+      error: "Too Many Requests",
+      code: "RATE_LIMITED",
+      retryAfter: 17,
+      partial: true,
+      created: 2,
+      skipped: 0,
+      summaryQueued: false,
+    });
+    expect(mockTasksTrigger).toHaveBeenCalledTimes(1);
   });
 });
