@@ -24,6 +24,7 @@ import {
   RECORDING_HEALTH_SHADOW_DAYS,
   runRecordingHealthSweep,
   sanitizeRecordingHealthResultForStorage,
+  shouldRetryRecordingHealthDigestDelivery,
   shouldRetryRecordingHealthResult,
   shouldUseLegacyFailureAlertSender,
   sortRecordingHealthCandidates,
@@ -145,6 +146,8 @@ function makeDeps(options: {
   dryRun?: boolean;
   runBatch?: RecordingHealthSweepDeps["runBatch"];
   persistResult?: RecordingHealthSweepDeps["persistResult"];
+  resumeKeyHashes?: string[];
+  onSelectionPlanned?: (recordingKeyHashes: string[]) => Promise<void> | void;
 }): {
   deps: RecordingHealthSweepDeps;
   runBatch: ReturnType<typeof vi.fn>;
@@ -209,6 +212,8 @@ function makeDeps(options: {
       persistResult,
       deploymentVersion: "synthetic-deployment",
       log,
+      resumeKeyHashes: options.resumeKeyHashes,
+      onSelectionPlanned: options.onSelectionPlanned,
     },
   };
 }
@@ -585,6 +590,51 @@ describe("orchestrator concurrency, dry-run, persistence and idempotency", () =>
     expect(duplicateSummary.duplicatePersistCount).toBe(1);
   });
 
+  it("keeps the original sweep selection across retries so the sweep cap is not reset", async () => {
+    const selectedCandidates = Array.from({ length: 20 }, (_, index) =>
+      makeCandidate(index + 1)
+    );
+    const extraCandidates = [makeCandidate(101), makeCandidate(102)];
+    const candidates = [...selectedCandidates, ...extraCandidates];
+    const originalKeyHashes = selectedCandidates.map(
+      (candidate) => candidate.recordingKeyHash
+    );
+    const checkedIdempotencyKeys = selectedCandidates
+      .slice(0, 18)
+      .map((candidate) =>
+        buildRecordingHealthIdempotencyKey({
+          now: NOW,
+          recordingKeyHash: candidate.recordingKeyHash,
+        })
+      );
+    const onSelectionPlanned = vi.fn();
+    const bundle = makeDeps({
+      candidates,
+      dailyCheckCount: 18,
+      checkedIdempotencyKeys,
+      resumeKeyHashes: originalKeyHashes,
+      onSelectionPlanned,
+    });
+    const summary = await runRecordingHealthSweep(bundle.deps);
+    const expectedKeys = selectedCandidates
+      .slice(18)
+      .map((candidate) => candidate.recordingKeyHash);
+    expect(summary.plan.selectedCount).toBe(2);
+    expect(summary.plan.selected.map((candidate) => candidate.recordingKeyHash)).toEqual(
+      expectedKeys
+    );
+    expect(summary.processedCount).toBe(2);
+    expect(summary.persistedCount).toBe(2);
+    expect(onSelectionPlanned).toHaveBeenCalledWith(expectedKeys);
+    expect(
+      extraCandidates.some((candidate) =>
+        summary.results.some(
+          (result) => result.recordingKeyHash === candidate.recordingKeyHash
+        )
+      )
+    ).toBe(false);
+  });
+
   it("child task errors become sanitized task_execution failures marked infrastructure", async () => {
     const candidate = makeCandidate(1);
     const bundle = makeDeps({
@@ -881,6 +931,26 @@ describe("circuit breaker and systemic failure behavior", () => {
       })
     ).toBe(false);
     expect(
+      isRecordingHealthInfrastructureFailure(
+        makeFailResult(
+          candidate,
+          NOW,
+          "createTempDir failed: ENOSPC: no space left on device",
+          "temp_copy_download"
+        )
+      )
+    ).toBe(true);
+    expect(
+      isRecordingHealthInfrastructureFailure(
+        makeFailResult(
+          candidate,
+          NOW,
+          "temporary copy download failed: ENOSPC: no space left on device",
+          "temp_copy_download"
+        )
+      )
+    ).toBe(true);
+    expect(
       evaluateRecordingHealthCircuitBreaker({
         processedCount: 4,
         consecutiveInfrastructureFailures: 1,
@@ -888,6 +958,43 @@ describe("circuit breaker and systemic failure behavior", () => {
         driftDetected: true,
       })
     ).toEqual({ triggered: true, reason: "drift", signature: null });
+  });
+
+  it("retries digest task only for transient delivery failures", () => {
+    expect(
+      shouldRetryRecordingHealthDigestDelivery({
+        digest: { attempted: true, delivered: false, deliveryError: "timeout" },
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryRecordingHealthDigestDelivery({
+        digest: {
+          attempted: true,
+          delivered: false,
+          deliveryError: "network_error",
+        },
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryRecordingHealthDigestDelivery({
+        digest: { attempted: true, delivered: false, deliveryError: "http_503" },
+      })
+    ).toBe(true);
+    expect(
+      shouldRetryRecordingHealthDigestDelivery({
+        digest: { attempted: true, delivered: false, deliveryError: "http_400" },
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryRecordingHealthDigestDelivery({
+        digest: { attempted: false, delivered: false, deliveryError: "timeout" },
+      })
+    ).toBe(false);
+    expect(
+      shouldRetryRecordingHealthDigestDelivery({
+        digest: { attempted: true, delivered: true },
+      })
+    ).toBe(false);
   });
 
   it("attempted warn result persists warn status without alerts", async () => {

@@ -1,4 +1,4 @@
-import { concurrencyLimit, logger, task } from "@trigger.dev/sdk";
+import { concurrencyLimit, logger, metadata, task } from "@trigger.dev/sdk";
 import {
   recordingHealthCheck,
   type RecordingHealthPayload,
@@ -10,6 +10,7 @@ import {
 } from "./lib/recording-health-convex-client";
 import {
   buildRecordingHealthIdempotencyKey,
+  isRecordingHealthKeyHash,
   RECORDING_HEALTH_CHECK_RETRY,
   RECORDING_HEALTH_DAILY_CATCHUP_CRON_PLACEHOLDER,
   RECORDING_HEALTH_DAILY_CATCHUP_UTC_PLACEHOLDER,
@@ -56,6 +57,18 @@ const recordingHealthSweepLimit = concurrencyLimit({
   total: 1,
 });
 
+const SWEEP_SELECTION_METADATA_KEY = "recordingHealthSweepSelection";
+
+function readRememberedSweepSelection(): string[] | undefined {
+  const raw = metadata.get(SWEEP_SELECTION_METADATA_KEY);
+  if (!Array.isArray(raw)) return undefined;
+  const hashes: string[] = raw.filter(
+    (value): value is string =>
+      typeof value === "string" && isRecordingHealthKeyHash(value)
+  );
+  return hashes.length > 0 ? hashes : undefined;
+}
+
 function formatChildError(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
@@ -80,6 +93,12 @@ async function runSweep(
     path,
     now,
     dryRun: payload.dryRun === true,
+    resumeKeyHashes:
+      payload.dryRun === true ? undefined : readRememberedSweepSelection(),
+    onSelectionPlanned: async (recordingKeyHashes) => {
+      metadata.set(SWEEP_SELECTION_METADATA_KEY, recordingKeyHashes);
+      await metadata.flush();
+    },
     fetchCandidates: ({ now: sweepNow }) =>
       fetchRecordingHealthCandidates({ now: sweepNow }),
     fetchDayContext: ({ now: sweepNow }) =>

@@ -9,6 +9,7 @@ import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { reportError } from "@/lib/observability";
 import { ONBOARDING_QUESTIONNAIRE_VERSION } from "@/lib/workspace-constants";
 import { readJsonBody } from "@/lib/api/read-json-body";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 /**
  * POST /api/onboarding/[id]/abandoned — heartbeat beacon the
@@ -67,6 +68,9 @@ export async function POST(
     if (!userId) {
       // Beacon should not produce noisy auth failures on close.
       return NextResponse.json({ ok: true });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { id } = await params;

@@ -5,7 +5,7 @@ inputs:
   install-args:
     description: Extra args passed to pnpm install
     required: false
-    default: "--frozen-lockfile"
+    default: "--frozen-lockfile --ignore-scripts"
 
 runs:
   using: composite
@@ -21,4 +21,7 @@ runs:
 
     - name: Install deps
       shell: bash
+      env:
+        CONVEX_DEPLOY_KEY: ""
+        CONVEX_DEPLOYMENT: ""
       run: pnpm install ${{ inputs.install-args }}

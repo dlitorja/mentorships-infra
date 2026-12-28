@@ -18,6 +18,7 @@ import { tasks } from "@trigger.dev/sdk";
 import { reportError } from "@/lib/observability";
 import { withRetries } from "@/lib/utils";
 import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
+import { rateLimitHttpResponse } from "@/lib/rate-limit-errors";
 
 const createSchema = z.object({
   instructorId: z.string().min(1),
@@ -363,6 +364,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
     }
   } catch (error) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/bookings",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
     if (isUnauthorizedError(error)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

@@ -59,6 +59,27 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const data = await response.json();
 
     if (!response.ok) {
+      if (response.status === 429) {
+        const retryAfterHeader = response.headers.get("retry-after");
+        const parsedRetryAfter = Number(retryAfterHeader);
+        const retryAfter =
+          Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
+            ? Math.ceil(parsedRetryAfter)
+            : 60;
+        console.warn(
+          JSON.stringify({
+            event: "rate_limit_http",
+            metric: "convex_rate_limiter_pilot",
+            route: "POST /api/contacts",
+            status: 429,
+            retryAfterSeconds: retryAfter,
+          })
+        );
+        return NextResponse.json(data, {
+          status: 429,
+          headers: { "Retry-After": String(retryAfter) },
+        });
+      }
       return NextResponse.json(data, { status: response.status });
     }
 

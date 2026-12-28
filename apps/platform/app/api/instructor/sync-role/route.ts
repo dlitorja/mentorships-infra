@@ -5,6 +5,7 @@ import { isUnauthorizedError } from "@/lib/errors";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { setInstructorPublicMetadataOnUser } from "@/lib/clerk-invitations";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 /**
  * POST /api/instructor/sync-role
@@ -32,6 +33,7 @@ export async function POST() {
   try {
     const { userId, sessionClaims } = await auth();
     if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!(await isActiveUser(userId))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
     // Guard: allow role sync only for users explicitly invited as instructors
     // Fast path via session claims; fallback to Clerk API if missing

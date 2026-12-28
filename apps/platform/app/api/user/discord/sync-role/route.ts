@@ -3,6 +3,7 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 import { getConvexClient } from "@/lib/convex";
 import { api } from "@/convex/_generated/api";
 import { addGuildMemberRoleByName } from "@/lib/discord";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 function getDiscordGuildId(): string | null {
   const guildId = process.env.DISCORD_GUILD_ID;
@@ -36,6 +37,9 @@ export async function POST(): Promise<NextResponse> {
     const { userId } = clerkAuth;
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const guildId = getDiscordGuildId();

@@ -37,12 +37,18 @@ vi.mock("@/lib/observability", () => ({
   reportError: vi.fn(),
 }));
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: vi.fn(),
+}));
+
 const { auth } = await import("@clerk/nextjs/server");
 const { fetchQuery } = await import("convex/nextjs");
+const { isActiveUser } = await import("@/lib/auth-helpers");
 
 const mockAuth = vi.mocked(auth);
 const mockFetchQuery = vi.mocked(fetchQuery);
 const mockCreateMeetingToken = vi.mocked(createMeetingToken);
+const mockIsActiveUser = vi.mocked(isActiveUser);
 
 // Build a typed Clerk auth object for tests. We only need a few fields,
 // so we cast a partial fixture at this single boundary instead of sprinkling
@@ -109,6 +115,7 @@ describe("GET /api/video/token/[roomName]", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockAuthenticatedAuth();
+    mockIsActiveUser.mockResolvedValue(true);
     mockCreateMeetingToken.mockResolvedValue({ token: "meeting-jwt" });
   });
 
@@ -389,5 +396,14 @@ describe("GET /api/video/token/[roomName]", () => {
     expect(response.status).toBe(502);
     const json = await response.json();
     expect(json.error).toBe("Failed to create meeting token");
+  });
+
+  it("returns 403 for a deleted/revoked account with a stale session", async () => {
+    mockIsActiveUser.mockResolvedValue(false);
+    const response = await GET(tokenRequest("room-1"), {
+      params: Promise.resolve({ roomName: "room-1" }),
+    });
+    expect(response.status).toBe(403);
+    expect(mockCreateMeetingToken).not.toHaveBeenCalled();
   });
 });

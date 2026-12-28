@@ -280,6 +280,28 @@ describe("POST /api/bookings", () => {
     expect(await response.json()).toEqual({ error: "Failed to create calendar event" });
   });
 
+  it("returns 429 with Retry-After when createPending is rate limited", async () => {
+    const rateLimitError = Object.assign(new Error("Too Many Requests"), {
+      data: { code: "RATE_LIMITED", limit: "bookingCreateShort", retryAfter: 7 },
+    });
+    convexClient.mutation.mockImplementation((_api: unknown, args: unknown) => {
+      if (typeof args === "object" && args !== null && "instructorId" in args) {
+        return Promise.reject(rateLimitError);
+      }
+      return null;
+    });
+
+    const response = await POST(makeBookingRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("7");
+    expect(await response.json()).toEqual({
+      error: "Too Many Requests",
+      code: "RATE_LIMITED",
+      retryAfter: 7,
+    });
+    expect(calendarClient.events.insert).not.toHaveBeenCalled();
+  });
+
   it("rolls back calendar event when confirm fails", async () => {
     convexClient.mutation.mockImplementation((api: any, args: any) => {
       if (args.instructorId) {

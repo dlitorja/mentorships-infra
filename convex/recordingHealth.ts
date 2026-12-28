@@ -13,7 +13,6 @@ import {
   sanitizeRecordingHealthText,
   startOfUtcDayForRecordingHealth,
   utcDayForRecordingHealth,
-  type StoredHealthCheckOutcome,
   type StoredHealthStatus,
   type StoredRecordingHealthCheck,
 } from "./lib/recordingHealthPolicy";
@@ -438,7 +437,7 @@ export const insertRecordingHealthResult = internalMutation({
 
     const checks: StoredRecordingHealthCheck[] = args.checks.map((check) => ({
       id: sanitizeRecordingHealthCheckId(check.id),
-      outcome: check.outcome as StoredHealthCheckOutcome,
+      outcome: check.outcome,
       reason: sanitizeRecordingHealthText(check.reason),
     }));
     const derived = deriveStatus(checks);

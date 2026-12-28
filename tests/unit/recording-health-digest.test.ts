@@ -240,6 +240,25 @@ describe("recording-health digest-only shadow gate (fail-closed, 7 full days)", 
 });
 
 describe("recording-health sanitizer and failure signatures", () => {
+  it("classifies temp-directory and disk-write failures as infrastructure", () => {
+    for (const reason of [
+      "createTempDir failed: ENOSPC: no space left on device",
+      "temporary copy download failed: ENOSPC: no space left on device",
+    ]) {
+      const result = {
+        checks: [
+          {
+            id: "temp_copy_download",
+            outcome: "fail" as const,
+            reason,
+          },
+        ],
+      };
+      expect(isRecordingHealthInfrastructureFailure(result)).toBe(true);
+      expect(triggerIsInfrastructureFailure(result)).toBe(true);
+    }
+  });
+
   it("redacts raw URLs/keys/emails/tokens and sanitizes check ids", () => {
     const sanitized = sanitizeRecordingHealthText(
       "https://signed.example/x?X-Amz-Signature=abc recordings/session/key.mp4 user+x@example.com Bearer secret_synthetic secret_test_123",

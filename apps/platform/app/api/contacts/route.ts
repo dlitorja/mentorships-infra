@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { validateEmail, sanitizeArtGoals } from "@/lib/validation";
 import { api } from "@/convex/_generated/api";
 import { getConvexClient } from "@/lib/convex";
+import { rateLimitHttpResponse } from "@/lib/rate-limit-errors";
 
 /**
  * POST /api/contacts
@@ -39,6 +40,10 @@ export async function POST(request: Request): Promise<NextResponse> {
       { status: result.created ? 201 : 200 }
     );
   } catch (error) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/contacts",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
     console.error("Failed to add email to contacts:", error);
     return NextResponse.json(
       { error: "Failed to add email to contacts" },

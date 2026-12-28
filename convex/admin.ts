@@ -4,18 +4,14 @@ import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import type { Id } from "./_generated/dataModel";
 import { packProductFields } from "./lib/sessionPackProduct";
+import {
+  getActiveUserRowsForSubject,
+  getActiveUserForSubject,
+} from "./lib/activeUser";
 
 export async function isAdminUser(ctx: QueryCtx, userId: string): Promise<boolean> {
-  const userByUserId = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .first();
-  if (userByUserId?.role === "admin") return true;
-  const userByClerkId = await ctx.db
-    .query("users")
-    .withIndex("by_clerkId", (q) => q.eq("clerkId", userId))
-    .first();
-  return userByClerkId?.role === "admin";
+  const rows = await getActiveUserRowsForSubject(ctx, userId);
+  return rows.some((row) => row.role === "admin");
 }
 
 /**
@@ -70,17 +66,15 @@ export const getMyRole = query({
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { role: null as string | null };
     const subject = identity.subject;
-    const byUserId = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", subject))
-      .first();
-    if (byUserId?.role === "admin") return { role: "admin" };
-    const byClerkId = await ctx.db
-      .query("users")
-      .withIndex("by_clerkId", (q) => q.eq("clerkId", subject))
-      .first();
-    if (byClerkId?.role === "admin") return { role: "admin" };
-    return { role: byUserId?.role ?? byClerkId?.role ?? null };
+    const activeRows = await getActiveUserRowsForSubject(ctx, subject);
+    if (activeRows.some((row) => row.role === "admin")) {
+      return { role: "admin" };
+    }
+    const activeByUserId = activeRows.find((row) => row.userId === subject);
+    const preferred =
+      activeByUserId ??
+      (await getActiveUserForSubject(ctx, subject));
+    return { role: preferred?.role ?? null };
   },
 });
 

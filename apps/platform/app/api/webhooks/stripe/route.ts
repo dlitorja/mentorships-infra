@@ -417,7 +417,7 @@ export async function POST(req: NextRequest) {
         await reportInfo({
           source: "webhooks/stripe",
           message: `Sent checkout.session.completed event to Inngest for order ${orderId}`,
-          context: { orderId, sessionId: session.id, studentEmail },
+          context: { orderId, sessionId: session.id },
         });
         return NextResponse.json({ received: true, eventId: event.id });
       }

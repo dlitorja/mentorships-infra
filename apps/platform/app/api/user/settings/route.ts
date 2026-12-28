@@ -4,6 +4,7 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 import { api } from "@/convex/_generated/api";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { isUnauthorizedError } from "@/lib/errors";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 const updateTimeZoneSchema = z.object({
   timeZone: z.string().min(1, "Timezone is required"),
@@ -18,6 +19,9 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const clerk = await clerkClient();
     const clerkUser = await clerk.users.getUser(userId);
@@ -86,6 +90,9 @@ export async function GET(): Promise<NextResponse> {
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const clerk = await clerkClient();
