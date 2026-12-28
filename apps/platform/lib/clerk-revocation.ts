@@ -71,7 +71,8 @@ export async function revokeClerkUserAccess(
   // 1) Revoke every active session for the deleted Clerk user.
   const seenSessionIds = new Set<string>();
   const pageSize = 100;
-  for (let offset = 0; offset < 1000; offset += pageSize) {
+  const maxOffset = 10_000;
+  for (let offset = 0; offset < maxOffset; offset += pageSize) {
     let page: Array<{ id: string }> = [];
     try {
       const response = await client.sessions.getSessionList({
@@ -103,6 +104,9 @@ export async function revokeClerkUserAccess(
       }
     }
     if (page.length < pageSize) break;
+    if (offset + pageSize >= maxOffset) {
+      errorCodes.push("session_list_truncated");
+    }
   }
 
   // 2) Revoke pending Clerk invitations by explicit stored id and by email.
@@ -114,18 +118,28 @@ export async function revokeClerkUserAccess(
   for (const rawEmail of target.emails ?? []) {
     const email = rawEmail.trim().toLowerCase();
     if (!email) continue;
-    try {
-      const response = await client.invitations.getInvitationList({
-        query: email,
-        status: "pending",
-        limit: 100,
-      });
-      for (const invitation of response.data ?? []) {
+    for (let offset = 0; offset < maxOffset; offset += pageSize) {
+      let page: Array<{ id: string }> = [];
+      try {
+        const response = await client.invitations.getInvitationList({
+          query: email,
+          status: "pending",
+          limit: pageSize,
+          offset,
+        });
+        page = response.data ?? [];
+      } catch (error) {
+        if (errorStatus(error) !== 404) {
+          errorCodes.push("invitation_list_failed");
+        }
+        break;
+      }
+      for (const invitation of page) {
         if (invitation?.id) invitationIds.add(invitation.id);
       }
-    } catch (error) {
-      if (errorStatus(error) !== 404) {
-        errorCodes.push("invitation_list_failed");
+      if (page.length < pageSize) break;
+      if (offset + pageSize >= maxOffset) {
+        errorCodes.push("invitation_list_truncated");
       }
     }
   }

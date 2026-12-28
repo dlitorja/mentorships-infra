@@ -79,6 +79,27 @@ for (const variant of ["soft", "hard", "revoked"] as const) {
   });
 }
 
+test("active-user status distinguishes active, deleted, and missing rows", async () => {
+  const t = convexTest(schema, modules);
+  await seedUser(t, { userId: "user_synthetic_status_active" });
+  await seedUser(t, { userId: "user_synthetic_status_deleted", deletedAt: 1 });
+  await expect(
+    t
+      .withIdentity({ subject: "user_synthetic_status_active" })
+      .query(api.users.getActiveUserStatus, {})
+  ).resolves.toBe("active");
+  await expect(
+    t
+      .withIdentity({ subject: "user_synthetic_status_deleted" })
+      .query(api.users.getActiveUserStatus, {})
+  ).resolves.toBe("deleted");
+  await expect(
+    t
+      .withIdentity({ subject: "user_synthetic_status_missing" })
+      .query(api.users.getActiveUserStatus, {})
+  ).resolves.toBe("missing");
+});
+
 test("active-user gate accepts active control and allows profile updates", async () => {
   const t = convexTest(schema, modules);
   const subject = "user_synthetic_active_guard";
@@ -259,9 +280,14 @@ test("softDeleteUser/hardDeleteUser revoke auth, cancel both invite tables, deac
   await t
     .withIdentity({ subject: adminId })
     .mutation(api.users.restoreUser, { userId: targetId });
-  const restored = await t.run(async (ctx) => await ctx.db.get(targetDocId));
-  expect(restored?.deletedAt).toBeUndefined();
-  expect(restored?.authRevokedAt).toBeUndefined();
+  const restoredSnapshot = await t.run(async (ctx) => ({
+    user: await ctx.db.get(targetDocId),
+    instructor: await ctx.db.get(instructorId),
+  }));
+  expect(restoredSnapshot.user?.deletedAt).toBeUndefined();
+  expect(restoredSnapshot.user?.authRevokedAt).toBeUndefined();
+  expect(restoredSnapshot.instructor?.deletedAt).toBeUndefined();
+  expect(restoredSnapshot.instructor?.isActive).toBe(true);
 
   // Hard delete after soft delete re-revokes and keeps invite cancellation.
   await t

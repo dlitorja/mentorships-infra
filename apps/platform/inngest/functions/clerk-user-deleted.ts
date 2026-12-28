@@ -29,6 +29,35 @@ type ApplyClerkUserDeletedResult = {
   error?: string;
 };
 
+function isValidApplyClerkUserDeletedResult(
+  value: unknown
+): value is ApplyClerkUserDeletedResult {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.receiptKey !== "string" ||
+    typeof record.noOp !== "boolean" ||
+    typeof record.needsRevocation !== "boolean" ||
+    !["completed", "needs_operator_reconciliation", "failed", "processing"].includes(
+      String(record.status)
+    )
+  ) {
+    return false;
+  }
+  if (record.revocationTarget === null) return true;
+  if (!record.revocationTarget || typeof record.revocationTarget !== "object") {
+    return false;
+  }
+  const target = record.revocationTarget as Record<string, unknown>;
+  return (
+    typeof target.clerkUserId === "string" &&
+    Array.isArray(target.emails) &&
+    target.emails.every((email) => typeof email === "string") &&
+    Array.isArray(target.invitationIds) &&
+    target.invitationIds.every((id) => typeof id === "string")
+  );
+}
+
 /**
  * Idempotent Clerk `user.deleted` consumer.
  *
@@ -81,40 +110,75 @@ export const handleClerkUserDeleted = inngest.createFunction(
       );
     });
 
+    if (!isValidApplyClerkUserDeletedResult(applied)) {
+      throw new Error("Invalid response from /internal/clerk-user-deleted");
+    }
+
     if (applied.status === "failed") {
       throw new Error("Clerk deletion receipt is in failed state");
     }
 
     if (applied.needsRevocation && applied.revocationTarget) {
-      const revocation = await step.run("revoke-clerk-sessions-and-invitations", async () => {
-        return await revokeClerkUserAccess(applied.revocationTarget!);
-      });
+      // IMPORTANT: record failures and THROW INSIDE this step. If the step
+      // returned a failure result and we only threw later, Inngest would
+      // memoize the completed step and replay the cached failure on retries,
+      // never calling Clerk again. Throwing inside the step keeps it
+      // retryable on the next attempt.
+      const revocation = await step.run(
+        "revoke-clerk-sessions-and-invitations",
+        async () => {
+          let result;
+          try {
+            result = await revokeClerkUserAccess(applied.revocationTarget!);
+          } catch (error) {
+            await convexServerCall(
+              "/internal/clerk-user-deleted/revocation-result",
+              {
+                clerkUserId,
+                success: false,
+                error: "Clerk revocation adapter threw an exception",
+              }
+            ).catch(() => null);
+            throw error;
+          }
+          if (result.errorCodes.length > 0) {
+            await convexServerCall(
+              "/internal/clerk-user-deleted/revocation-result",
+              {
+                clerkUserId,
+                success: false,
+                sessionsRevoked: result.sessionsRevoked,
+                invitationsRevoked: result.invitationsRevoked,
+                error: `Clerk revocation incomplete: ${result.errorCodes
+                  .slice(0, 5)
+                  .join(",")}`,
+              }
+            );
+            throw new Error(
+              `Clerk revocation incomplete: ${result.errorCodes.join(",")}`
+            );
+          }
+          return result;
+        }
+      );
 
-      const revocationOk = revocation.errorCodes.length === 0;
       await step.run("record-clerk-revocation-result", async () => {
-        return await convexServerCall(
+        const recorded = await convexServerCall<{ ok?: boolean }>(
           "/internal/clerk-user-deleted/revocation-result",
           {
             clerkUserId,
-            success: revocationOk,
+            success: true,
             sessionsRevoked: revocation.sessionsRevoked,
             invitationsRevoked: revocation.invitationsRevoked,
-            ...(revocationOk
-              ? {}
-              : {
-                  error: `Clerk revocation incomplete: ${revocation.errorCodes
-                    .slice(0, 5)
-                    .join(",")}`,
-                }),
           }
         );
+        if (recorded?.ok !== true) {
+          throw new Error(
+            "Convex did not acknowledge the Clerk revocation result"
+          );
+        }
+        return recorded;
       });
-
-      if (!revocationOk) {
-        throw new Error(
-          `Clerk revocation incomplete: ${revocation.errorCodes.join(",")}`
-        );
-      }
     }
 
     if (applied.status === "needs_operator_reconciliation") {

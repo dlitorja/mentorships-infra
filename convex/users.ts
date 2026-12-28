@@ -8,6 +8,7 @@ import { writeAuditLog } from "./auditLog";
 import { isAdminUser } from "./admin";
 import {
   getActiveUserForSubject,
+  getUserSubjectStatus,
   hasClerkDeletionReceipt,
   isActiveUserDoc,
 } from "./lib/activeUser";
@@ -201,11 +202,32 @@ export const getActiveUsersByRole = query({
  */
 export const getActiveUserGate = query({
   args: {},
-  handler: async (ctx): Promise<{ active: boolean }> => {
+  returns: v.object({ active: v.boolean() }),
+  handler: async (ctx) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { active: false };
     const user = await getActiveUserForSubject(ctx, identity.subject);
     return { active: user !== null };
+  },
+});
+
+/**
+ * Status variant for middleware: distinguishes `missing` (brand-new/legacy
+ * user with no row yet -> must be allowed to finish first sign-in/sync) from
+ * `deleted` (explicit deletion/revocation marker -> edge fast-deny). Route and
+ * auth-helper gates still fail closed on missing rows.
+ */
+export const getActiveUserStatus = query({
+  args: {},
+  returns: v.union(
+    v.literal("active"),
+    v.literal("deleted"),
+    v.literal("missing")
+  ),
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return "missing" as const;
+    return await getUserSubjectStatus(ctx, identity.subject);
   },
 });
 
@@ -2063,6 +2085,7 @@ export const restoreUser = mutation({
       throw new Error("Cannot restore a user deleted from Clerk");
     }
 
+    const previousDeletedAt = targetUser.deletedAt;
     await ctx.db.patch(targetUser._id, {
       deletedAt: undefined,
       deletedBy: undefined,
@@ -2070,6 +2093,40 @@ export const restoreUser = mutation({
       deletionSource: undefined,
     });
 
-    return { success: true, userId: args.userId };
+    // Reactivate only instructor rows that THIS soft-delete deactivated
+    // (same timestamp stamp). Instructors manually inactive/deleted before
+    // the user soft-delete stay untouched.
+    const linkedInstructors = new Map<string, Doc<"instructors">>();
+    for (const id of [targetUser.userId, targetUser.clerkId]) {
+      if (!id) continue;
+      const rows = await ctx.db
+        .query("instructors")
+        .withIndex("by_userId", (q) => q.eq("userId", id))
+        .collect();
+      for (const row of rows) linkedInstructors.set(row._id, row);
+    }
+    const email = targetUser.email.trim().toLowerCase();
+    if (email) {
+      const rows = await ctx.db
+        .query("instructors")
+        .withIndex("by_email", (q) => q.eq("email", email))
+        .collect();
+      for (const row of rows) linkedInstructors.set(row._id, row);
+    }
+    let reactivatedInstructors = 0;
+    for (const instructor of linkedInstructors.values()) {
+      if (instructor.deletedAt !== previousDeletedAt) continue;
+      await ctx.db.patch(instructor._id, {
+        deletedAt: undefined,
+        isActive: true,
+      });
+      reactivatedInstructors++;
+    }
+
+    return {
+      success: true,
+      userId: args.userId,
+      reactivatedInstructors,
+    };
   },
 });

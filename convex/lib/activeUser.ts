@@ -60,6 +60,17 @@ async function getCandidateUserRows(
  * for the subject carries a deletion/revocation marker, returns an empty
  * list so a stale split row cannot keep access alive.
  */
+export type UserSubjectStatus = "active" | "deleted" | "missing";
+
+export async function getUserSubjectStatus(
+  ctx: DbCtx,
+  subject: string
+): Promise<UserSubjectStatus> {
+  const rows = await getCandidateUserRows(ctx, subject);
+  if (rows.length === 0) return "missing";
+  return rows.some((row) => !isActiveUserDoc(row)) ? "deleted" : "active";
+}
+
 export async function getActiveUserRowsForSubject(
   ctx: DbCtx,
   subject: string
@@ -97,18 +108,17 @@ export async function requireActiveUserForSubject(
 }
 
 /**
- * Deny-listing helper for legacy participant surfaces that may not have a
- * `users` row yet. Returns true when any linked row exists and is revoked,
- * deleted, hard-deleted, or auth-revoked. A missing row returns false so
- * older fixture/backfill data keeps working; once a deletion marker exists
+ * Fail-closed helper for participant surfaces: returns true when the subject
+ * has no active user row (missing OR any linked row deleted/hard-deleted/
+ * auth-revoked). Once a deletion marker exists, or no active row exists,
  * access is always denied.
  */
 export async function isUserSubjectRevoked(
   ctx: DbCtx,
   subject: string
 ): Promise<boolean> {
-  const rows = await getCandidateUserRows(ctx, subject);
-  return rows.some((row) => !isActiveUserDoc(row));
+  const status = await getUserSubjectStatus(ctx, subject);
+  return status !== "active";
 }
 
 /**

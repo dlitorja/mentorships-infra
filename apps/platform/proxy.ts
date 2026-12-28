@@ -275,20 +275,20 @@ const hasClerkKey = Boolean(
 );
 
 /**
- * Deleted-user authorization P0: check the Convex active-user gate from
+ * Deleted-user authorization P0: check the Convex active-user status from
  * middleware when available. Returns:
- *   - false: Convex explicitly says the account is inactive/deleted -> deny
- *   - true:  active account -> continue
- *   - null:  gate unavailable (missing token/config or transient error) ->
- *            fall through so the route-level fail-closed auth helpers deny
- *            or handle recovery. Never treat null as active here, but do
- *            not break signed-in navigation on a transient Convex blip.
+ *   - "deleted": explicit deletion/revocation marker -> deny at edge
+ *   - "active":  active account -> continue
+ *   - "missing": no row yet (first sign-in / legacy) -> continue so sync and
+ *                route-level guards can handle it; never deny first sign-in
+ *   - null:      status unavailable (missing token/config or transient error)
+ *                -> fall through to route-level fail-closed auth helpers.
  */
 async function checkActiveUserGate(
   authResult: Awaited<ReturnType<ClerkMiddlewareAuth>>,
   userId: string,
   pathname: string,
-): Promise<boolean | null> {
+): Promise<"active" | "deleted" | "missing" | null> {
   try {
     const token = await authResult.getToken({ template: "convex" });
     if (!token) return null;
@@ -298,10 +298,10 @@ async function checkActiveUserGate(
     const client = new ConvexHttpClient(convexUrl);
     client.setAuth(token);
     const { api } = await import("@/convex/_generated/api");
-    const gate = (await client.query(api.users.getActiveUserGate, {})) as
-      | { active?: boolean }
-      | null;
-    return gate?.active === true;
+    const status = await client.query(api.users.getActiveUserStatus, {});
+    return status === "active" || status === "deleted" || status === "missing"
+      ? status
+      : null;
   } catch (err) {
     void reportError({
       source: "proxy.active-user-gate",
@@ -440,8 +440,8 @@ async function middlewareHandler(auth: ClerkMiddlewareAuth, req: NextRequest) {
   // pass through to protected APIs or pages. Routes also call the same
   // fail-closed Convex gate in auth helpers; this is the edge fast-deny.
   if (userId && (pathname.startsWith("/api/") || isProtectedRoute(req))) {
-    const active = await checkActiveUserGate(authResult, userId, pathname);
-    if (active === false) {
+    const status = await checkActiveUserGate(authResult, userId, pathname);
+    if (status === "deleted") {
       if (pathname.startsWith("/api/")) {
         return NextResponse.json(
           { error: "Account is inactive or deleted" },

@@ -40,6 +40,12 @@ async function seedWorkspace(t: ReturnType<typeof convexTest>, args: {
   let noteId = "";
   const b2Key = `workspaces/test/file_${Math.random().toString(36).slice(2)}.png`;
   await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: args.instructorUserId,
+      clerkId: args.instructorUserId,
+      email: `${args.instructorUserId}@example.com`,
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: args.instructorUserId,
     });
@@ -247,6 +253,12 @@ test("embedImageInNote: rejects unknown b2Key (ledger-gate)", async () => {
 test("embedImageInNote: rejects b2Key whose ledger row is not yet completed", async () => {
   const t = convexTest({ schema, modules });
   const { workspaceId, noteId } = await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_instructor_1",
+      clerkId: "user_instructor_1",
+      email: "user_instructor_1@example.com",
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: "user_instructor_1",
     });
@@ -308,6 +320,12 @@ test("embedImageInNote: rejects non-image content type", async () => {
   const t = convexTest({ schema, modules });
   const b2Key = "workspaces/test/file_pdf.png";
   await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_instructor_1",
+      clerkId: "user_instructor_1",
+      email: "user_instructor_1@example.com",
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: "user_instructor_1",
     });
@@ -391,6 +409,12 @@ test("embedImageInNote: rejects b2Key owned by a different caller", async () => 
   const t = convexTest({ schema, modules });
   const b2Key = "workspaces/test/file_other.png";
   await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_instructor_1",
+      clerkId: "user_instructor_1",
+      email: "user_instructor_1@example.com",
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: "user_instructor_1",
     });
@@ -429,6 +453,12 @@ test("embedImageInNote: rejects b2Key owned by a different caller", async () => 
   // Seed a second instructor so `getWorkspaceRole` recognises
   // them as an instructor for this workspace.
   await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_instructor_2",
+      clerkId: "user_instructor_2",
+      email: "user_instructor_2@example.com",
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: "user_instructor_2",
     });
@@ -457,6 +487,12 @@ test("embedImageInNote: rejects b2Key whose ledger row belongs to a different wo
   const b2KeyA = "workspaces/test/file_cross_workspace_A.png";
   const { noteIdB } = await t.run(async (ctx) => {
     // One instructor record referenced by both workspaces.
+    await ctx.db.insert("users", {
+      userId: "user_instructor_shared",
+      clerkId: "user_instructor_shared",
+      email: "user_instructor_shared@example.com",
+      role: "instructor",
+    });
     const instructorSharedId = await ctx.db.insert("instructors", {
       userId: "user_instructor_shared",
     });

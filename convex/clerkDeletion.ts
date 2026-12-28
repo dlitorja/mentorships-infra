@@ -18,6 +18,47 @@ function clerkDeletionReceiptKey(clerkUserId: string): string {
   return `${CLERK_DELETION_RECEIPT_PREFIX}${clerkUserId}`;
 }
 
+const revocationTargetValidator = v.union(
+  v.null(),
+  v.object({
+    clerkUserId: v.string(),
+    emails: v.array(v.string()),
+    invitationIds: v.array(v.string()),
+  })
+);
+
+const applyClerkUserDeletedReturns = v.object({
+  receiptId: v.id("clerkDeletionReceipts"),
+  receiptKey: v.string(),
+  status: v.union(
+    v.literal("completed"),
+    v.literal("needs_operator_reconciliation")
+  ),
+  noOp: v.boolean(),
+  needsRevocation: v.boolean(),
+  revocationTarget: revocationTargetValidator,
+  linkedUserCount: v.number(),
+  deactivatedInstructorCount: v.number(),
+  cancelledHdInvitationCount: v.number(),
+  cancelledStudentInvitationCount: v.number(),
+  revokedShareLinks: v.optional(v.number()),
+  attempts: v.number(),
+  error: v.optional(v.string()),
+});
+
+const clerkRevocationResultReturns = v.object({
+  ok: v.boolean(),
+  clerkRevocationStatus: v.union(
+    v.literal("pending"),
+    v.literal("completed"),
+    v.literal("failed"),
+    v.null()
+  ),
+  revokedSessionCount: v.number(),
+  revokedInvitationCount: v.number(),
+  error: v.optional(v.string()),
+});
+
 async function collectLinkedUsers(
   ctx: MutationCtx | QueryCtx,
   clerkUserId: string
@@ -100,6 +141,7 @@ export const applyClerkUserDeleted = internalMutation({
     occurredAt: v.optional(v.number()),
     source: v.optional(v.string()),
   },
+  returns: applyClerkUserDeletedReturns,
   handler: async (ctx, args) => {
     const clerkUserId = args.clerkUserId.trim();
     if (!clerkUserId) {
@@ -333,6 +375,7 @@ export const recordClerkUserDeletedRevocation = internalMutation({
     invitationsRevoked: v.optional(v.number()),
     error: v.optional(v.string()),
   },
+  returns: clerkRevocationResultReturns,
   handler: async (ctx, args) => {
     const key = clerkDeletionReceiptKey(args.clerkUserId.trim());
     const receipt = await ctx.db
@@ -342,22 +385,51 @@ export const recordClerkUserDeletedRevocation = internalMutation({
     if (!receipt) {
       throw new Error("Clerk deletion receipt not found");
     }
+    // Terminal success is idempotent: replaying the same result must not
+    // mutate counts/error or downgrade the receipt.
+    if (receipt.clerkRevocationStatus === "completed") {
+      return {
+        ok: true,
+        clerkRevocationStatus: "completed" as const,
+        revokedSessionCount: receipt.revokedSessionCount ?? 0,
+        revokedInvitationCount: receipt.revokedInvitationCount ?? 0,
+        error:
+          receipt.status === "needs_operator_reconciliation"
+            ? receipt.error
+            : undefined,
+      };
+    }
     const now = Date.now();
     const nextError = args.success
       ? receipt.status === "needs_operator_reconciliation"
         ? receipt.error
         : undefined
       : (args.error ?? "Clerk session/invitation revocation failed");
+    const nextSessionCount = Math.max(
+      receipt.revokedSessionCount ?? 0,
+      Math.max(0, Math.floor(args.sessionsRevoked ?? 0))
+    );
+    const nextInvitationCount = Math.max(
+      receipt.revokedInvitationCount ?? 0,
+      Math.max(0, Math.floor(args.invitationsRevoked ?? 0))
+    );
+    const status: "completed" | "failed" = args.success
+      ? "completed"
+      : "failed";
     await ctx.db.patch(receipt._id, {
-      clerkRevocationStatus: args.success ? "completed" : "failed",
-      revokedSessionCount:
-        (receipt.revokedSessionCount ?? 0) + (args.sessionsRevoked ?? 0),
-      revokedInvitationCount:
-        (receipt.revokedInvitationCount ?? 0) + (args.invitationsRevoked ?? 0),
+      clerkRevocationStatus: status,
+      revokedSessionCount: nextSessionCount,
+      revokedInvitationCount: nextInvitationCount,
       error: nextError,
       updatedAt: now,
     });
-    return await ctx.db.get(receipt._id);
+    return {
+      ok: true,
+      clerkRevocationStatus: status,
+      revokedSessionCount: nextSessionCount,
+      revokedInvitationCount: nextInvitationCount,
+      error: nextError,
+    };
   },
 });
 
@@ -366,6 +438,7 @@ export const markClerkUserDeletionFailed = internalMutation({
     clerkUserId: v.string(),
     error: v.string(),
   },
+  returns: v.id("clerkDeletionReceipts"),
   handler: async (ctx, args) => {
     const clerkUserId = args.clerkUserId.trim();
     const key = clerkDeletionReceiptKey(clerkUserId);

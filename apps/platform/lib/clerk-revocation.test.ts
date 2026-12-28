@@ -61,6 +61,7 @@ describe("revokeClerkUserAccess", () => {
       query: "synthetic.deleted@example.test",
       status: "pending",
       limit: 100,
+      offset: 0,
     });
     expect(client.invitations.revokeInvitation).toHaveBeenCalledWith(
       "inv_explicit_1"

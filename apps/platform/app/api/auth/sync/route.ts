@@ -112,7 +112,9 @@ export async function GET(request?: Request) {
     // 500 and never a resurrected Convex row.
     if (
       error instanceof Error &&
-      /deleted|revoked/i.test(error.message)
+      error.message.startsWith(
+        "Account has been deleted and cannot be restored by sync"
+      )
     ) {
       return NextResponse.json(
         { error: "Account is deleted or inactive" },

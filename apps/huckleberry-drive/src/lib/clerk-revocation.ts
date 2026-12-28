@@ -62,13 +62,27 @@ export async function revokeClerkUserAccess(
   let sessionsRevoked = 0;
   let invitationsRevoked = 0;
 
-  try {
-    const response = await client.sessions.getSessionList({
-      userId: target.clerkUserId,
-      limit: 100,
-    });
-    for (const session of response.data ?? []) {
-      if (!session?.id) continue;
+  const pageSize = 100;
+  const maxOffset = 10_000;
+  const seenSessionIds = new Set<string>();
+  for (let offset = 0; offset < maxOffset; offset += pageSize) {
+    let page: Array<{ id: string }> = [];
+    try {
+      const response = await client.sessions.getSessionList({
+        userId: target.clerkUserId,
+        limit: pageSize,
+        offset,
+      });
+      page = response.data ?? [];
+    } catch (error) {
+      if (errorStatus(error) !== 404) {
+        errorCodes.push("session_list_failed");
+      }
+      break;
+    }
+    for (const session of page) {
+      if (!session?.id || seenSessionIds.has(session.id)) continue;
+      seenSessionIds.add(session.id);
       try {
         await client.sessions.revokeSession(session.id);
         sessionsRevoked++;
@@ -80,9 +94,9 @@ export async function revokeClerkUserAccess(
         }
       }
     }
-  } catch (error) {
-    if (errorStatus(error) !== 404) {
-      errorCodes.push("session_list_failed");
+    if (page.length < pageSize) break;
+    if (offset + pageSize >= maxOffset) {
+      errorCodes.push("session_list_truncated");
     }
   }
 
@@ -92,18 +106,28 @@ export async function revokeClerkUserAccess(
   for (const rawEmail of target.emails ?? []) {
     const email = rawEmail.trim().toLowerCase();
     if (!email) continue;
-    try {
-      const response = await client.invitations.getInvitationList({
-        query: email,
-        status: "pending",
-        limit: 100,
-      });
-      for (const invitation of response.data ?? []) {
+    for (let offset = 0; offset < maxOffset; offset += pageSize) {
+      let page: Array<{ id: string }> = [];
+      try {
+        const response = await client.invitations.getInvitationList({
+          query: email,
+          status: "pending",
+          limit: pageSize,
+          offset,
+        });
+        page = response.data ?? [];
+      } catch (error) {
+        if (errorStatus(error) !== 404) {
+          errorCodes.push("invitation_list_failed");
+        }
+        break;
+      }
+      for (const invitation of page) {
         if (invitation?.id) invitationIds.add(invitation.id);
       }
-    } catch (error) {
-      if (errorStatus(error) !== 404) {
-        errorCodes.push("invitation_list_failed");
+      if (page.length < pageSize) break;
+      if (offset + pageSize >= maxOffset) {
+        errorCodes.push("invitation_list_truncated");
       }
     }
   }

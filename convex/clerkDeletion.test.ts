@@ -278,6 +278,42 @@ test("clerk user.deleted: failed Clerk revocation is retried without duplicating
   expect(snapshot.audits).toHaveLength(1);
 });
 
+test("clerk user.deleted: repeated revocation results do not mutate completed receipt counts", async () => {
+  const t = convexTest(schema, modules);
+  await seedDeletionFixture(t);
+  await t.mutation(internal.clerkDeletion.applyClerkUserDeleted, {
+    clerkUserId: DELETED_CLERK_ID,
+  });
+  await t.mutation(
+    internal.clerkDeletion.recordClerkUserDeletedRevocation,
+    {
+      clerkUserId: DELETED_CLERK_ID,
+      success: true,
+      sessionsRevoked: 2,
+      invitationsRevoked: 1,
+    }
+  );
+  const second = await t.mutation(
+    internal.clerkDeletion.recordClerkUserDeletedRevocation,
+    {
+      clerkUserId: DELETED_CLERK_ID,
+      success: true,
+      sessionsRevoked: 5,
+      invitationsRevoked: 5,
+    }
+  );
+  expect(second).toMatchObject({
+    clerkRevocationStatus: "completed",
+    revokedSessionCount: 2,
+    revokedInvitationCount: 1,
+  });
+  const receipt = await t.run(async (ctx) => {
+    return await ctx.db.query("clerkDeletionReceipts").first();
+  });
+  expect(receipt?.revokedSessionCount).toBe(2);
+  expect(receipt?.revokedInvitationCount).toBe(1);
+});
+
 test("clerk user.deleted: missing linked user records needs_operator_reconciliation (no silent success)", async () => {
   const t = convexTest(schema, modules);
   const unknownId = "user_synthetic_missing_0003";

@@ -31,6 +31,14 @@ async function seedStudentInstructor(
       lastName: "Student",
       role: "student",
     });
+    await ctx.db.insert("users", {
+      userId: opts.instructorUserId,
+      clerkId: opts.instructorUserId,
+      email: "instructor@example.com",
+      firstName: "Test",
+      lastName: "Instructor",
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: opts.instructorUserId,
       email: "instructor@example.com",

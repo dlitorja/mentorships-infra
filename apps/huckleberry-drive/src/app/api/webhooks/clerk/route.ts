@@ -18,6 +18,35 @@ type ApplyClerkUserDeletedResult = {
   } | null;
 };
 
+function isValidApplyClerkUserDeletedResult(
+  value: unknown
+): value is ApplyClerkUserDeletedResult {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.receiptKey !== "string" ||
+    typeof record.noOp !== "boolean" ||
+    typeof record.needsRevocation !== "boolean" ||
+    !["completed", "needs_operator_reconciliation", "failed", "processing"].includes(
+      String(record.status)
+    )
+  ) {
+    return false;
+  }
+  if (record.revocationTarget === null) return true;
+  if (!record.revocationTarget || typeof record.revocationTarget !== "object") {
+    return false;
+  }
+  const target = record.revocationTarget as Record<string, unknown>;
+  return (
+    typeof target.clerkUserId === "string" &&
+    Array.isArray(target.emails) &&
+    target.emails.every((email) => typeof email === "string") &&
+    Array.isArray(target.invitationIds) &&
+    target.invitationIds.every((id) => typeof id === "string")
+  );
+}
+
 export async function POST(req: NextRequest): Promise<NextResponse> {
   console.log("[webhook/clerk] Received POST request");
 
@@ -71,13 +100,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           source: "drive_clerk_webhook",
         }
       );
+      if (!isValidApplyClerkUserDeletedResult(applied)) {
+        throw new Error("Invalid response from /internal/clerk-user-deleted");
+      }
+      if (applied.status === "failed") {
+        throw new Error("Clerk deletion receipt is in failed state");
+      }
 
       if (applied.needsRevocation && applied.revocationTarget) {
         const revocation = await revokeClerkUserAccess(
           applied.revocationTarget
         );
         const ok = revocation.errorCodes.length === 0;
-        await convexServerCall(
+        const recorded = await convexServerCall<{ ok?: boolean }>(
           "/internal/clerk-user-deleted/revocation-result",
           {
             clerkUserId: userId,
@@ -93,6 +128,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
                 }),
           }
         );
+        if (recorded?.ok !== true) {
+          throw new Error("Convex did not acknowledge Clerk revocation result");
+        }
         if (!ok) {
           return NextResponse.json(
             { error: "Clerk revocation incomplete" },

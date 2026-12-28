@@ -50,7 +50,10 @@ export async function POST(
       });
       clerkErrors.push(...revocation.errorCodes);
     } catch {
-      // Fall back to revoking any explicit HD invitation ids individually.
+      // Surface the skipped session revocation (local access is still
+      // blocked by Convex authRevokedAt/active-user guards) and fall back to
+      // revoking any explicit HD invitation ids individually.
+      clerkErrors.push("session_revoke_skipped");
       for (const inv of pendingInvitations) {
         if (inv.clerkInvitationId) {
           const result = await revokeClerkInvitation(inv.clerkInvitationId);
