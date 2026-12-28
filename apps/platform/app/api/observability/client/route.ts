@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 import { reportError } from "@/lib/observability";
 import { protectWithRateLimit } from "@/lib/ratelimit";
@@ -56,6 +57,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const { userId } = await auth();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await isActiveUser(userId))) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const contentLength = Number(request.headers.get("content-length") ?? "0");

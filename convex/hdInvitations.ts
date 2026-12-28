@@ -3,23 +3,14 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { writeAuditLog } from "./auditLog";
-
-async function getAdminUser(ctx: QueryCtx | MutationCtx, identitySubject: string): Promise<Doc<"users"> | null> {
-  const byUserId = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", identitySubject))
-    .first();
-  if (byUserId) return byUserId;
-
-  const byClerkId = await ctx.db
-    .query("users")
-    .withIndex("by_clerkId", (q) => q.eq("clerkId", identitySubject))
-    .first();
-  return byClerkId;
-}
+import {
+  getActiveUserForSubject,
+  hasClerkDeletionReceipt,
+  isActiveUserDoc,
+} from "./lib/activeUser";
 
 async function requireAdminUser(ctx: QueryCtx | MutationCtx, identitySubject: string): Promise<Doc<"users">> {
-  const user = await getAdminUser(ctx, identitySubject);
+  const user = await getActiveUserForSubject(ctx, identitySubject);
   if (!user || user.role !== "admin") {
     throw new Error("Admin access required");
   }
@@ -137,6 +128,16 @@ export const createHdInvitation = mutation({
     await requireAdminUser(ctx, identity.subject);
 
     const emailLower = args.email.toLowerCase().trim();
+
+    // Never mint a new invitation (or later resurrect access) for an
+    // email belonging to a deleted/revoked user.
+    const existingUsersForEmail = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", emailLower))
+      .collect();
+    if (existingUsersForEmail.some((user) => !isActiveUserDoc(user))) {
+      throw new Error("Cannot create invitation for a deleted account");
+    }
 
     const existingPending = await ctx.db
       .query("hdInvitations")
@@ -416,6 +417,8 @@ type AcceptHdInvitationFromClerkResult =
       existingUserId: Id<"users">;
       existingClerkUserId: string;
     }
+  | { success: false; reason: "deleted_account" }
+  | { success: false; reason: "invitation_not_pending" }
   | { success: true; reused: boolean };
 
 export const acceptHdInvitationFromClerk = action({
@@ -459,6 +462,12 @@ export const acceptHdInvitationFromClerk = action({
           existingInstructorId: accepted.existingInstructorId,
           existingClerkUserId: accepted.existingClerkUserId,
         };
+      }
+      if (accepted.reason === "deleted_account") {
+        return { success: false, reason: "deleted_account" };
+      }
+      if (accepted.reason === "invitation_not_pending") {
+        return { success: false, reason: "invitation_not_pending" };
       }
       return {
         success: false,
@@ -508,7 +517,9 @@ type MarkInvitationAcceptedResult =
       reason: "user_already_linked";
       existingUserId: Id<"users">;
       existingClerkUserId: string;
-    };
+    }
+  | { success: false; reason: "deleted_account" }
+  | { success: false; reason: "invitation_not_pending" };
 
 export const markInvitationAccepted = internalMutation({
   args: {
@@ -521,12 +532,42 @@ export const markInvitationAccepted = internalMutation({
       throw new Error("Invitation not found");
     }
 
-    const existingUser = await ctx.db
+    if (invitation.status !== "pending") {
+      return { success: false, reason: "invitation_not_pending" };
+    }
+
+    if (await hasClerkDeletionReceipt(ctx, args.clerkUserId)) {
+      await writeAuditLog(ctx, {
+        actorId: "system",
+        actorRole: "system",
+        action: "hd_invitation_deleted_account_refused",
+        targetType: "hdInvitation",
+        targetId: args.invitationId,
+        details: `Invitation ${args.invitationId} refused: Clerk deletion receipt exists for ${args.clerkUserId}`,
+        metadata: { invitationId: args.invitationId, newClerkUserId: args.clerkUserId },
+      });
+      return { success: false, reason: "deleted_account" };
+    }
+
+    const existingUsersByClerkId = await ctx.db
       .query("users")
       .withIndex("by_clerkId", (q) => q.eq("clerkId", args.clerkUserId))
-      .first();
+      .collect();
 
-    if (existingUser) {
+    if (existingUsersByClerkId.some((user) => !isActiveUserDoc(user))) {
+      await writeAuditLog(ctx, {
+        actorId: "system",
+        actorRole: "system",
+        action: "hd_invitation_deleted_account_refused",
+        targetType: "hdInvitation",
+        targetId: args.invitationId,
+        details: `Invitation ${args.invitationId} refused: linked user for ${args.clerkUserId} is deleted or revoked`,
+        metadata: { invitationId: args.invitationId, newClerkUserId: args.clerkUserId },
+      });
+      return { success: false, reason: "deleted_account" };
+    }
+
+    if (existingUsersByClerkId.length > 0) {
       await ctx.db.patch(args.invitationId, {
         status: "accepted",
         clerkInvitationId: args.clerkUserId,
@@ -541,7 +582,26 @@ export const markInvitationAccepted = internalMutation({
       .query("users")
       .withIndex("by_email", (q) => q.eq("email", normalizedEmail))
       .collect();
-    const liveUsersByEmail = usersByEmail.filter((u) => u.deletedAt === undefined);
+
+    // Deleted-user P0: any deleted/hard-deleted/revoked row for this email
+    // blocks invite acceptance and prevents creating a replacement row.
+    if (usersByEmail.some((user) => !isActiveUserDoc(user))) {
+      await writeAuditLog(ctx, {
+        actorId: "system",
+        actorRole: "system",
+        action: "hd_invitation_deleted_account_refused",
+        targetType: "hdInvitation",
+        targetId: args.invitationId,
+        details: `Invitation ${args.invitationId} refused: email ${normalizedEmail} belongs to a deleted or revoked user`,
+        metadata: {
+          invitationId: args.invitationId,
+          email: normalizedEmail,
+          newClerkUserId: args.clerkUserId,
+        },
+      });
+      return { success: false, reason: "deleted_account" };
+    }
+    const liveUsersByEmail = usersByEmail;
 
     let liveInstructorByEmail: Doc<"instructors"> | null = null;
     if (invitation.role === "instructor") {

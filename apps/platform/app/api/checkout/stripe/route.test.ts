@@ -5,6 +5,10 @@ import { getConvexClient } from "@/lib/convex";
 import { stripe } from "@/lib/stripe";
 import { convexServerCall } from "@/lib/convex-server-call";
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: async () => true,
+}));
+
 vi.mock("@/lib/convex", () => ({
   getConvexClient: vi.fn(),
 }));
@@ -88,7 +92,10 @@ describe("POST /api/checkout/stripe", () => {
       if (args.status === "failed") return { ...order, status: "failed" }; // updateOrder
       return null;
     });
-    mockConvexServerCall.mockResolvedValue(order);
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/users/deleted-email-status") return { deleted: false };
+      return order;
+    });
     mockStripePricesRetrieve.mockResolvedValue({
       unit_amount: 50000,
       currency: "usd",
@@ -138,6 +145,16 @@ describe("POST /api/checkout/stripe", () => {
     const response = await POST(makeCheckoutRequest());
 
     expect(response.status).toBe(409);
+    expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 for guest checkout whose email belongs to a deleted account", async () => {
+    mockConvexServerCall.mockResolvedValueOnce({ deleted: true });
+    const response = await POST(makeCheckoutRequest());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Account is inactive or deleted",
+    });
     expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
   });
 

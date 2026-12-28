@@ -4,6 +4,7 @@ import { requireAdmin, UnauthorizedError, ForbiddenError } from "@/lib/auth";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { api } from "@/convex/_generated/api";
 import { revokeClerkInvitation } from "@/lib/clerk-invitations";
+import { revokeClerkUserAccess } from "@/lib/clerk-revocation";
 
 interface Params {
   params: Promise<{ userId: string }>;
@@ -31,14 +32,34 @@ export async function POST(
       { token: convexToken }
     );
 
+    // Convex softDeleteUser also cancels both hdInvitations and
+    // studentInvitations, sets authRevokedAt, deactivates linked instructors,
+    // and blocks workspace/session access through the active-user guard.
     await fetchMutation(api.users.softDeleteUser, { userId }, { token: convexToken });
 
     const clerkErrors: string[] = [];
-    for (const inv of pendingInvitations) {
-      if (inv.clerkInvitationId) {
-        const result = await revokeClerkInvitation(inv.clerkInvitationId);
-        if (!result.success) {
-          clerkErrors.push(`Invitation ${inv.clerkInvitationId}: ${result.message}`);
+    // Revoke pending Clerk invitations (HD + student) and active sessions for
+    // the deleted account. Best-effort: do not roll back local deletion.
+    try {
+      const revocation = await revokeClerkUserAccess({
+        clerkUserId: userWithFiles.user.clerkId || userWithFiles.user.userId,
+        invitationIds: pendingInvitations
+          .map((inv) => inv.clerkInvitationId)
+          .filter((id): id is string => typeof id === "string" && id.length > 0),
+        emails: [userWithFiles.user.email],
+      });
+      clerkErrors.push(...revocation.errorCodes);
+    } catch {
+      // Surface the skipped session revocation (local access is still
+      // blocked by Convex authRevokedAt/active-user guards) and fall back to
+      // revoking any explicit HD invitation ids individually.
+      clerkErrors.push("session_revoke_skipped");
+      for (const inv of pendingInvitations) {
+        if (inv.clerkInvitationId) {
+          const result = await revokeClerkInvitation(inv.clerkInvitationId);
+          if (!result.success) {
+            clerkErrors.push(`Invitation ${inv.clerkInvitationId}: ${result.message}`);
+          }
         }
       }
     }

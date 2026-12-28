@@ -1,5 +1,9 @@
 import { auth } from "@clerk/nextjs/server";
-import { getServerUserRole } from "@/lib/auth-helpers";
+import {
+  assertActiveUser,
+  getServerUserRole,
+  requireActiveUser,
+} from "@/lib/auth-helpers";
 
 export class UnauthorizedError extends Error {
   constructor(message = "Unauthorized") {
@@ -13,16 +17,26 @@ export function isUnauthorizedError(error: unknown): error is UnauthorizedError 
 }
 
 export async function requireAuth() {
-  const { userId } = await auth();
-  if (!userId) {
-    throw new UnauthorizedError();
+  try {
+    return await requireActiveUser();
+  } catch (error) {
+    // Preserve this module's typed UnauthorizedError for callers/tests while
+    // still failing closed for deleted accounts and backend outages.
+    if (error instanceof Error && error.name === "UnauthorizedError") {
+      throw new UnauthorizedError(error.message);
+    }
+    throw error;
   }
-  return userId;
 }
 
 export async function getUser() {
   const { userId } = await auth();
   if (!userId) {
+    return null;
+  }
+  try {
+    await assertActiveUser(userId);
+  } catch {
     return null;
   }
   return { id: userId };
@@ -47,6 +61,7 @@ export async function getDbUser(): Promise<DbUser> {
   if (!userId) {
     throw new UnauthorizedError();
   }
+  await assertActiveUser(userId);
   // Fast path: use claims role when present; fallback to server API.
   // `getServerUserRole` now returns `{ role, hasKey }` (HUC-47 refactor
   // so callers can distinguish stale-JWT demotions from no-key-at-all);

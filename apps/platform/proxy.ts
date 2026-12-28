@@ -275,6 +275,46 @@ const hasClerkKey = Boolean(
 );
 
 /**
+ * Deleted-user authorization P0: check the Convex active-user status from
+ * middleware when available. Returns:
+ *   - "deleted": explicit deletion/revocation marker -> deny at edge
+ *   - "active":  active account -> continue
+ *   - "missing": no row yet (first sign-in / legacy) -> continue so sync and
+ *                route-level guards can handle it; never deny first sign-in
+ *   - null:      status unavailable (missing token/config or transient error)
+ *                -> fall through to route-level fail-closed auth helpers.
+ */
+async function checkActiveUserGate(
+  authResult: Awaited<ReturnType<ClerkMiddlewareAuth>>,
+  userId: string,
+  pathname: string,
+): Promise<"active" | "deleted" | "missing" | null> {
+  try {
+    const token = await authResult.getToken({ template: "convex" });
+    if (!token) return null;
+    const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+    if (!convexUrl) return null;
+    const { ConvexHttpClient } = await import("convex/browser");
+    const client = new ConvexHttpClient(convexUrl);
+    client.setAuth(token);
+    const { api } = await import("@/convex/_generated/api");
+    const status = await client.query(api.users.getActiveUserStatus, {});
+    return status === "active" || status === "deleted" || status === "missing"
+      ? status
+      : null;
+  } catch (err) {
+    void reportError({
+      source: "proxy.active-user-gate",
+      error: err instanceof Error ? err : new Error(String(err)),
+      message: "Convex active-user gate lookup failed in middleware",
+      level: "warn",
+      context: { userId, pathname },
+    }).catch(() => null);
+    return null;
+  }
+}
+
+/**
  * Authenticated request handler for the Clerk-enabled middleware path.
  * Applies rate limiting, CSRF checks, and route-level access control.
  */
@@ -394,6 +434,24 @@ async function middlewareHandler(auth: ClerkMiddlewareAuth, req: NextRequest) {
   // Allow public pages
   if (isPublicPage(req)) {
     return NextResponse.next();
+  }
+
+  // Deleted-user gate: a cached JWT for a deleted/revoked account must not
+  // pass through to protected APIs or pages. Routes also call the same
+  // fail-closed Convex gate in auth helpers; this is the edge fast-deny.
+  if (userId && (pathname.startsWith("/api/") || isProtectedRoute(req))) {
+    const status = await checkActiveUserGate(authResult, userId, pathname);
+    if (status === "deleted") {
+      if (pathname.startsWith("/api/")) {
+        return NextResponse.json(
+          { error: "Account is inactive or deleted" },
+          { status: 401 }
+        );
+      }
+      const signInUrl = new URL("/sign-in", req.url);
+      signInUrl.searchParams.set("error", "account_inactive");
+      return NextResponse.redirect(signInUrl);
+    }
   }
 
   // Protect API routes (except public ones)

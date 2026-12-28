@@ -855,6 +855,32 @@ const httpCreateUser = httpAction(async (ctx, request) => {
   return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
 });
 
+const httpCheckDeletedUserEmail = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let email = "";
+  try {
+    const body = (await request.json()) as { email?: unknown };
+    email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!email) {
+    return new Response(JSON.stringify({ error: "email is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const deleted = await ctx.runQuery(internal.users.hasDeletedUserForEmail, {
+    email,
+  });
+  return new Response(JSON.stringify({ deleted }), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
 /**
  * Upsert a Discord action queue row. Protected by CONVEX_HTTP_KEY.
  *
@@ -1567,6 +1593,12 @@ http.route({
   path: "/users/create",
   method: "POST",
   handler: httpCreateUser,
+});
+
+http.route({
+  path: "/users/deleted-email-status",
+  method: "POST",
+  handler: httpCheckDeletedUserEmail,
 });
 
 http.route({
@@ -2474,8 +2506,17 @@ export const httpAcceptStudentInvitationById = httpAction(async (ctx, request) =
   if (!verifyAuth(request)) return unauthorizedResponse();
 
   let invitationId: string;
+  let clerkUserId: string | undefined;
   try {
-    ({ invitationId } = (await request.json()) as { invitationId: string });
+    const body = (await request.json()) as {
+      invitationId?: unknown;
+      clerkUserId?: unknown;
+    };
+    invitationId = typeof body.invitationId === "string" ? body.invitationId : "";
+    clerkUserId =
+      typeof body.clerkUserId === "string" && body.clerkUserId.trim()
+        ? body.clerkUserId.trim()
+        : undefined;
   } catch {
     return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
       status: 400,
@@ -2493,7 +2534,10 @@ export const httpAcceptStudentInvitationById = httpAction(async (ctx, request) =
   try {
     const result = await ctx.runMutation(
       internal.studentInvitations.acceptStudentInvitationByIdInternal,
-      { invitationId: invitationId as Id<"studentInvitations"> }
+      {
+        invitationId: invitationId as Id<"studentInvitations">,
+        ...(clerkUserId ? { clerkUserId } : {}),
+      }
     );
     return new Response(JSON.stringify(result), {
       headers: { "Content-Type": "application/json" },
@@ -6167,6 +6211,149 @@ http.route({
   path: "/support-inbox/digest/run",
   method: "POST",
   handler: httpRunSupportInboxDigest,
+});
+
+const httpApplyClerkUserDeleted = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const record = body as Record<string, unknown>;
+  const clerkUserId =
+    typeof record.clerkUserId === "string" ? record.clerkUserId.trim() : "";
+  if (!clerkUserId) {
+    return new Response(JSON.stringify({ error: "clerkUserId is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const eventId =
+    typeof record.eventId === "string" && record.eventId.trim()
+      ? record.eventId.trim().slice(0, 200)
+      : undefined;
+  const occurredAt =
+    typeof record.occurredAt === "number" &&
+    Number.isFinite(record.occurredAt)
+      ? record.occurredAt
+      : undefined;
+  const source =
+    typeof record.source === "string" && record.source.trim()
+      ? record.source.trim().slice(0, 64)
+      : undefined;
+
+  try {
+    const result = await ctx.runMutation(
+      internal.clerkDeletion.applyClerkUserDeleted,
+      { clerkUserId, eventId, occurredAt, source }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (err) {
+    console.error("[httpApplyClerkUserDeleted] failed:", err);
+    return new Response(
+      JSON.stringify({ error: "Clerk deletion processing failed" }),
+      {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  }
+});
+
+http.route({
+  path: "/internal/clerk-user-deleted",
+  method: "POST",
+  handler: httpApplyClerkUserDeleted,
+});
+
+const httpRecordClerkUserDeletedRevocation = httpAction(
+  async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return new Response(JSON.stringify({ error: "Invalid body" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const record = body as Record<string, unknown>;
+    const clerkUserId =
+      typeof record.clerkUserId === "string" ? record.clerkUserId.trim() : "";
+    if (!clerkUserId || typeof record.success !== "boolean") {
+      return new Response(
+        JSON.stringify({ error: "clerkUserId and success are required" }),
+        {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+    const toCount = (value: unknown): number | undefined =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? Math.floor(value)
+        : undefined;
+    const error =
+      typeof record.error === "string" && record.error
+        ? record.error.slice(0, 500)
+        : undefined;
+    try {
+      const receipt = await ctx.runMutation(
+        internal.clerkDeletion.recordClerkUserDeletedRevocation,
+        {
+          clerkUserId,
+          success: record.success,
+          sessionsRevoked: toCount(record.sessionsRevoked),
+          invitationsRevoked: toCount(record.invitationsRevoked),
+          error,
+        }
+      );
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          clerkRevocationStatus: receipt?.clerkRevocationStatus ?? null,
+          revokedSessionCount: receipt?.revokedSessionCount ?? 0,
+          revokedInvitationCount: receipt?.revokedInvitationCount ?? 0,
+        }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    } catch (err) {
+      console.error("[httpRecordClerkUserDeletedRevocation] failed:", err);
+      return new Response(
+        JSON.stringify({ error: "Clerk deletion revocation update failed" }),
+        {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+  }
+);
+
+http.route({
+  path: "/internal/clerk-user-deleted/revocation-result",
+  method: "POST",
+  handler: httpRecordClerkUserDeletedRevocation,
 });
 
 export default http;

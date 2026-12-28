@@ -8,11 +8,16 @@ import { describeProviderError } from "@/lib/checkout-errors";
 import crypto from "node:crypto";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 const checkoutSchema = z.object({
   packId: z.string().min(1, "packId is required"),
   email: z.string().email().optional(),
   fullName: z.string().optional(),
+});
+
+const deletedEmailStatusSchema = z.object({
+  deleted: z.boolean(),
 });
 
 /**
@@ -59,6 +64,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     try {
       const authRes = await auth();
       authedUserId = authRes?.userId ?? null;
+      if (authedUserId && !(await isActiveUser(authedUserId))) {
+        return NextResponse.json({ error: "Account is inactive or deleted" }, { status: 403 });
+      }
     } catch (e: any) {
       const status = e?.status ?? e?.statusCode;
       const code = e?.code ?? (typeof e?.message === "string" ? e.message : undefined);
@@ -77,6 +85,35 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
       const client = await clerkClient();
       const normalizedEmail = email.trim().toLowerCase();
+      // Deleted-user P0: reject checkout email belonging to a deleted account.
+      let deletionStatus: unknown;
+      try {
+        deletionStatus = await convexServerCall<unknown>(
+          "/users/deleted-email-status",
+          { email: normalizedEmail }
+        );
+      } catch (error) {
+        console.error("Failed to preflight deleted-user checkout:", error);
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      const parsedDeletionStatus =
+        deletedEmailStatusSchema.safeParse(deletionStatus);
+      if (!parsedDeletionStatus.success) {
+        console.error("Invalid deleted-user checkout preflight response");
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      if (parsedDeletionStatus.data.deleted) {
+        return NextResponse.json(
+          { error: "Account is inactive or deleted" },
+          { status: 403 }
+        );
+      }
       try {
         const { data } = await client.users.getUserList({ emailAddress: [normalizedEmail] } as any);
         if (data.length > 0) {
@@ -132,6 +169,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           role: "student",
         });
       } catch (error) {
+        if (
+          error instanceof Error &&
+          /deleted|receipt/i.test(error.message)
+        ) {
+          return NextResponse.json(
+            { error: "Account is inactive or deleted" },
+            { status: 403 }
+          );
+        }
         console.error("Failed to upsert Convex user for guest checkout:", error);
       }
     }

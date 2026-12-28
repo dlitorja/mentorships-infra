@@ -9,6 +9,7 @@ import {
   DAILY_MAX_RECORDING_SECONDS,
 } from "@/lib/daily";
 import { reportError } from "@/lib/observability";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 export const runtime = "nodejs";
 
@@ -20,6 +21,9 @@ export async function GET(
     const clerkAuth = await auth();
     if (!clerkAuth.userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(clerkAuth.userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const token = await clerkAuth.getToken({ template: "convex" });
     if (!token) {

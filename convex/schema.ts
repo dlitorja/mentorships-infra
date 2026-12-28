@@ -14,6 +14,13 @@ export default defineSchema({
     deletedAt: v.optional(v.number()),
     deletedBy: v.optional(v.string()),
     hardDeletedAt: v.optional(v.number()),
+    // Central deleted-user authorization P0 fields (additive/widen).
+    // `authRevokedAt` blocks every auth/participant gate; `deletedFromClerkAt`
+    // records a Clerk `user.deleted` receipt outcome on the user row;
+    // `deletionSource` identifies the actor/path that deleted the account.
+    authRevokedAt: v.optional(v.number()),
+    deletedFromClerkAt: v.optional(v.number()),
+    deletionSource: v.optional(v.string()),
     // PR admin-onboarding #1: set when a Convex-only split is requested
     // (adminOnboardings.isSeparateStudentRecord = true). The Clerk account
     // stays single, but Convex distinguishes the split record so per-pair
@@ -1532,6 +1539,9 @@ export default defineSchema({
     expiresAt: v.number(),
     status: v.union(v.literal("pending"), v.literal("accepted"), v.literal("expired"), v.literal("cancelled")),
     deletedAt: v.optional(v.number()),
+    // Deleted-user authorization P0: cancellation/revocation audit fields.
+    revokedAt: v.optional(v.number()),
+    revokeReason: v.optional(v.string()),
     legacyId: v.optional(v.string()),
   }).index("by_email", ["email"])
     .index("by_instructorId", ["instructorId"])
@@ -1749,6 +1759,41 @@ export default defineSchema({
     createdAt: v.optional(v.number()),
   }).index("by_clerkUserId", ["clerkUserId"]),
 
+  // Idempotency/audit receipts for Clerk `user.deleted` webhook processing.
+  // Keyed by deterministic `clerk-user-deleted:<clerkUserId>` so delivery
+  // retries and out-of-order events are no-ops after a completed receipt.
+  clerkDeletionReceipts: defineTable({
+    key: v.string(),
+    clerkUserId: v.string(),
+    source: v.optional(v.string()),
+    eventId: v.optional(v.string()),
+    occurredAt: v.optional(v.number()),
+    status: v.union(
+      v.literal("processing"),
+      v.literal("completed"),
+      v.literal("needs_operator_reconciliation"),
+      v.literal("failed")
+    ),
+    attempts: v.number(),
+    error: v.optional(v.string()),
+    processedAt: v.optional(v.number()),
+    auditLogId: v.optional(v.id("auditLogs")),
+    linkedUserCount: v.optional(v.number()),
+    deactivatedInstructorCount: v.optional(v.number()),
+    cancelledHdInvitationCount: v.optional(v.number()),
+    cancelledStudentInvitationCount: v.optional(v.number()),
+    clerkRevocationStatus: v.optional(
+      v.union(v.literal("pending"), v.literal("completed"), v.literal("failed"))
+    ),
+    revokedSessionCount: v.optional(v.number()),
+    revokedInvitationCount: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_clerkUserId", ["clerkUserId"])
+    .index("by_status", ["status"]),
+
   hdInvitations: defineTable({
     email: v.string(),
     role: v.union(v.literal("student"), v.literal("instructor"), v.literal("admin"), v.literal("video_editor")),
@@ -1758,6 +1803,9 @@ export default defineSchema({
     expiresAt: v.number(),
     createdAt: v.optional(v.number()),
     updatedAt: v.optional(v.number()),
+    // Deleted-user authorization P0: cancellation/revocation audit fields.
+    revokedAt: v.optional(v.number()),
+    revokeReason: v.optional(v.string()),
   }).index("by_status", ["status"])
     .index("by_role", ["role"])
     .index("by_email", ["email"])
