@@ -37,14 +37,70 @@ type ComponentTestApi = {
   ): Promise<T>;
 };
 
-function makeTest() {
+type RateLimitErrorData = {
+  code: "RATE_LIMITED";
+  limit: string;
+  retryAfter: number;
+};
+
+type BookingArgs = {
+  instructorId: Id<"instructors">;
+  startUtc: number;
+  endUtc: number;
+  timezone: string;
+  studentEmail: string;
+  studentName: string;
+  idempotencyKey: string;
+};
+
+type OrderArgs = {
+  userId: string;
+  provider: "stripe";
+  totalAmount: string;
+  rateLimitBuyerKey: string;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isComponentTestApi(value: unknown): value is ComponentTestApi {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof Reflect.get(value, "runInComponent") === "function"
+  );
+}
+
+function getComponentTestApi(
+  t: ReturnType<typeof convexTest>,
+): ComponentTestApi {
+  if (!isComponentTestApi(t)) {
+    throw new Error("convex-test instance does not expose runInComponent");
+  }
+  return t;
+}
+
+function isRateLimitErrorData(value: unknown): value is RateLimitErrorData {
+  if (!isRecord(value)) return false;
+  return (
+    value.code === "RATE_LIMITED" &&
+    typeof value.limit === "string" &&
+    typeof value.retryAfter === "number" &&
+    Number.isFinite(value.retryAfter)
+  );
+}
+
+function makeTest(): ReturnType<typeof convexTest> {
   const t = convexTest(schema, modules);
   rateLimiterTest.register(t);
   return t;
 }
 
-async function readRateLimitRows(t: ReturnType<typeof convexTest>) {
-  return await (t as unknown as ComponentTestApi).runInComponent(
+async function readRateLimitRows(
+  t: ReturnType<typeof convexTest>,
+): Promise<RateLimitRow[]> {
+  return await getComponentTestApi(t).runInComponent(
     "rateLimiter",
     async (ctx) => await ctx.db.query("rateLimits").collect(),
   );
@@ -52,9 +108,9 @@ async function readRateLimitRows(t: ReturnType<typeof convexTest>) {
 
 async function insertRateLimitRow(
   t: ReturnType<typeof convexTest>,
-  row: RateLimitRow,
-) {
-  await (t as unknown as ComponentTestApi).runInComponent(
+  row: Omit<RateLimitRow, "_id">,
+): Promise<void> {
+  await getComponentTestApi(t).runInComponent(
     "rateLimiter",
     async (ctx) => await ctx.db.insert("rateLimits", row),
   );
@@ -65,8 +121,8 @@ async function pinFixedWindowStart(
   name: string,
   key: string,
   ts: number,
-) {
-  await (t as unknown as ComponentTestApi).runInComponent(
+): Promise<void> {
+  await getComponentTestApi(t).runInComponent(
     "rateLimiter",
     async (ctx) => {
       const rows = await ctx.db.query("rateLimits").collect();
@@ -77,7 +133,9 @@ async function pinFixedWindowStart(
   );
 }
 
-async function seedInstructor(t: ReturnType<typeof convexTest>) {
+async function seedInstructor(
+  t: ReturnType<typeof convexTest>,
+): Promise<Id<"instructors">> {
   return await t.run(async (ctx) => {
     return await ctx.db.insert("instructors", {
       userId: "user-synthetic-instructor",
@@ -89,25 +147,26 @@ async function seedInstructor(t: ReturnType<typeof convexTest>) {
   });
 }
 
-async function expectRateLimitError(promise: Promise<unknown>) {
+async function expectRateLimitError(
+  promise: Promise<unknown>,
+): Promise<RateLimitErrorData> {
   try {
     await promise;
   } catch (error) {
-    const data = (
-      error as {
-        data?: { code?: unknown; limit?: unknown; retryAfter?: unknown };
-      }
-    ).data;
-    expect(data?.code).toBe("RATE_LIMITED");
-    expect(typeof data?.limit).toBe("string");
-    expect(typeof data?.retryAfter).toBe("number");
-    expect(data?.retryAfter as number).toBeGreaterThanOrEqual(1);
-    return data as { code: "RATE_LIMITED"; limit: string; retryAfter: number };
+    const data = isRecord(error) ? error.data : null;
+    if (!isRateLimitErrorData(data)) {
+      throw new Error("Expected a structured RATE_LIMITED error");
+    }
+    expect(data.retryAfter).toBeGreaterThanOrEqual(1);
+    return data;
   }
   throw new Error("Expected a structured RATE_LIMITED error");
 }
 
-function bookingArgs(instructorId: Id<"instructors">, idempotencyKey: string) {
+function bookingArgs(
+  instructorId: Id<"instructors">,
+  idempotencyKey: string,
+): BookingArgs {
   return {
     instructorId,
     startUtc: 1_800_000_000_000,
@@ -119,19 +178,23 @@ function bookingArgs(instructorId: Id<"instructors">, idempotencyKey: string) {
   };
 }
 
-async function bookingCount(t: ReturnType<typeof convexTest>) {
+async function bookingCount(
+  t: ReturnType<typeof convexTest>,
+): Promise<number> {
   return await t.run(async (ctx) =>
     (await ctx.db.query("bookings").collect()).length,
   );
 }
 
-async function orderCount(t: ReturnType<typeof convexTest>) {
+async function orderCount(t: ReturnType<typeof convexTest>): Promise<number> {
   return await t.run(async (ctx) =>
     (await ctx.db.query("orders").collect()).length,
   );
 }
 
-async function contactCount(t: ReturnType<typeof convexTest>) {
+async function contactCount(
+  t: ReturnType<typeof convexTest>,
+): Promise<number> {
   return await t.run(async (ctx) =>
     (await ctx.db.query("contacts").collect()).length,
   );
@@ -232,9 +295,9 @@ describe("checkout /orders/create rate limits", () => {
   test("allows 3/min for a guest key, caps the 4th, and stores hashed keys only", async () => {
     const t = makeTest();
     const guestKey = `checkout:guest:${await sha256Hex(guestEmail)}`;
-    const args = {
+    const args: OrderArgs = {
       userId: "guest",
-      provider: "stripe" as const,
+      provider: "stripe",
       totalAmount: "10.00",
       rateLimitBuyerKey: guestKey,
     };
@@ -284,9 +347,9 @@ describe("checkout /orders/create rate limits", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     const t = makeTest();
     const guestKey = `checkout:guest:${await sha256Hex(guestEmail)}`;
-    const args = {
+    const args: OrderArgs = {
       userId: "guest",
-      provider: "stripe" as const,
+      provider: "stripe",
       totalAmount: "10.00",
       rateLimitBuyerKey: guestKey,
     };
@@ -367,7 +430,9 @@ describe("checkout /orders/create rate limits", () => {
       const retryAfter = limited.headers.get("retry-after");
       expect(retryAfter).toMatch(/^\d+$/);
       expect(Number(retryAfter)).toBeGreaterThan(0);
-      const json = (await limited.json()) as { code?: string; retryAfter?: number };
+      const json: unknown = await limited.json();
+      expect(isRecord(json)).toBe(true);
+      if (!isRecord(json)) throw new Error("Expected JSON object");
       expect(json.code).toBe("RATE_LIMITED");
       expect(typeof json.retryAfter).toBe("number");
       expect(await orderCount(t)).toBe(3);

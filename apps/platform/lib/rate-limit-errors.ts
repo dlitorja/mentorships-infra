@@ -3,6 +3,10 @@ import { NextResponse } from "next/server";
 const RATE_LIMITED_CODE = "RATE_LIMITED";
 const DEFAULT_RETRY_AFTER_SECONDS = 60;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Extracts a retry delay (seconds) from either:
  *   - a structured ConvexError data payload `{ code: "RATE_LIMITED", retryAfter }`
@@ -10,32 +14,22 @@ const DEFAULT_RETRY_AFTER_SECONDS = 60;
  *     to the helper class/module mock shape)
  */
 export function getRateLimitRetryAfterSeconds(error: unknown): number | null {
-  if (typeof error === "object" && error !== null && "status" in error) {
-    const status = (error as { status?: unknown }).status;
-    if (status === 429) {
-      const retryAfter = (error as { retryAfter?: unknown }).retryAfter;
-      const seconds =
-        typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0
-          ? retryAfter
-          : DEFAULT_RETRY_AFTER_SECONDS;
-      return Math.max(1, Math.ceil(seconds));
-    }
+  if (isRecord(error) && error.status === 429) {
+    const retryAfter = error.retryAfter;
+    const seconds =
+      typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0
+        ? retryAfter
+        : DEFAULT_RETRY_AFTER_SECONDS;
+    return Math.max(1, Math.ceil(seconds));
   }
 
-  if (typeof error === "object" && error !== null && "data" in error) {
-    const data = (error as { data?: unknown }).data;
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      (data as { code?: unknown }).code === RATE_LIMITED_CODE
-    ) {
-      const retryAfter = (data as { retryAfter?: unknown }).retryAfter;
-      const seconds =
-        typeof retryAfter === "number" && Number.isFinite(retryAfter)
-          ? retryAfter
-          : DEFAULT_RETRY_AFTER_SECONDS;
-      return Math.max(1, Math.ceil(seconds));
-    }
+  if (isRecord(error) && isRecord(error.data) && error.data.code === RATE_LIMITED_CODE) {
+    const retryAfter = error.data.retryAfter;
+    const seconds =
+      typeof retryAfter === "number" && Number.isFinite(retryAfter)
+        ? retryAfter
+        : DEFAULT_RETRY_AFTER_SECONDS;
+    return Math.max(1, Math.ceil(seconds));
   }
   return null;
 }
@@ -46,7 +40,11 @@ export function getRateLimitRetryAfterSeconds(error: unknown): number | null {
  */
 export function rateLimitHttpResponse(
   error: unknown,
-  options: { route: string; message?: string },
+  options: {
+    route: string;
+    message?: string;
+    details?: Record<string, unknown>;
+  },
 ): NextResponse | null {
   const retryAfter = getRateLimitRetryAfterSeconds(error);
   if (retryAfter === null) return null;
@@ -62,6 +60,7 @@ export function rateLimitHttpResponse(
   );
   return NextResponse.json(
     {
+      ...(options.details ?? {}),
       error: options.message ?? "Too Many Requests",
       code: RATE_LIMITED_CODE,
       retryAfter: seconds,

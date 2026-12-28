@@ -284,8 +284,8 @@ describe("POST /api/bookings", () => {
     const rateLimitError = Object.assign(new Error("Too Many Requests"), {
       data: { code: "RATE_LIMITED", limit: "bookingCreateShort", retryAfter: 7 },
     });
-    convexClient.mutation.mockImplementation((api: any, args: any) => {
-      if (args.instructorId) {
+    convexClient.mutation.mockImplementation((_api: unknown, args: unknown) => {
+      if (typeof args === "object" && args !== null && "instructorId" in args) {
         return Promise.reject(rateLimitError);
       }
       return null;

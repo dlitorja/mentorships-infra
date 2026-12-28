@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { ConvexHttpClient } from "convex/browser";
 import { POST } from "./route";
 import { makeRequest } from "tests/unit/api-route-utils";
 import { getConvexClient } from "@/lib/convex";
@@ -8,12 +9,13 @@ vi.mock("@/lib/convex", () => ({
 }));
 
 const mockGetConvexClient = vi.mocked(getConvexClient);
-const mutation = vi.fn();
+const convexClient = new ConvexHttpClient("https://example.convex.cloud");
+const mutation = vi.spyOn(convexClient, "mutation");
 
 describe("POST /api/contacts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetConvexClient.mockReturnValue({ mutation } as never);
+    mockGetConvexClient.mockReturnValue(convexClient);
   });
 
   it("returns 429 with Retry-After when contact add is rate limited", async () => {

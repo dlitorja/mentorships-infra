@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { ConvexHttpClient } from "convex/browser";
 import { POST } from "./route";
 import { makeRequest } from "tests/unit/api-route-utils";
 import { getConvexClient } from "@/lib/convex";
@@ -33,7 +34,9 @@ vi.mock("@mentorships/payments", () => ({
 const mockGetConvexClient = vi.mocked(getConvexClient);
 const mockConvexServerCall = vi.mocked(convexServerCall);
 
-const convexClient = { query: vi.fn(), mutation: vi.fn() };
+const convexClient = new ConvexHttpClient("https://example.convex.cloud");
+const querySpy = vi.spyOn(convexClient, "query");
+const mutationSpy = vi.spyOn(convexClient, "mutation");
 const pack = {
   _id: "pack_1",
   name: "5 Pack",
@@ -57,9 +60,9 @@ function makeCheckoutRequest() {
 describe("POST /api/checkout/paypal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetConvexClient.mockReturnValue(convexClient as never);
-    convexClient.query.mockResolvedValue(pack);
-    convexClient.mutation.mockResolvedValue(null);
+    mockGetConvexClient.mockReturnValue(convexClient);
+    querySpy.mockResolvedValue(pack);
+    mutationSpy.mockResolvedValue(null);
   });
 
   it("returns 429 with Retry-After when /orders/create is rate limited", async () => {
@@ -104,9 +107,17 @@ describe("POST /api/checkout/paypal", () => {
       ([path]) => path === "/orders/create",
     );
     expect(orderCreateCall).toBeDefined();
-    const payload = orderCreateCall?.[1] as { rateLimitBuyerKey?: string };
-    expect(payload.rateLimitBuyerKey).toMatch(/^checkout:guest:[a-f0-9]{64}$/);
-    expect(payload.rateLimitBuyerKey).not.toContain("student@example.test");
-    expect(payload.rateLimitBuyerKey).not.toBe("guest");
+    const payload: unknown = orderCreateCall?.[1];
+    if (typeof payload !== "object" || payload === null) {
+      throw new Error("Expected /orders/create payload object");
+    }
+    const rateLimitBuyerKey = Reflect.get(payload, "rateLimitBuyerKey");
+    expect(typeof rateLimitBuyerKey).toBe("string");
+    if (typeof rateLimitBuyerKey !== "string") {
+      throw new Error("Expected hashed checkout buyer key");
+    }
+    expect(rateLimitBuyerKey).toMatch(/^checkout:guest:[a-f0-9]{64}$/);
+    expect(rateLimitBuyerKey).not.toContain("student@example.test");
+    expect(rateLimitBuyerKey).not.toBe("guest");
   });
 });

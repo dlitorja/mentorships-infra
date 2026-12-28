@@ -137,6 +137,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const results: ResultItem[] = [];
     const createdTimes: number[] = [];
+    let rateLimitError: unknown = null;
 
     for (let i = 1; i <= weeks; i++) {
       // Add i weeks to the local calendar components, then convert the local
@@ -354,10 +355,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           }
         }
       } catch (err) {
-        // Rate-limit refusals must abort the request with 429 rather than be
-        // reported as a per-slot validation skip.
+        // Rate-limit refusals stop further week creation but preserve the
+        // weeks already confirmed and their consolidated summary notification.
+        // The 429 is returned after the summary trigger below.
         if (getRateLimitRetryAfterSeconds(err) !== null) {
-          throw err;
+          rateLimitError = err;
+          break;
         }
         // PR-C (Greptile round-7 + round-8): the calendar-booking
         // guard in `convex/bookings.createPending` throws one of
@@ -417,6 +420,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       } catch (e) {
         console.error("Failed to trigger booking-series-notifications task:", e);
       }
+    }
+
+    if (rateLimitError !== null) {
+      const rateLimitResponse = rateLimitHttpResponse(rateLimitError, {
+        route: "POST /api/bookings/series",
+        details: { created, skipped, results, partial: true },
+      });
+      if (rateLimitResponse) return rateLimitResponse;
     }
 
     return NextResponse.json({ success: true, created, skipped, results });

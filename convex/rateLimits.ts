@@ -21,9 +21,13 @@ import type { MutationCtx } from "./_generated/server";
  * callers receive a structured RATE_LIMITED error with a retryAfter value.
  */
 
-export const RATE_LIMIT_ERROR_CODE = "RATE_LIMITED" as const;
+export const RATE_LIMIT_ERROR_CODE: "RATE_LIMITED" = "RATE_LIMITED";
 const DEFAULT_LIMIT_ERROR_RETRY_AFTER_SECONDS = 60;
 const CHECKOUT_BUYER_KEY_PATTERN = /^checkout:(?:user|guest):[0-9a-f]{64}$/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 const rateLimitConfigs = {
   bookingCreateShort: {
@@ -134,14 +138,10 @@ function getComponentRateLimitRetryAfterMs(error: unknown): number | null {
       ? retryAfter
       : null;
   }
-  if (typeof error === "object" && error !== null && "data" in error) {
-    const data = (error as { data?: unknown }).data;
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      (data as { kind?: unknown }).kind === "RateLimited"
-    ) {
-      const retryAfter = (data as { retryAfter?: unknown }).retryAfter;
+  if (isRecord(error)) {
+    const data = error.data;
+    if (isRecord(data) && data.kind === "RateLimited") {
+      const retryAfter = data.retryAfter;
       if (typeof retryAfter === "number" && Number.isFinite(retryAfter)) {
         return retryAfter;
       }
@@ -156,18 +156,14 @@ function getComponentRateLimitRetryAfterMs(error: unknown): number | null {
  * mutations where `.data` is the serialized ConvexError payload.
  */
 export function getRateLimitRetryAfterSeconds(error: unknown): number | null {
-  if (typeof error !== "object" || error === null || !("data" in error)) {
+  if (!isRecord(error) || !isRecord(error.data)) {
     return null;
   }
-  const data = (error as { data?: unknown }).data;
-  if (
-    typeof data !== "object" ||
-    data === null ||
-    (data as { code?: unknown }).code !== RATE_LIMIT_ERROR_CODE
-  ) {
+  const data = error.data;
+  if (data.code !== RATE_LIMIT_ERROR_CODE) {
     return null;
   }
-  const retryAfter = (data as { retryAfter?: unknown }).retryAfter;
+  const retryAfter = data.retryAfter;
   const seconds =
     typeof retryAfter === "number" && Number.isFinite(retryAfter)
       ? retryAfter

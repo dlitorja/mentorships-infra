@@ -16,6 +16,19 @@ function addHours(dateIso: string, hours: number): string {
   return d.toISOString();
 }
 
+function getPartialSeriesRateLimit(
+  data: unknown,
+): { created: number; skipped: number } | null {
+  if (typeof data !== "object" || data === null) return null;
+  if (Reflect.get(data, "partial") !== true) return null;
+  const created = Reflect.get(data, "created");
+  const skipped = Reflect.get(data, "skipped");
+  return {
+    created: typeof created === "number" ? created : 0,
+    skipped: typeof skipped === "number" ? skipped : 0,
+  };
+}
+
 type Pack = { id: Id<"sessionPacks">; instructorId: Id<"instructors"> };
 
 /**
@@ -90,7 +103,26 @@ export function BookWithGoogle({ instructorId, packs }: { instructorId?: Id<"ins
             toast.error(seriesJson?.error || "Failed to create weekly reservations");
           }
         } catch (e) {
-          console.error("Failed to create weekly series; falling back to single notification:", e);
+          const partial =
+            e instanceof ApiFetchError && e.status === 429
+              ? getPartialSeriesRateLimit(e.data)
+              : null;
+          if (partial) {
+            // The series route already triggered the consolidated summary for
+            // the initial booking plus any weeks confirmed before throttling.
+            seriesOk = true;
+            if (partial.created > 0) {
+              toast.error(
+                `Reserved ${partial.created} future weekly ${partial.created === 1 ? "session" : "sessions"} before a booking rate limit stopped the rest. Please try again later for the remaining weeks.`
+              );
+            } else {
+              toast.error(
+                "Weekly reservations were rate-limited. Please try again later."
+              );
+            }
+          } else {
+            console.error("Failed to create weekly series; falling back to single notification:", e);
+          }
         }
         if (!seriesOk) {
           // Fallback: ensure at least one confirmation email goes out
