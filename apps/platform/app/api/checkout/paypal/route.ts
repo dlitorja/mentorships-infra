@@ -16,6 +16,10 @@ const checkoutSchema = z.object({
   fullName: z.string().optional(),
 });
 
+const deletedEmailStatusSchema = z.object({
+  deleted: z.boolean(),
+});
+
 /**
  * POST /api/checkout/paypal
  * Creates a PayPal order for purchasing a session pack.
@@ -82,19 +86,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const client = await clerkClient();
       const normalizedEmail = email.trim().toLowerCase();
       // Deleted-user P0: reject checkout email belonging to a deleted account.
+      let deletionStatus: unknown;
       try {
-        const deletionStatus = await convexServerCall<{ deleted?: boolean }>(
+        deletionStatus = await convexServerCall<unknown>(
           "/users/deleted-email-status",
           { email: normalizedEmail }
         );
-        if (deletionStatus?.deleted === true) {
-          return NextResponse.json(
-            { error: "Account is inactive or deleted" },
-            { status: 403 }
-          );
-        }
       } catch (error) {
         console.error("Failed to preflight deleted-user checkout:", error);
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      const parsedDeletionStatus =
+        deletedEmailStatusSchema.safeParse(deletionStatus);
+      if (!parsedDeletionStatus.success) {
+        console.error("Invalid deleted-user checkout preflight response");
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      if (parsedDeletionStatus.data.deleted) {
+        return NextResponse.json(
+          { error: "Account is inactive or deleted" },
+          { status: 403 }
+        );
       }
       try {
         const { data } = await client.users.getUserList({ emailAddress: [normalizedEmail] } as any);

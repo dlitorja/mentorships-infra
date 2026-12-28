@@ -92,7 +92,10 @@ describe("POST /api/checkout/stripe", () => {
       if (args.status === "failed") return { ...order, status: "failed" }; // updateOrder
       return null;
     });
-    mockConvexServerCall.mockResolvedValue(order);
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/users/deleted-email-status") return { deleted: false };
+      return order;
+    });
     mockStripePricesRetrieve.mockResolvedValue({
       unit_amount: 50000,
       currency: "usd",

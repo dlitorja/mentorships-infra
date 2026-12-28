@@ -101,17 +101,17 @@ export async function getWorkspaceRole(
  */
 async function getWorkspaceRoleForImageCounter(
   ctx: WorkspaceCtx,
-  workspace: { instructorId?: any; ownerId: string; type?: string },
+  workspace: Pick<Doc<"workspaces">, "instructorId" | "ownerId" | "type">,
   userId: string
 ): Promise<WorkspaceRole> {
   const [byUserId, byClerkId] = await Promise.all([
     ctx.db
       .query("users")
-      .withIndex("by_userId", (q: any) => q.eq("userId", userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .collect(),
     ctx.db
       .query("users")
-      .withIndex("by_clerkId", (q: any) => q.eq("clerkId", userId))
+      .withIndex("by_clerkId", (q) => q.eq("clerkId", userId))
       .collect(),
   ]);
   if ([...byUserId, ...byClerkId].some((row) => row.role === "admin")) {
@@ -123,7 +123,7 @@ async function getWorkspaceRoleForImageCounter(
   if (workspace.instructorId) {
     const instructor = await ctx.db
       .query("instructors")
-      .withIndex("by_userId", (q: any) => q.eq("userId", userId))
+      .withIndex("by_userId", (q) => q.eq("userId", userId))
       .first();
     if (instructor && instructor._id === workspace.instructorId) {
       return "instructor";

@@ -19,6 +19,10 @@ const checkoutSchema = z.object({
   promotionCode: z.string().optional(),
 });
 
+const deletedEmailStatusSchema = z.object({
+  deleted: z.boolean(),
+});
+
 /**
  * POST /api/checkout/stripe
  * Creates a Stripe checkout session for purchasing a session pack.
@@ -140,19 +144,33 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
       // Deleted-user P0: never recreate a Clerk/Convex identity or order for
       // an email that belongs to a deleted/revoked account.
+      let deletionStatus: unknown;
       try {
-        const deletionStatus = await convexServerCall<{ deleted?: boolean }>(
+        deletionStatus = await convexServerCall<unknown>(
           "/users/deleted-email-status",
           { email: normalizedEmail }
         );
-        if (deletionStatus?.deleted === true) {
-          return NextResponse.json(
-            { error: "Account is inactive or deleted" },
-            { status: 403 }
-          );
-        }
       } catch (error) {
         console.error("Failed to preflight deleted-user checkout:", error);
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      const parsedDeletionStatus =
+        deletedEmailStatusSchema.safeParse(deletionStatus);
+      if (!parsedDeletionStatus.success) {
+        console.error("Invalid deleted-user checkout preflight response");
+        return NextResponse.json(
+          { error: "Unable to verify account status" },
+          { status: 503 }
+        );
+      }
+      if (parsedDeletionStatus.data.deleted) {
+        return NextResponse.json(
+          { error: "Account is inactive or deleted" },
+          { status: 403 }
+        );
       }
 
       try {
