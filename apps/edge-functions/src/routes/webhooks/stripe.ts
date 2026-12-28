@@ -83,7 +83,6 @@ export async function handleStripeWebhook(
         logInfo(source, `Sent checkout.session.completed event to Inngest for order ${orderId}`, {
           orderId,
           sessionId: session.id,
-          studentEmail,
         });
         return json({ received: true, eventId: event.id });
       }

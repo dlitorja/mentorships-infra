@@ -429,6 +429,166 @@ describe("Kajabi webhook route", () => {
       // table instead.
       expect(inventoryCalls[0][0].context).not.toHaveProperty("purchaseId");
     });
+
+    it("omits raw purchaseId and buyer email when inventory apply fails", async () => {
+      process.env.KAJABI_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      const reportError = (await import("@/lib/observability")).reportError;
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockRejectedValueOnce(new Error("convex apply failed"));
+
+      const request = makeRequest({
+        method: "POST",
+        url: SECRET_URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_apply_fail", quantity: 1 },
+        }),
+        headers: { "user-agent": "Kajabi-Webhook/1.0" },
+      });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const response = await POST(request);
+      expect(response.status).toBe(500);
+
+      const call = vi
+        .mocked(reportError)
+        .mock.calls.find(
+          (entry) =>
+            entry[0]?.message ===
+            "Failed to apply inventory change to Convex (authoritative write)"
+        );
+      expect(call).toBeDefined();
+      const serialized = JSON.stringify(call);
+      expect(serialized).not.toContain("buyer@example.com");
+      expect(serialized).not.toContain("tx_apply_fail");
+      expect(serialized).not.toContain("purchaseId");
+      expect(serialized).not.toContain("Fingerprint");
+      expect(call?.[0].context).toMatchObject({
+        offerId: "off_test_123",
+        instructorSlug: "instructor_test",
+        type: "oneOnOne",
+        quantity: 1,
+      });
+    });
+
+    it("uses a static replay message and safe IDs when inventory was already applied", async () => {
+      process.env.KAJABI_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      const reportError = (await import("@/lib/observability")).reportError;
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyApplied: true,
+          newValue: 9,
+          oldValue: 10,
+        })
+        .mockResolvedValueOnce({ success: true });
+
+      const request = makeRequest({
+        method: "POST",
+        url: SECRET_URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_replay", quantity: 1 },
+        }),
+        headers: { "user-agent": "Kajabi-Webhook/1.0" },
+      });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+
+      const call = vi
+        .mocked(reportError)
+        .mock.calls.find((entry) =>
+          String(entry[0]?.message ?? "").includes("replay detected")
+        );
+      expect(call).toBeDefined();
+      const serialized = JSON.stringify(call);
+      expect(serialized).not.toContain("buyer@example.com");
+      expect(serialized).not.toContain("tx_replay");
+      expect(serialized).not.toContain("purchaseId");
+      expect(serialized).not.toContain("Fingerprint");
+      expect(call?.[0].message).toBe(
+        "Kajabi webhook replay detected; Convex skipped."
+      );
+      expect(call?.[0].context).toMatchObject({
+        offerId: "off_test_123",
+        instructorSlug: "instructor_test",
+        type: "oneOnOne",
+        quantity: 1,
+      });
+    });
+
+    it("omits raw purchaseId and buyer email on Inngest send failures", async () => {
+      process.env.KAJABI_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      const reportError = (await import("@/lib/observability")).reportError;
+      const { inngest } = await import("@/lib/inngest");
+      vi.mocked(inngest.send).mockRejectedValueOnce(
+        new Error("inngest unavailable")
+      );
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyApplied: false,
+          newValue: 9,
+          oldValue: 10,
+        })
+        .mockResolvedValueOnce({ success: true });
+
+      const request = makeRequest({
+        method: "POST",
+        url: SECRET_URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_inngest_fail", quantity: 1 },
+        }),
+        headers: { "user-agent": "Kajabi-Webhook/1.0" },
+      });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+
+      const call = vi
+        .mocked(reportError)
+        .mock.calls.find((entry) =>
+          String(entry[0]?.message ?? "").includes("Inngest send threw")
+        );
+      expect(call).toBeDefined();
+      const serialized = JSON.stringify(call);
+      expect(serialized).not.toContain("buyer@example.com");
+      expect(serialized).not.toContain("tx_inngest_fail");
+      expect(serialized).not.toContain("purchaseId");
+      expect(serialized).not.toContain("Fingerprint");
+      expect(call?.[0].context).toMatchObject({
+        offerId: "off_test_123",
+        instructorSlug: "instructor_test",
+        type: "one-on-one",
+        newInventory: 9,
+        quantity: 1,
+      });
+    });
   });
 
   describe("offer lookup", () => {

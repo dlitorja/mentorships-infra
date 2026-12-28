@@ -1,3 +1,10 @@
+import {
+  isDroppedLogKey,
+  redactLogString,
+  sanitizeLogContext,
+  sanitizeLogValue,
+} from "./log-redaction";
+
 export type ObservabilityLevel = "debug" | "info" | "warn" | "error";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [k: string]: JsonValue };
@@ -20,38 +27,62 @@ function timeoutSignal(ms: number): AbortSignal {
 }
 
 function toJsonValue(value: unknown): JsonValue {
-  if (value === null) return null;
-  if (typeof value === "string") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
-  if (typeof value === "boolean") return value;
-  if (Array.isArray(value)) return value.map(toJsonValue);
-  if (typeof value === "object") {
-    const out: Record<string, JsonValue> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = toJsonValue(v);
+  return sanitizeLogValue(value) as JsonValue;
+}
+
+const MAX_ERROR_PROPERTY_CHARS = 4000;
+
+function errorProperties(error: Error): Record<string, JsonValue> {
+  const out: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(error as unknown as Record<string, unknown>)) {
+    if (key === "name" || key === "message" || key === "stack") continue;
+    if (isDroppedLogKey(key)) continue;
+    if (value === undefined) continue;
+    try {
+      const json =
+        value instanceof Error
+          ? toJsonValue({
+              name: value.name,
+              message: value.message,
+              ...(value as unknown as Record<string, unknown>),
+            })
+          : toJsonValue(value);
+      const serialized = JSON.stringify(json);
+      if (serialized === undefined) continue;
+      out[key] =
+        serialized.length > MAX_ERROR_PROPERTY_CHARS
+          ? `${serialized.slice(0, MAX_ERROR_PROPERTY_CHARS)}…(truncated)`
+          : json;
+    } catch {
+      out[key] = redactLogString(String(value));
     }
-    return out;
   }
-  return String(value);
+  return out;
 }
 
 function errorToContext(error: unknown): Record<string, JsonValue> {
   if (error === null || error === undefined) {
     return {};
   }
-  
+
   if (error instanceof Error) {
     return {
-      errorName: error.name,
-      errorMessage: error.message,
-      // Stack can contain paths; keep it, but truncate to avoid huge payloads.
-      errorStack: typeof error.stack === "string" ? error.stack.slice(0, 4000) : null,
+      errorName: redactLogString(error.name),
+      errorMessage: redactLogString(error.message),
+      // Stack can contain paths; keep it, but redact and truncate.
+      errorStack:
+        typeof error.stack === "string"
+          ? redactLogString(error.stack.slice(0, 4000))
+          : null,
+      ...errorProperties(error),
     };
   }
 
   return {
     errorName: "UnknownError",
-    errorMessage: typeof error === "string" ? error : JSON.stringify(toJsonValue(error)),
+    errorMessage: redactLogString(
+      typeof error === "string" ? error : JSON.stringify(toJsonValue(error))
+    ),
   };
 }
 
@@ -89,12 +120,7 @@ async function sendToAxiom(event: ObservabilityEvent): Promise<void> {
  * Safe serialization helper that narrows the type properly
  */
 function serializeContext(context: unknown): Record<string, JsonValue> {
-  const serialized = toJsonValue(context);
-  if (serialized !== null && typeof serialized === "object" && !Array.isArray(serialized)) {
-    return serialized as Record<string, JsonValue>;
-  }
-  // If context is not a proper object, wrap it
-  return { rawContext: serialized };
+  return sanitizeLogContext(context) as Record<string, JsonValue>;
 }
 
 /**
@@ -111,14 +137,14 @@ export async function reportError(args: {
   const timestamp = new Date().toISOString();
   const level: ObservabilityLevel = args.level ?? "error";
 
-  const context: Record<string, JsonValue> = {
+  const context: Record<string, JsonValue> = sanitizeLogContext({
     ...errorToContext(args.error),
-    ...(args.context ? serializeContext(args.context) : {}),
-  };
+    ...(args.context ?? {}),
+  }) as Record<string, JsonValue>;
 
   const event: ObservabilityEvent = {
     source: args.source,
-    message: args.message ?? "Unhandled error",
+    message: redactLogString(args.message ?? "Unhandled error"),
     level,
     timestamp,
     context,
@@ -145,7 +171,7 @@ export async function reportInfo(args: {
 
   const event: ObservabilityEvent = {
     source: args.source,
-    message: args.message,
+    message: redactLogString(args.message),
     level: args.level ?? "info",
     timestamp,
     context: args.context ? serializeContext(args.context) : undefined,

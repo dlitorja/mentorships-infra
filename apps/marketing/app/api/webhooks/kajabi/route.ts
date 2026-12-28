@@ -373,10 +373,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         message: "Failed to apply inventory change to Convex (authoritative write)",
         level: "error",
         context: {
+          offerId,
           instructorSlug: mapping.instructorSlug,
           type: convexType,
           quantity,
-          purchaseId,
         },
       });
       return NextResponse.json(
@@ -388,16 +388,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (alreadyApplied) {
       await reportError({
         source: "webhooks/kajabi",
-        error: new Error(
-          `Kajabi webhook replay detected for purchaseId ${purchaseId}; Convex skipped.`,
-        ),
-        message: `Kajabi webhook replay detected for purchaseId ${purchaseId}`,
+        error: new Error("Kajabi webhook replay detected; Convex skipped."),
+        message: "Kajabi webhook replay detected; Convex skipped.",
         level: "warn",
         context: {
+          offerId,
           instructorSlug: mapping.instructorSlug,
           type: convexType,
           quantity,
-          purchaseId,
         },
       });
     }
@@ -422,11 +420,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       typeof onboardingSecret === "string" &&
       onboardingSecret.length >= 16 &&
       providedSecret === onboardingSecret;
-    const purchaseIdFingerprint = createHash("sha256")
-      .update(purchaseId)
-      .digest("hex")
-      .slice(0, 12);
-
     if (mapping.mentorshipType === "one-on-one" && memberEmail.length > 0) {
       if (!onboardingAllowed) {
         await reportError({
@@ -438,8 +431,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             "Auto-onboarding skipped: missing or invalid webhook secret",
           level: "warn",
           context: {
+            offerId,
             instructorSlug: mapping.instructorSlug,
-            purchaseIdFingerprint,
           },
         });
       } else if (onboardingPurchaseId === null) {
@@ -452,9 +445,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             "Auto-onboarding skipped: no stable purchase key for this event type",
           level: "warn",
           context: {
+            offerId,
             event: event.event,
             instructorSlug: mapping.instructorSlug,
-            purchaseIdFingerprint,
           },
         });
       } else {
@@ -476,14 +469,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             message: "Failed to auto-onboard Kajabi purchase",
             level: "error",
             context: {
+              offerId,
               instructorSlug: mapping.instructorSlug,
-              // Do not send the buyer email (which `purchaseId` embeds) to
-              // the observability backend.
-              purchaseIdFingerprint,
-              memberEmailFingerprint: createHash("sha256")
-                .update(memberEmail.trim().toLowerCase())
-                .digest("hex")
-                .slice(0, 12),
             },
           });
           return NextResponse.json(
@@ -533,11 +520,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
               "Inngest send returned error result after successful Convex inventory change; waitlist notification will be missed for this cycle.",
             level: "warn",
             context: {
+              offerId,
               instructorSlug: mapping.instructorSlug,
               type: mapping.mentorshipType,
               newInventory,
               quantity,
-              purchaseId,
             },
           });
         }
@@ -549,11 +536,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
             "Inngest send threw after successful Convex inventory change; waitlist notification will be missed for this cycle.",
           level: "warn",
           context: {
+            offerId,
             instructorSlug: mapping.instructorSlug,
             type: mapping.mentorshipType,
             newInventory,
             quantity,
-            purchaseId,
           },
         });
       }
