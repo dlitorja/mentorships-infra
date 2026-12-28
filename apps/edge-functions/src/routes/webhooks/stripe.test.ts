@@ -21,7 +21,7 @@ import { handleStripeWebhook } from "./stripe";
 const SYNTHETIC_EMAIL = "buyer@example.com";
 const TEST_ENV = { STRIPE_WEBHOOK_SECRET: "whsec_test" } as Env;
 
-function stripeRequest() {
+function stripeRequest(): Request {
   return new Request("https://worker.test/webhooks/stripe", {
     method: "POST",
     body: "{}",
@@ -29,7 +29,17 @@ function stripeRequest() {
   });
 }
 
-function checkoutEvent(overrides: Record<string, unknown> = {}) {
+type StripeWebhookEventFixture = {
+  id: string;
+  type: string;
+  livemode: boolean;
+  data: { object: Record<string, unknown> };
+  [key: string]: unknown;
+};
+
+function checkoutEvent(
+  overrides: Partial<StripeWebhookEventFixture> = {}
+): StripeWebhookEventFixture {
   return {
     id: "evt_checkout_1",
     type: "checkout.session.completed",
