@@ -62,6 +62,37 @@ export const RECORDING_HEALTH_CHECK_CONCURRENCY = { total: 2 } as const;
 
 export type RecordingHealthSweepPath = "new" | "catchup";
 
+export type RecordingHealthSweepTaskPayload = {
+  /** Optional deterministic clock override; defaults to current time. */
+  now?: number;
+  /** Selection-only dry-run: no checks persisted and no external sends. */
+  dryRun?: boolean;
+};
+
+/**
+ * Manual triggers keep their existing `{ now?, dryRun? }` payload. Trigger's
+ * scheduled-task payload carries schedule metadata (`timestamp`, `scheduleId`,
+ * etc.) and no manual overrides; ignore that metadata so scheduled runs retain
+ * the existing `Date.now()` behavior. Invalid manual clock values are passed
+ * through so `runSweep` still rejects them as before.
+ */
+export function normalizeRecordingHealthSweepTaskPayload(
+  payload: unknown
+): RecordingHealthSweepTaskPayload {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return {};
+  }
+  const record = payload as Record<string, unknown>;
+  const normalized: RecordingHealthSweepTaskPayload = {};
+  if (Object.prototype.hasOwnProperty.call(record, "now")) {
+    normalized.now = record.now as number;
+  }
+  if (Object.prototype.hasOwnProperty.call(record, "dryRun")) {
+    normalized.dryRun = record.dryRun as boolean;
+  }
+  return normalized;
+}
+
 export type RecordingHealthMetadataSource = "payload" | "read_only_metadata";
 
 /**
