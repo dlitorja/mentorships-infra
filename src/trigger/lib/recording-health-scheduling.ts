@@ -73,8 +73,8 @@ export type RecordingHealthSweepTaskPayload = {
  * Manual triggers keep their existing `{ now?, dryRun? }` payload. Trigger's
  * scheduled-task payload carries schedule metadata (`timestamp`, `scheduleId`,
  * etc.) and no manual overrides; ignore that metadata so scheduled runs retain
- * the existing `Date.now()` behavior. Invalid manual clock values are passed
- * through so `runSweep` still rejects them as before.
+ * the existing `Date.now()` behavior. Invalid manual clock types are rejected
+ * with the same validation error instead of being silently replaced.
  */
 export function normalizeRecordingHealthSweepTaskPayload(
   payload: unknown
@@ -82,13 +82,15 @@ export function normalizeRecordingHealthSweepTaskPayload(
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {};
   }
-  const record = payload as Record<string, unknown>;
   const normalized: RecordingHealthSweepTaskPayload = {};
-  if (Object.prototype.hasOwnProperty.call(record, "now")) {
-    normalized.now = record.now as number;
+  if ("now" in payload && payload.now !== undefined && payload.now !== null) {
+    if (typeof payload.now !== "number") {
+      throw new Error("now must be a positive finite timestamp");
+    }
+    normalized.now = payload.now;
   }
-  if (Object.prototype.hasOwnProperty.call(record, "dryRun")) {
-    normalized.dryRun = record.dryRun as boolean;
+  if ("dryRun" in payload && payload.dryRun === true) {
+    normalized.dryRun = true;
   }
   return normalized;
 }

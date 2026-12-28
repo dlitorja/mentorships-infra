@@ -978,7 +978,13 @@ describe("circuit breaker and systemic failure behavior", () => {
     ).toEqual({ now: NOW, dryRun: true });
     expect(
       normalizeRecordingHealthSweepTaskPayload({ now: 0, dryRun: false })
-    ).toEqual({ now: 0, dryRun: false });
+    ).toEqual({ now: 0 });
+    expect(
+      normalizeRecordingHealthSweepTaskPayload({ now: null, dryRun: "true" })
+    ).toEqual({});
+    expect(() =>
+      normalizeRecordingHealthSweepTaskPayload({ now: "invalid" })
+    ).toThrow("now must be a positive finite timestamp");
   });
 
   it("retries digest task only for transient delivery failures", () => {
