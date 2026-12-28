@@ -5,6 +5,7 @@ import { api } from "@/convex/_generated/api";
 import { getConvexClient } from "@/lib/convex";
 import { Id } from "@/convex/_generated/dataModel";
 import { UnauthorizedError } from "@/lib/errors";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 async function requireAdminOrInstructor(
   convex: ReturnType<typeof getConvexClient>,
@@ -68,6 +69,9 @@ export async function POST(request: Request): Promise<Response> {
     const userId = clerkAuth.userId;
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const token = await clerkAuth.getToken({ template: "convex" });

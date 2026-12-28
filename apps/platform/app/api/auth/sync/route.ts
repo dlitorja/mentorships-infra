@@ -108,6 +108,18 @@ export async function GET(request?: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    // Deleted/revoked users must receive a terminal 4xx, never a retryable
+    // 500 and never a resurrected Convex row.
+    if (
+      error instanceof Error &&
+      /deleted|revoked/i.test(error.message)
+    ) {
+      return NextResponse.json(
+        { error: "Account is deleted or inactive" },
+        { status: 403 }
+      );
+    }
+
     return NextResponse.json(
       { error: "Failed to sync user" },
       { status: 500 }

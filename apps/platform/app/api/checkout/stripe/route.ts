@@ -10,6 +10,7 @@ import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
 import { describeProviderError } from "@/lib/checkout-errors";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 const checkoutSchema = z.object({
   packId: z.string().min(1, "packId is required"),
@@ -112,6 +113,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     try {
       const authRes = await auth();
       authedUserId = authRes?.userId ?? null;
+      if (authedUserId && !(await isActiveUser(authedUserId))) {
+        return NextResponse.json({ error: "Account is inactive or deleted" }, { status: 403 });
+      }
     } catch (e: any) {
       const status = e?.status ?? e?.statusCode;
       const code = e?.code ?? (typeof e?.message === "string" ? e.message : undefined);

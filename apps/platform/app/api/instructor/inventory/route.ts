@@ -6,6 +6,7 @@ import { api } from "@/convex/_generated/api";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { inngest } from "@/inngest/client";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 function getAdminEmails(): string[] {
   const raw = process.env.ADMIN_EMAILS;
@@ -114,6 +115,9 @@ async function handlePut(
         { error: "Authentication required", errorId },
         { status: 401 }
       );
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden", errorId }, { status: 403 });
     }
 
     const user = await currentUser();

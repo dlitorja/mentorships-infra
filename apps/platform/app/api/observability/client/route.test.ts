@@ -5,12 +5,16 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   reportError: vi.fn(),
   protectWithRateLimit: vi.fn(),
+  isActiveUser: vi.fn(),
 }));
 
 vi.mock("@clerk/nextjs/server", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/observability", () => ({ reportError: mocks.reportError }));
 vi.mock("@/lib/ratelimit", () => ({
   protectWithRateLimit: mocks.protectWithRateLimit,
+}));
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: (...args: unknown[]) => mocks.isActiveUser(...args),
 }));
 
 import { POST } from "./route";
@@ -27,6 +31,7 @@ describe("POST /api/observability/client", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.protectWithRateLimit.mockResolvedValue(null);
+    mocks.isActiveUser.mockResolvedValue(true);
     mocks.auth.mockResolvedValue({ userId: "user_test" });
   });
 
@@ -132,6 +137,23 @@ describe("POST /api/observability/client", () => {
       })
     );
     expect(response.status).toBe(413);
+    expect(mocks.reportError).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/observability/client — deleted accounts", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.protectWithRateLimit.mockResolvedValue(null);
+    mocks.auth.mockResolvedValue({ userId: "user_deleted" });
+    mocks.isActiveUser.mockResolvedValue(false);
+  });
+
+  it("rejects a deleted/revoked account with 403 before reporting", async () => {
+    const response = await POST(
+      request({ source: "useVideoCall.join", message: "boom", level: "error" })
+    );
+    expect(response.status).toBe(403);
     expect(mocks.reportError).not.toHaveBeenCalled();
   });
 });

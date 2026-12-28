@@ -109,7 +109,7 @@ export const linkClerkUserToInstructor = inngest.createFunction(
 
       const acceptResponse = await convexServerCall<AcceptStudentInvitationResult>(
         "/internal/student-invitations/accept-by-id",
-        { invitationId: pendingInvitation.id }
+        { invitationId: pendingInvitation.id, clerkUserId: userId }
       );
 
       if (!acceptResponse.accepted) {

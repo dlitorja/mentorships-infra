@@ -13,6 +13,7 @@ import { convexIdSchema } from "@/lib/validators";
 import type { Id } from "@/convex/_generated/dataModel";
 import { tasks } from "@trigger.dev/sdk";
 import type { transferDailyRecordingToB2 } from "@/trigger/recording-transfer";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 export const runtime = "nodejs";
 
@@ -33,6 +34,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const { userId } = await auth();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await isActiveUser(userId))) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   let body: unknown;

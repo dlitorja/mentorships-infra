@@ -12,6 +12,7 @@ import { adminOnboardingStaleDigestFlow } from "@/inngest/functions/admin-onboar
 import { syncInstructorInventoryToConvex } from "@/inngest/functions/inventory-sync";
 import { linkClerkUserToSessionPacks } from "@/inngest/functions/clerk-user-linking";
 import { handleClerkUserCreated, handleClerkUserUpdated } from "@/inngest/functions/clerk-user-instructor-lifecycle";
+import { handleClerkUserDeleted } from "@/inngest/functions/clerk-user-deleted";
 import { migrateGuestSessionPacks } from "@/inngest/functions/migrate-guest-session-packs";
 import { onboardingQuestionnaireReminders } from "@/inngest/functions/onboarding-questionnaire-reminders";
 import { onboardingQuestionnaireSubmittedNotification } from "@/inngest/functions/onboarding-questionnaire-submitted-notification";
@@ -61,6 +62,8 @@ export const { GET, POST, PUT } = serve({
     // Clerk instructor lifecycle - creates/deactivates instructor records based on Clerk role
     handleClerkUserCreated,
     handleClerkUserUpdated,
+    // Clerk deletion lifecycle - idempotent receipt-first authorization revocation
+    handleClerkUserDeleted,
     // Migration - one-time migration of existing guest session packs
     migrateGuestSessionPacks,
   ],

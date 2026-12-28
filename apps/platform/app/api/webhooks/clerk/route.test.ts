@@ -172,3 +172,68 @@ describe("Clerk webhook profile updates", () => {
     );
   });
 });
+
+describe("Clerk webhook user.deleted", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.CLERK_WEBHOOK_SIGNING_SECRET = "test-signing-secret";
+    delete process.env.CONVEX_WEBHOOK_SECRET;
+    mockSend.mockResolvedValue(undefined);
+    mockFetchAction.mockResolvedValue({ success: true, reused: false });
+  });
+
+  it("forwards svix-id as idempotency key and never includes PII in the event", async () => {
+    mockVerifyWebhook.mockResolvedValue({
+      type: "user.deleted",
+      data: { id: "user_deleted_synthetic", created_at: 1_700_000_123_000 },
+    });
+
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/webhooks/clerk",
+        headers: { "svix-id": "msg_synthetic_deleted_001" },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockSend).toHaveBeenCalledWith({
+      id: "msg_synthetic_deleted_001",
+      name: "clerk/user.deleted",
+      data: {
+        userId: "user_deleted_synthetic",
+        clerkUserId: "user_deleted_synthetic",
+        eventId: "msg_synthetic_deleted_001",
+        occurredAt: 1_700_000_123_000,
+      },
+    });
+    const payload = JSON.stringify(mockSend.mock.calls[0][0]);
+    expect(payload).not.toMatch(/@/);
+  });
+
+  it("falls back to a deterministic per-user event id when svix-id is absent", async () => {
+    mockVerifyWebhook.mockResolvedValue({
+      type: "user.deleted",
+      data: { id: "user_deleted_no_header" },
+    });
+
+    const response = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/webhooks/clerk",
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "clerk-user-deleted:user_deleted_no_header",
+        name: "clerk/user.deleted",
+        data: expect.objectContaining({
+          clerkUserId: "user_deleted_no_header",
+          eventId: "clerk-user-deleted:user_deleted_no_header",
+        }),
+      })
+    );
+  });
+});

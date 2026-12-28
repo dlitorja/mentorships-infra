@@ -53,6 +53,14 @@ export async function hasInstructorRecord(userId: string): Promise<boolean> {
     // we have no token — there's nothing for the fallback to upgrade.
     const token = await getConvexAuthToken();
     if (!token) return false;
+    // Deleted/hard-deleted/auth-revoked users must never be widened through
+    // the DB fallback, even if a stale instructor row remains.
+    const gate = await fetchQuery(
+      api.users.getActiveUserGate,
+      {},
+      { token },
+    );
+    if (gate?.active !== true) return false;
     const row = await fetchQuery(
       api.instructors.getCurrentInstructor,
       {},
@@ -202,12 +210,87 @@ export async function getServerUserRole(
   }
 }
 
+async function fetchActiveUserGate(token: string): Promise<boolean> {
+  const result = await fetchQuery(api.users.getActiveUserGate, {}, { token });
+  return result?.active === true;
+}
+
+/**
+ * Fail-closed active-user assertion. A stale Clerk JWT for a deleted,
+ * hard-deleted, or auth-revoked user must not pass any auth helper even if
+ * its claims still assert admin/instructor.
+ *
+ * Failure modes all deny:
+ *   - missing Convex token -> UnauthorizedError
+ *   - Convex outage/read failure -> ForbiddenError (reported)
+ *   - gate returns anything other than `{ active: true }` -> ForbiddenError
+ */
+export async function assertActiveUser(userId: string): Promise<void> {
+  if (!userId) {
+    throw new UnauthorizedError("Unauthorized");
+  }
+  // Propagates SessionTokenError if Clerk cannot mint a token (fail closed).
+  const token = await getConvexAuthToken();
+  if (!token) {
+    throw new ForbiddenError("Unable to verify account status");
+  }
+  try {
+    const active = await fetchActiveUserGate(token);
+    if (!active) {
+      throw new ForbiddenError("Account is inactive or deleted");
+    }
+  } catch (err) {
+    if (err instanceof ForbiddenError || err instanceof UnauthorizedError) {
+      throw err;
+    }
+    await reportError({
+      source: "auth-helpers.assertActiveUser",
+      error: err instanceof Error ? err : new Error(String(err)),
+      level: "warn",
+      message: "Convex active-user gate lookup failed",
+      context: { userId },
+    });
+    throw new ForbiddenError("Unable to verify account status");
+  }
+}
+
+/**
+ * Boolean variant for routes that need to map an inactive account to a
+ * route-specific HTTP response. Fails closed (false) on missing token,
+ * Convex error, or any non-active gate result.
+ */
+export async function isActiveUser(userId: string): Promise<boolean> {
+  if (!userId) return false;
+  try {
+    const token = await getConvexAuthToken();
+    if (!token) return false;
+    return await fetchActiveUserGate(token);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve the current Clerk session and require an active Convex user row.
+ * Prefer this in raw `auth()` routes so a stale JWT for a deleted account
+ * is rejected centrally.
+ */
+export async function requireActiveUser(): Promise<string> {
+  const { userId } = await auth();
+  if (!userId) {
+    throw new UnauthorizedError("Unauthorized");
+  }
+  await assertActiveUser(userId);
+  return userId;
+}
+
 export async function requireAuth() {
   const { userId } = await auth();
   if (!userId) {
     // Throw typed error so API routes can classify to 401
     throw new UnauthorizedError("Unauthorized");
   }
+  await assertActiveUser(userId);
   return userId;
 }
 
@@ -217,6 +300,8 @@ export async function requireRole(requiredRole: "admin" | "instructor" | "studen
     // Throw typed error for consistent handling
     throw new UnauthorizedError("Unauthorized");
   }
+  // Never trust stale positive role claims for a deleted/revoked account.
+  await assertActiveUser(userId);
 
   // Resolve the user's role. Trust the session claim when it asserts a
   // *positive* role (`instructor` / `admin`) — those are the values we
@@ -273,6 +358,13 @@ export async function requireRoleForApi(
   if (!userId) {
     // Typed error so API handlers return 401
     throw new UnauthorizedError("Unauthorized");
+  }
+  // Fail closed before trusting any stale JWT role claims. The bootstrap
+  // escape hatch (skipConvexAdminCheck) is the only path allowed without an
+  // existing active row; its Convex mutation refuses any existing/deleted
+  // row or deletion receipt, so this cannot revive a deleted account.
+  if (!options?.skipConvexAdminCheck) {
+    await assertActiveUser(userId);
   }
 
   // Resolve the user's role. Trust positive session claims (`instructor`
@@ -340,6 +432,7 @@ export async function requireAdminOrSupportForApi(): Promise<{ id: string; role:
   if (!userId) {
     throw new UnauthorizedError("Unauthorized");
   }
+  await assertActiveUser(userId);
   const claimsRole = (sessionClaims?.publicMetadata as Record<string, unknown> | undefined)?.role;
   const role: UserRole = isKnownRole(claimsRole)
     ? claimsRole

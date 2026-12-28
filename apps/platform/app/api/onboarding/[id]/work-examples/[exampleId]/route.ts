@@ -6,6 +6,7 @@ import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { convexIdSchema } from "@/lib/validators";
 import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { reportError } from "@/lib/observability";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 /**
  * DELETE /api/onboarding/[id]/work-examples/[exampleId] — remove a
@@ -21,6 +22,9 @@ export async function DELETE(
     const { userId } = await auth();
     if (!userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const { id, exampleId } = await params;

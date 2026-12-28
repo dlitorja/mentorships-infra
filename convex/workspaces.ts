@@ -12,6 +12,11 @@ import {
   type AuthorRole,
 } from "./lib/authorDisplay";
 import { writeAuditLog } from "./auditLog";
+import {
+  getActiveUserForSubject,
+  getActiveUserRowsForSubject,
+  isUserSubjectRevoked,
+} from "./lib/activeUser";
 
 import {
   WORKSPACE_IMAGE_CAPS,
@@ -28,17 +33,8 @@ type WorkspaceRole = "instructor" | "student" | "admin" | null;
 type WorkspaceCtx = QueryCtx | MutationCtx;
 
 async function isAdmin(ctx: WorkspaceCtx, userId: string): Promise<boolean> {
-  const byUserId = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q: any) => q.eq("userId", userId))
-    .first();
-  if (byUserId?.role === "admin") return true;
-
-  const byClerkId = await ctx.db
-    .query("users")
-    .withIndex("by_clerkId", (q: any) => q.eq("clerkId", userId))
-    .first();
-  return byClerkId?.role === "admin";
+  const rows = await getActiveUserRowsForSubject(ctx, userId);
+  return rows.some((row) => row.role === "admin");
 }
 
 export async function getWorkspaceRole(
@@ -46,6 +42,11 @@ export async function getWorkspaceRole(
   workspace: { instructorId?: any; ownerId: string; type?: string },
   userId: string
 ): Promise<WorkspaceRole> {
+  // Deleted/hard-deleted/auth-revoked callers lose all workspace roles
+  // (including owner/instructor/admin) immediately, regardless of stale JWT.
+  if (await isUserSubjectRevoked(ctx, userId)) {
+    return null;
+  }
   const userIsAdmin = await isAdmin(ctx, userId);
   if (userIsAdmin) {
     return "admin";
@@ -61,7 +62,12 @@ export async function getWorkspaceRole(
         .query("instructors")
         .withIndex("by_userId", (q: any) => q.eq("userId", userId))
         .first();
-      if (instructor && instructor._id === workspace.instructorId) {
+      if (
+        instructor &&
+        instructor._id === workspace.instructorId &&
+        instructor.deletedAt === undefined &&
+        instructor.isActive !== false
+      ) {
         return "instructor";
       }
     }
@@ -73,7 +79,12 @@ export async function getWorkspaceRole(
       .query("instructors")
       .withIndex("by_userId", (q: any) => q.eq("userId", userId))
       .first();
-    if (instructor && instructor._id === workspace.instructorId) {
+    if (
+      instructor &&
+      instructor._id === workspace.instructorId &&
+      instructor.deletedAt === undefined &&
+      instructor.isActive !== false
+    ) {
       return "instructor";
     }
   }
@@ -382,6 +393,9 @@ export async function assertParticipantForSession(
   if (!identity) {
     throw new Error("Unauthorized");
   }
+  if (await isUserSubjectRevoked(ctx, identity.subject)) {
+    throw new Error("Forbidden");
+  }
 
   const session = await ctx.db.get(args.sessionId);
   if (!session) {
@@ -397,6 +411,9 @@ export async function assertParticipantForSession(
   const instructor = await ctx.db.get(session.instructorId);
   if (!instructor) {
     throw new Error("Instructor not found");
+  }
+  if (instructor.deletedAt !== undefined || instructor.isActive === false) {
+    throw new Error("Forbidden");
   }
 
   const workspace = await resolveSessionWorkspace(ctx, session);
@@ -631,6 +648,9 @@ export const getUserWorkspaces = query({
     if (args.ownerId !== user.subject) {
       return [];
     }
+    if (await isUserSubjectRevoked(ctx, user.subject)) {
+      return [];
+    }
     const ownedWorkspaces = await ctx.db
       .query("workspaces")
       .withIndex("by_ownerId", (q) => q.eq("ownerId", user.subject))
@@ -709,6 +729,9 @@ export const getInstructorWorkspaces = query({
     if (!user) {
       return [];
     }
+    if (await isUserSubjectRevoked(ctx, user.subject)) {
+      return [];
+    }
     const all = await ctx.db
       .query("workspaces")
       .withIndex("by_instructorId", (q) => q.eq("instructorId", args.instructorId))
@@ -746,6 +769,9 @@ export const getInstructorArchivedMentorships = query({
   handler: async (ctx, args) => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) {
+      return [];
+    }
+    if (await isUserSubjectRevoked(ctx, identity.subject)) {
       return [];
     }
     const instructor = await ctx.db.get(args.instructorId);
@@ -1026,10 +1052,7 @@ async function requireAdmin(ctx: WorkspaceCtx): Promise<void> {
   if (!identity) {
     throw new Error("Unauthorized");
   }
-  const user = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q: any) => q.eq("userId", identity.subject))
-    .first();
+  const user = await getActiveUserForSubject(ctx, identity.subject);
   if (user?.role !== "admin") {
     throw new Error("Admin access required");
   }
@@ -4323,11 +4346,8 @@ export const getWorkspaceImage = internalQuery({
 export const isAdminQuery = internalQuery({
   args: { userId: v.string() },
   handler: async (ctx, args) => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-      .first();
-    return (user?.role ?? "") === "admin";
+    const rows = await getActiveUserRowsForSubject(ctx, args.userId);
+    return rows.some((row) => row.role === "admin");
   },
 });
 
@@ -4337,10 +4357,8 @@ export const canAccessWorkspaceQuery = internalQuery({
     const workspace = await ctx.db.get(args.workspaceId);
     if (!workspace) return false;
 
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-      .first();
+    if (await isUserSubjectRevoked(ctx, args.userId)) return false;
+    const user = await getActiveUserForSubject(ctx, args.userId);
     if (user?.role === "admin") return true;
 
     if (workspace.ownerId === args.userId) return true;

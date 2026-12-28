@@ -6,6 +6,16 @@ import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { writeAuditLog } from "./auditLog";
 import { isAdminUser } from "./admin";
+import {
+  getActiveUserForSubject,
+  hasClerkDeletionReceipt,
+  isActiveUserDoc,
+} from "./lib/activeUser";
+import {
+  cancelPendingInvitationsForEmails,
+  deactivateInstructorsForDeletedUser,
+  revokeHdShareLinksForUserIds,
+} from "./lib/deletionEffects";
 
 /** Returns a user matching the given email address. */
 export const getUserByEmail = query({
@@ -183,6 +193,22 @@ export const getActiveUsersByRole = query({
   },
 });
 
+/**
+ * Public, self-scoped active-user gate used by server auth helpers.
+ * Returns `{ active: true }` only for an authenticated caller whose linked
+ * `users` row(s) exist and carry no deletion/revocation marker. Missing
+ * identity, missing row, revoked row, or split revoked row all fail closed.
+ */
+export const getActiveUserGate = query({
+  args: {},
+  handler: async (ctx): Promise<{ active: boolean }> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return { active: false };
+    const user = await getActiveUserForSubject(ctx, identity.subject);
+    return { active: user !== null };
+  },
+});
+
 /** Returns the currently authenticated user based on their auth identity. */
 export const getCurrentUser = query({
   handler: async (ctx) => {
@@ -217,10 +243,23 @@ export const getCurrentUser = query({
           .collect(),
       );
     }
+    let foundOwned = false;
     for (const lookup of lookups) {
       const rows = await lookup;
-      const owned = rows.find((row) => isOwnedByIdentity(row, identity.subject));
-      if (owned) return owned;
+      const ownedRows = rows.filter((row) =>
+        isOwnedByIdentity(row, identity.subject)
+      );
+      if (ownedRows.length === 0) continue;
+      foundOwned = true;
+      // Fail closed if any owned row carries a deletion/revocation marker.
+      if (ownedRows.some((row) => !isActiveUserDoc(row))) return null;
+      return ownedRows[0];
+    }
+    if (!foundOwned) {
+      // Identity-keyed rows may exist even when the Clerk email changed or
+      // the row is soft/hard-deleted; never fall through to a deleted row.
+      const byIdentity = await getActiveUserForSubject(ctx, identity.subject);
+      return byIdentity;
     }
     return null;
   },
@@ -278,6 +317,10 @@ export const createUser = internalMutation({
         .first());
 
     if (existing) {
+      if (!isActiveUserDoc(existing)) {
+        // Never mutate or resurrect a deleted/revoked account via tooling.
+        return existing._id;
+      }
       const patch: {
         clerkId?: string;
         firstName?: string;
@@ -455,16 +498,9 @@ async function getUserForSubject(
   ctx: QueryCtx | MutationCtx,
   subject: string,
 ): Promise<Doc<"users"> | null> {
-  const byUserId = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", subject))
-    .first();
-  if (byUserId) return byUserId;
-
-  return await ctx.db
-    .query("users")
-    .withIndex("by_clerkId", (q) => q.eq("clerkId", subject))
-    .first();
+  // Central fail-closed active-user resolution: rejects soft-deleted,
+  // hard-deleted, auth-revoked, or split rows when any linked row is revoked.
+  return await getActiveUserForSubject(ctx, subject);
 }
 
 export const setNotificationPreference = mutation({
@@ -583,6 +619,30 @@ export const syncUser = mutation({
     // insert a duplicate row.
     const normalizedEmail = email.trim().toLowerCase();
 
+    // No-resurrection / out-of-order deletion: once a Clerk deletion
+    // receipt exists for this identity, refuse every sync/profile write.
+    if (await hasClerkDeletionReceipt(ctx, identity.subject)) {
+      throw new Error("Account has been deleted and cannot be restored by sync");
+    }
+
+    // Fail closed if ANY identity-linked row is already deleted/revoked.
+    const identityRowsById = new Map<string, Doc<"users">>();
+    for (const rows of await Promise.all([
+      ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
+        .collect(),
+      ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", identity.subject))
+        .collect(),
+    ])) {
+      for (const row of rows) identityRowsById.set(row._id, row);
+    }
+    if ([...identityRowsById.values()].some((row) => !isActiveUserDoc(row))) {
+      throw new Error("Account has been deleted and cannot be restored by sync");
+    }
+
     // Greptile P1 #12 (PR #905, security): account-linking refusal.
     // Look up the row by NORMALIZED email first (handles rows written
     // after normalization). If not found, also try the raw email
@@ -620,6 +680,9 @@ export const syncUser = mutation({
         .withIndex("by_email", (q) => q.eq("email", normalizedEmail))
         .collect();
       if (allNormalized.length > 0) {
+        if (allNormalized.some((row) => !isActiveUserDoc(row))) {
+          throw new Error("Account has been deleted and cannot be restored by sync");
+        }
         throw new Error(
           "Refusing to link: this email is already associated with a different Clerk account. Contact support if this is your account.",
         );
@@ -630,6 +693,9 @@ export const syncUser = mutation({
           .withIndex("by_email", (q) => q.eq("email", email))
           .collect();
         if (allRaw.length > 0) {
+          if (allRaw.some((row) => !isActiveUserDoc(row))) {
+            throw new Error("Account has been deleted and cannot be restored by sync");
+          }
           throw new Error(
             "Refusing to link: this email is already associated with a different Clerk account. Contact support if this is your account.",
           );
@@ -638,6 +704,9 @@ export const syncUser = mutation({
     }
 
     if (existingByEmail) {
+      if (!isActiveUserDoc(existingByEmail)) {
+        throw new Error("Account has been deleted and cannot be restored by sync");
+      }
       // `clerkId` doubles as the link to a *second* Clerk application
       // (apps/huckleberry-drive). The primary `userId` stays the
       // apps/platform identity, so overwriting `clerkId` with the
@@ -746,6 +815,9 @@ export const syncUser = mutation({
         .first());
 
     if (existingByIdentity) {
+      if (!isActiveUserDoc(existingByIdentity)) {
+        throw new Error("Account has been deleted and cannot be restored by sync");
+      }
       // Mirror `syncClerkProfile`'s previous-email fan-out: split onboarding
       // rows can carry the old address under a placeholder identity, and the
       // queued Clerk profile sync finds them by the old email on the
@@ -1193,6 +1265,22 @@ export const bootstrapAdminRoleOnce = internalMutation({
         `Refusing bootstrap: a users row already exists for clerkId=${args.userId}. Re-elevation must go through the admin path (setUserRoleTrusted).`,
       );
     }
+    if (await hasClerkDeletionReceipt(ctx, args.userId)) {
+      throw new Error(
+        "Refusing bootstrap: a Clerk deletion receipt already exists for this account.",
+      );
+    }
+    const emailRows = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) =>
+        q.eq("email", args.email.trim().toLowerCase())
+      )
+      .collect();
+    if (emailRows.some((row) => !isActiveUserDoc(row))) {
+      throw new Error(
+        "Refusing bootstrap: email belongs to a deleted or revoked account.",
+      );
+    }
 
     const id = await ctx.db.insert("users", {
       userId: args.userId,
@@ -1227,12 +1315,21 @@ export const createUserFromClerk = internalMutation({
     lastName: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    if (
+      (await hasClerkDeletionReceipt(ctx, args.userId)) ||
+      (await hasClerkDeletionReceipt(ctx, args.clerkId))
+    ) {
+      throw new Error("Cannot create/update user after Clerk deletion receipt");
+    }
     const existingByUserId = await ctx.db
       .query("users")
       .withIndex("by_userId", (q) => q.eq("userId", args.userId))
       .first();
 
     if (existingByUserId) {
+      if (!isActiveUserDoc(existingByUserId)) {
+        throw new Error("Cannot update deleted or revoked user");
+      }
       await ctx.db.patch(existingByUserId._id, {
         email: args.email,
         clerkId: args.clerkId,
@@ -1297,10 +1394,10 @@ export const syncClerkProfile = internalMutation({
     );
 
     const users = new Map(
-      [...byUserId, ...byClerkId, ...byCurrentEmail, ...byPreviousEmail.flat()].map((user) => [
-        user._id,
-        user,
-      ])
+      [...byUserId, ...byClerkId, ...byCurrentEmail, ...byPreviousEmail.flat()]
+        // Do not rewrite profile fields on deleted/revoked rows.
+        .filter((user) => isActiveUserDoc(user))
+        .map((user) => [user._id, user])
     );
 
     await Promise.all(
@@ -1397,19 +1494,9 @@ export const getRefundRecipient = internalQuery({
 export const getUserByClerkId = internalQuery({
   args: { userId: v.string() },
   handler: async (ctx, args) => {
-    // First try userId (primary Clerk ID from apps/platform)
-    const byUserId = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-      .first();
-    if (byUserId) return byUserId;
-
-    // Fall back to clerkId (secondary Clerk ID from apps like huckleberry-drive)
-    const byClerkId = await ctx.db
-      .query("users")
-      .withIndex("by_clerkId", (q) => q.eq("clerkId", args.userId))
-      .first();
-    return byClerkId;
+    // Active-only lookup used by Drive/server auth gates. Returns null for
+    // deleted, hard-deleted, or auth-revoked accounts (fail closed).
+    return await getActiveUserForSubject(ctx, args.userId);
   },
 });
 
@@ -1421,18 +1508,9 @@ export const getCurrentUserPublic = query({
     if (!authUser || authUser.subject !== args.userId) {
       return null;
     }
-    // Primary lookup by userId (Clerk ID from apps/platform). Fall back to the
-    // huckleberry-drive Clerk ID for users whose primary userId differs.
-    const byUserId = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-      .first();
-    if (byUserId) return byUserId;
-
-    return await ctx.db
-      .query("users")
-      .withIndex("by_clerkId", (q) => q.eq("clerkId", args.userId))
-      .first();
+    // Primary lookup by userId (Clerk ID from apps/platform), then fallback to
+    // the huckleberry-drive Clerk ID. Active-only: deleted/revoked rows return null.
+    return await getActiveUserForSubject(ctx, args.userId);
   },
 });
 
@@ -1448,14 +1526,10 @@ export const getUserByClerkIdPublic = query({
     // Enforce that the caller is either an admin or the instructor assigned to
     // the provided session, and that the requested user is the student for that
     // session.
-    const caller = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", authUser.subject))
-      .first();
-    const callerByClerkId = caller ?? await ctx.db
-      .query("users")
-      .withIndex("by_clerkId", (q) => q.eq("clerkId", authUser.subject))
-      .first();
+    const callerByClerkId = await getActiveUserForSubject(
+      ctx,
+      authUser.subject
+    );
     if (!callerByClerkId || (callerByClerkId.role !== "instructor" && callerByClerkId.role !== "admin")) {
       return null;
     }
@@ -1481,16 +1555,10 @@ export const getUserByClerkIdPublic = query({
       return null;
     }
 
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
-      .first();
     // For split-ID students the session studentId may be the Clerk subject
     // (huckleberry-drive clerkId) while the canonical userId differs.
-    const userByClerkId = user ?? await ctx.db
-      .query("users")
-      .withIndex("by_clerkId", (q) => q.eq("clerkId", args.userId))
-      .first();
+    // Active-only: deleted/revoked target returns null.
+    const userByClerkId = await getActiveUserForSubject(ctx, args.userId);
     if (!userByClerkId) return null;
     // Return only the contact fields needed by session notification routes.
     return {
@@ -1817,26 +1885,39 @@ export const softDeleteUser = mutation({
       throw new Error("Cannot soft-delete a hard-deleted user");
     }
 
+    const now = Date.now();
     await ctx.db.patch(targetUser._id, {
-      deletedAt: Date.now(),
+      deletedAt: now,
       deletedBy: identity.subject,
+      authRevokedAt: targetUser.authRevokedAt ?? now,
+      deletionSource: targetUser.deletionSource ?? "admin_soft_delete",
     });
 
-    const pendingInvitations = await ctx.db
-      .query("hdInvitations")
-      .withIndex("by_email", (q) => q.eq("email", targetUser.email.toLowerCase()))
-      .collect();
+    const invitationResult = await cancelPendingInvitationsForEmails(
+      ctx,
+      [targetUser.email],
+      "admin_soft_delete",
+      now
+    );
+    const deactivatedInstructors = await deactivateInstructorsForDeletedUser(ctx, {
+      userIds: [targetUser.userId, targetUser.clerkId],
+      emails: [targetUser.email],
+      now,
+    });
+    const revokedShareLinks = await revokeHdShareLinksForUserIds(
+      ctx,
+      [targetUser.userId, targetUser.clerkId],
+      now
+    );
 
-    for (const inv of pendingInvitations) {
-      if (inv.status === "pending") {
-        await ctx.db.patch(inv._id, {
-          status: "cancelled",
-          updatedAt: Date.now(),
-        });
-      }
-    }
-
-    return { success: true, userId: args.userId };
+    return {
+      success: true,
+      userId: args.userId,
+      cancelledHdInvitations: invitationResult.cancelledHdCount,
+      cancelledStudentInvitations: invitationResult.cancelledStudentCount,
+      deactivatedInstructors,
+      revokedShareLinks,
+    };
   },
 });
 
@@ -1876,23 +1957,29 @@ export const hardDeleteUser = mutation({
       throw new Error("User is already hard-deleted");
     }
 
+    const now = Date.now();
     await ctx.db.patch(targetUser._id, {
-      hardDeletedAt: Date.now(),
+      hardDeletedAt: now,
+      authRevokedAt: targetUser.authRevokedAt ?? now,
+      deletionSource: targetUser.deletionSource ?? "admin_hard_delete",
     });
 
-    const pendingInvitations = await ctx.db
-      .query("hdInvitations")
-      .withIndex("by_email", (q) => q.eq("email", targetUser.email.toLowerCase()))
-      .collect();
-
-    for (const inv of pendingInvitations) {
-      if (inv.status === "pending") {
-        await ctx.db.patch(inv._id, {
-          status: "cancelled",
-          updatedAt: Date.now(),
-        });
-      }
-    }
+    const invitationResult = await cancelPendingInvitationsForEmails(
+      ctx,
+      [targetUser.email],
+      "admin_hard_delete",
+      now
+    );
+    const deactivatedInstructors = await deactivateInstructorsForDeletedUser(ctx, {
+      userIds: [targetUser.userId, targetUser.clerkId],
+      emails: [targetUser.email],
+      now,
+    });
+    const revokedShareLinks = await revokeHdShareLinksForUserIds(
+      ctx,
+      [targetUser.userId, targetUser.clerkId],
+      now
+    );
 
     const userUploads = await ctx.db
       .query("instructorUploads")
@@ -1930,6 +2017,10 @@ export const hardDeleteUser = mutation({
       userId: args.userId,
       filesQueued: filesToDelete.length,
       aliasesRemoved: userAliases.length,
+      cancelledHdInvitations: invitationResult.cancelledHdCount,
+      cancelledStudentInvitations: invitationResult.cancelledStudentCount,
+      deactivatedInstructors,
+      revokedShareLinks,
     };
   },
 });
@@ -1963,9 +2054,20 @@ export const restoreUser = mutation({
       throw new Error("Cannot restore a hard-deleted user");
     }
 
+    if (
+      targetUser.deletedFromClerkAt !== undefined ||
+      (await hasClerkDeletionReceipt(ctx, targetUser.userId)) ||
+      (targetUser.clerkId &&
+        (await hasClerkDeletionReceipt(ctx, targetUser.clerkId)))
+    ) {
+      throw new Error("Cannot restore a user deleted from Clerk");
+    }
+
     await ctx.db.patch(targetUser._id, {
       deletedAt: undefined,
       deletedBy: undefined,
+      authRevokedAt: undefined,
+      deletionSource: undefined,
     });
 
     return { success: true, userId: args.userId };

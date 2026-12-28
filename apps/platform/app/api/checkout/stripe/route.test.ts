@@ -5,6 +5,10 @@ import { getConvexClient } from "@/lib/convex";
 import { stripe } from "@/lib/stripe";
 import { convexServerCall } from "@/lib/convex-server-call";
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: async () => true,
+}));
+
 vi.mock("@/lib/convex", () => ({
   getConvexClient: vi.fn(),
 }));

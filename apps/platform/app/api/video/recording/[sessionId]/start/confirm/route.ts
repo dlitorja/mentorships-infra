@@ -7,6 +7,7 @@ import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
 import { convexIdSchema } from "@/lib/validators";
 import { reportError } from "@/lib/observability";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 export const runtime = "nodejs";
 
@@ -45,6 +46,9 @@ export async function POST(
     const clerkAuth = await auth();
     if (!clerkAuth.userId) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!(await isActiveUser(clerkAuth.userId))) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const token = await clerkAuth.getToken({ template: "convex" });
     if (!token) {
