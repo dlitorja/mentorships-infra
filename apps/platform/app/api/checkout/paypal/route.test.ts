@@ -45,7 +45,7 @@ const pack = {
   paypalProductId: "paypal_product_1",
 };
 
-function makeCheckoutRequest() {
+function makeCheckoutRequest(): ReturnType<typeof makeRequest> {
   return makeRequest({
     method: "POST",
     url: "https://platform.test/api/checkout/paypal",

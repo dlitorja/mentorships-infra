@@ -8,7 +8,9 @@ import { Id } from "./_generated/dataModel";
 
 const modules = import.meta.glob("./**/*.ts");
 
-function withRateLimiter(t: ReturnType<typeof convexTest>) {
+function withRateLimiter(
+  t: ReturnType<typeof convexTest>,
+): ReturnType<typeof convexTest> {
   rateLimiterTest.register(t);
   return t;
 }
