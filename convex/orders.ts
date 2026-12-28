@@ -9,6 +9,7 @@ import {
 import type { Doc, Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
 import { collectUnfinishedPaidOrders } from "./opsAlerts";
+import { enforceCheckoutCreateRateLimits } from "./rateLimits";
 
 /**
  * Internal lookup for a single order by ID. Same shape as the public
@@ -536,13 +537,23 @@ const createOrderArgs = {
       paypalProductId: v.optional(v.string()),
     }),
   ),
+  /**
+   * Hashed, route-supplied checkout buyer key for the Tech Queue #74 pilot.
+   * Optional so internal/test callers without a key remain unthrottled.
+   */
+  rateLimitBuyerKey: v.optional(v.string()),
 };
 
 export const createOrderInternal = internalMutation({
   args: createOrderArgs,
   handler: async (ctx, args) => {
     const currency = args.currency ?? "usd";
-    const { dedupeWindowMs, reserveInventory, ...order } = args;
+    const { dedupeWindowMs, reserveInventory, rateLimitBuyerKey, ...order } =
+      args;
+
+    if (rateLimitBuyerKey !== undefined) {
+      await enforceCheckoutCreateRateLimits(ctx, rateLimitBuyerKey);
+    }
 
     // The literal `guest` owner is shared by every failed Clerk fallback; never
     // dedupe across buyers.

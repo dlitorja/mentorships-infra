@@ -32,6 +32,17 @@ export async function POST(request: Request): Promise<NextResponse> {
       { status: result.created ? 201 : 200 }
     );
   } catch (error) {
+    const data = (error as { data?: { code?: unknown; retryAfter?: unknown } }).data;
+    if (data?.code === "RATE_LIMITED") {
+      const retryAfter =
+        typeof data.retryAfter === "number" && Number.isFinite(data.retryAfter)
+          ? Math.max(1, Math.ceil(data.retryAfter))
+          : 60;
+      return NextResponse.json(
+        { error: "Too Many Requests", code: "RATE_LIMITED", retryAfter },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } }
+      );
+    }
     console.error("Failed to add email to contacts:", error);
     return NextResponse.json(
       { error: "Failed to add email to contacts" },

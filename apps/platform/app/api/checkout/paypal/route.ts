@@ -9,6 +9,8 @@ import crypto from "node:crypto";
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { isActiveUser } from "@/lib/auth-helpers";
+import { buildCheckoutRateLimitKey } from "@/lib/checkout-rate-limit-key";
+import { rateLimitHttpResponse } from "@/lib/rate-limit-errors";
 
 const checkoutSchema = z.object({
   packId: z.string().min(1, "packId is required"),
@@ -182,6 +184,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
+    const rateLimitBuyerKey = buildCheckoutRateLimitKey(
+      authedUserId ? "user" : "guest",
+      authedUserId ?? (email ?? "")
+    );
+
     let order: {
       _id: string;
       _creationTime?: number;
@@ -200,6 +207,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         totalAmount: pack.price,
         currency: "usd",
         productId: packId,
+        rateLimitBuyerKey,
         // A double-click (or a client retry) created two identical pending
         // orders per attempt. Reuse one inside a short window; the provider
         // request id below reuses the PayPal order as well.
@@ -356,6 +364,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ url: paypalOrder.approvalUrl, orderId: paypalOrder.orderId });
   } catch (error) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/checkout/paypal",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
+
     const failure = describeProviderError(error);
     console.error("PayPal checkout error:", {
       code: failure.code,

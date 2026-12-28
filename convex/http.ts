@@ -10,6 +10,7 @@ import {
   isSupportInboxSha256Hex,
   isSupportInboxSignalCode,
 } from "./lib/supportInboxPolicy";
+import { getRateLimitRetryAfterSeconds } from "./rateLimits";
 
 const CONVEX_HTTP_KEY = process.env.CONVEX_HTTP_KEY;
 
@@ -763,8 +764,29 @@ const httpRefundOrder = httpAction(async (ctx, request) => {
 const httpCreateOrder = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   const args = await request.json();
-  const result = await ctx.runMutation(internal.orders.createOrderInternal, args);
-  return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  try {
+    const result = await ctx.runMutation(internal.orders.createOrderInternal, args);
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  } catch (error) {
+    const retryAfter = getRateLimitRetryAfterSeconds(error);
+    if (retryAfter !== null) {
+      return new Response(
+        JSON.stringify({
+          error: "Too Many Requests",
+          code: "RATE_LIMITED",
+          retryAfter,
+        }),
+        {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json",
+            "Retry-After": String(retryAfter),
+          },
+        },
+      );
+    }
+    throw error;
+  }
 });
 
 const httpCreatePayment = httpAction(async (ctx, request) => {

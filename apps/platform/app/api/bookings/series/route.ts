@@ -26,6 +26,10 @@ import {
 } from "@/lib/timezone";
 import type { bookingSeriesNotifications } from "../../../../../../src/trigger/booking-series-notifications";
 import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
+import {
+  getRateLimitRetryAfterSeconds,
+  rateLimitHttpResponse,
+} from "@/lib/rate-limit-errors";
 
 const createSeriesSchema = z.object({
   instructorId: z.string().min(1),
@@ -350,6 +354,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           }
         }
       } catch (err) {
+        // Rate-limit refusals must abort the request with 429 rather than be
+        // reported as a per-slot validation skip.
+        if (getRateLimitRetryAfterSeconds(err) !== null) {
+          throw err;
+        }
         // PR-C (Greptile round-7 + round-8): the calendar-booking
         // guard in `convex/bookings.createPending` throws one of
         // four typed `ConvexError` codes that discriminate the
@@ -412,6 +421,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ success: true, created, skipped, results });
   } catch (error) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/bookings/series",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
     if (isUnauthorizedError(error)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
