@@ -338,3 +338,40 @@ describe("deploymentTag custom environments", () => {
     }
   });
 });
+
+describe("omit-default buyer PII alert redaction", () => {
+  it("drops studentEmail/memberEmail/purchaseId keys at any depth and scrubs messages", () => {
+    const purchaseId =
+      "kajabi:purchase.created:off_test:tx_test:buyer@example.com";
+    const context = sanitizeAlertContext({
+      studentEmail: "buyer@example.com",
+      buyerEmail: "buyer@example.com",
+      memberEmail: "buyer@example.com",
+      email: "buyer@example.com",
+      purchaseId,
+      orderId: "orders_1",
+      nested: {
+        email: "buyer@example.com",
+        items: [{ purchaseId, safe: "kept" }],
+      },
+    });
+    expect(context).not.toBeNull();
+    expect(context).not.toContain("buyer@example.com");
+    expect(context).not.toContain("kajabi:purchase.created");
+    expect(context).not.toContain("purchaseId");
+    expect(context).not.toContain("studentEmail");
+    expect(context).toContain("orders_1");
+    expect(context).toContain("kept");
+
+    const payload = buildDiscordPayload({
+      severity: "warning",
+      event: "test.pii",
+      message: "failed for buyer@example.com",
+      context: { purchaseId, orderId: "orders_1" },
+    });
+    expect(payload.content).not.toContain("buyer@example.com");
+    expect(payload.content).not.toContain("kajabi:purchase.created");
+    expect(payload.content).toContain("[email]");
+    expect(payload.content).toContain("orders_1");
+  });
+});

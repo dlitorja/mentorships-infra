@@ -1,9 +1,18 @@
+import { redactLogString, sanitizeLogContext } from "./log-redaction";
+
 export function logInfo(
   source: string,
   message: string,
   context?: Record<string, unknown>
 ) {
-  console.log(JSON.stringify({ level: "info", source, message, context }));
+  console.log(
+    JSON.stringify({
+      level: "info",
+      source,
+      message: redactLogString(message),
+      context: context ? sanitizeLogContext(context) : undefined,
+    })
+  );
 }
 
 export function logError(
@@ -17,9 +26,9 @@ export function logError(
     JSON.stringify({
       level: "error",
       source,
-      message,
-      error: errorMessage,
-      context,
+      message: redactLogString(message),
+      error: redactLogString(errorMessage),
+      context: context ? sanitizeLogContext(context) : undefined,
     })
   );
 }
