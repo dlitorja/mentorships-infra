@@ -203,7 +203,7 @@ export const getActiveUsersByRole = query({
 export const getActiveUserGate = query({
   args: {},
   returns: v.object({ active: v.boolean() }),
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<{ active: boolean }> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) return { active: false };
     const user = await getActiveUserForSubject(ctx, identity.subject);
@@ -224,9 +224,11 @@ export const getActiveUserStatus = query({
     v.literal("deleted"),
     v.literal("missing")
   ),
-  handler: async (ctx) => {
+  handler: async (
+    ctx
+  ): Promise<"active" | "deleted" | "missing"> => {
     const identity = await ctx.auth.getUserIdentity();
-    if (!identity) return "missing" as const;
+    if (!identity) return "missing";
     return await getUserSubjectStatus(ctx, identity.subject);
   },
 });
@@ -324,6 +326,18 @@ export const createUser = internalMutation({
         ? args.userId
         : `placeholder_${args.userId}`);
 
+    // No resurrection after Clerk user.deleted: reject before any lookup,
+    // update, or insert when a deterministic deletion receipt exists.
+    if (
+      (await hasClerkDeletionReceipt(ctx, args.userId)) ||
+      (clerkId !== args.userId &&
+        (await hasClerkDeletionReceipt(ctx, clerkId)))
+    ) {
+      throw new Error(
+        "Account has been deleted and cannot be recreated after a Clerk deletion receipt",
+      );
+    }
+
     const existing =
       (await ctx.db
         .query("users")
@@ -341,7 +355,9 @@ export const createUser = internalMutation({
     if (existing) {
       if (!isActiveUserDoc(existing)) {
         // Never mutate or resurrect a deleted/revoked account via tooling.
-        return existing._id;
+        throw new Error(
+          "Account has been deleted and cannot be recreated after a Clerk deletion receipt",
+        );
       }
       const patch: {
         clerkId?: string;
@@ -377,6 +393,21 @@ export const createUser = internalMutation({
       ...(args.role !== undefined ? { role: args.role } : {}),
       ...(args.timeZone !== undefined ? { timeZone: args.timeZone } : {}),
     });
+  },
+});
+
+/** Service-only deleted-by-email check for guest checkout preflight. */
+export const hasDeletedUserForEmail = internalQuery({
+  args: { email: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args): Promise<boolean> => {
+    const normalized = args.email.trim().toLowerCase();
+    if (!normalized) return false;
+    const rows = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", normalized))
+      .collect();
+    return rows.some((row) => !isActiveUserDoc(row));
   },
 });
 
@@ -1925,6 +1956,9 @@ export const softDeleteUser = mutation({
       userIds: [targetUser.userId, targetUser.clerkId],
       emails: [targetUser.email],
       now,
+      // Leave pre-existing inactive/deleted instructors untouched so
+      // restoreUser only reactivates rows this soft-delete changed.
+      preservePriorInactiveState: true,
     });
     const revokedShareLinks = await revokeHdShareLinksForUserIds(
       ctx,

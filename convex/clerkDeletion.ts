@@ -116,10 +116,34 @@ async function collectRevocationInvitationIds(
   return [...ids];
 }
 
-type RevocationTarget = {
+export type RevocationTarget = {
   clerkUserId: string;
   emails: string[];
   invitationIds: string[];
+};
+
+export type ClerkDeletionApplyResult = {
+  receiptId: Id<"clerkDeletionReceipts">;
+  receiptKey: string;
+  status: "completed" | "needs_operator_reconciliation";
+  noOp: boolean;
+  needsRevocation: boolean;
+  revocationTarget: RevocationTarget | null;
+  linkedUserCount: number;
+  deactivatedInstructorCount: number;
+  cancelledHdInvitationCount: number;
+  cancelledStudentInvitationCount: number;
+  revokedShareLinks?: number;
+  attempts: number;
+  error?: string;
+};
+
+export type ClerkDeletionRevocationResult = {
+  ok: boolean;
+  clerkRevocationStatus: "pending" | "completed" | "failed" | null;
+  revokedSessionCount: number;
+  revokedInvitationCount: number;
+  error?: string;
 };
 
 /**
@@ -142,7 +166,7 @@ export const applyClerkUserDeleted = internalMutation({
     source: v.optional(v.string()),
   },
   returns: applyClerkUserDeletedReturns,
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<ClerkDeletionApplyResult> => {
     const clerkUserId = args.clerkUserId.trim();
     if (!clerkUserId) {
       throw new Error("clerkUserId is required");
@@ -376,7 +400,10 @@ export const recordClerkUserDeletedRevocation = internalMutation({
     error: v.optional(v.string()),
   },
   returns: clerkRevocationResultReturns,
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<ClerkDeletionRevocationResult> => {
     const key = clerkDeletionReceiptKey(args.clerkUserId.trim());
     const receipt = await ctx.db
       .query("clerkDeletionReceipts")
@@ -439,7 +466,10 @@ export const markClerkUserDeletionFailed = internalMutation({
     error: v.string(),
   },
   returns: v.id("clerkDeletionReceipts"),
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<Id<"clerkDeletionReceipts">> => {
     const clerkUserId = args.clerkUserId.trim();
     const key = clerkDeletionReceiptKey(clerkUserId);
     const now = Date.now();

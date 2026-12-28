@@ -855,6 +855,32 @@ const httpCreateUser = httpAction(async (ctx, request) => {
   return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
 });
 
+const httpCheckDeletedUserEmail = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let email = "";
+  try {
+    const body = (await request.json()) as { email?: unknown };
+    email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!email) {
+    return new Response(JSON.stringify({ error: "email is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const deleted = await ctx.runQuery(internal.users.hasDeletedUserForEmail, {
+    email,
+  });
+  return new Response(JSON.stringify({ deleted }), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
 /**
  * Upsert a Discord action queue row. Protected by CONVEX_HTTP_KEY.
  *
@@ -1567,6 +1593,12 @@ http.route({
   path: "/users/create",
   method: "POST",
   handler: httpCreateUser,
+});
+
+http.route({
+  path: "/users/deleted-email-status",
+  method: "POST",
+  handler: httpCheckDeletedUserEmail,
 });
 
 http.route({

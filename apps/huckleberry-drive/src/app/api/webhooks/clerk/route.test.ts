@@ -83,7 +83,8 @@ describe("Drive Clerk webhook parity", () => {
         eventId: "msg_drive_deleted_1",
         occurredAt: expect.any(Number),
         source: "drive_clerk_webhook",
-      }
+      },
+      expect.any(Function)
     );
     expect(mocks.revokeClerkUserAccess).toHaveBeenCalledWith({
       clerkUserId: "user_synthetic_deleted",
@@ -97,7 +98,8 @@ describe("Drive Clerk webhook parity", () => {
         success: true,
         sessionsRevoked: 1,
         invitationsRevoked: 1,
-      }
+      },
+      expect.any(Function)
     );
   });
 
@@ -135,7 +137,8 @@ describe("Drive Clerk webhook parity", () => {
       expect.objectContaining({
         success: false,
         error: expect.stringContaining("session_revoke_failed"),
-      })
+      }),
+      expect.any(Function)
     );
   });
 

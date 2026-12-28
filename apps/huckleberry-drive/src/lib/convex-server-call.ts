@@ -5,7 +5,8 @@
  */
 export async function convexServerCall<T>(
   path: string,
-  body: unknown
+  body: unknown,
+  parse: (value: unknown) => T
 ): Promise<T> {
   const explicit = process.env.CONVEX_URL ?? process.env.NEXT_PUBLIC_CONVEX_URL;
   const base = explicit
@@ -32,9 +33,11 @@ export async function convexServerCall<T>(
   if (!response.ok) {
     throw new Error(`Convex HTTP ${path} failed with status ${response.status}`);
   }
+  let raw: unknown;
   try {
-    return (await response.json()) as T;
+    raw = await response.json();
   } catch {
     throw new Error(`Convex HTTP ${path} returned a non-JSON body`);
   }
+  return parse(raw);
 }

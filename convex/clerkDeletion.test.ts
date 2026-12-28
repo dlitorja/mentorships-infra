@@ -352,6 +352,29 @@ test("clerk user.deleted: missing linked user records needs_operator_reconciliat
   ).rejects.toThrow(/deleted/i);
 });
 
+test("clerk user.deleted: createUser refuses receipt identity (checkout no-recreation)", async () => {
+  const t = convexTest(schema, modules);
+  const missingId = "user_synthetic_checkout_receipt";
+  await t.mutation(internal.clerkDeletion.applyClerkUserDeleted, {
+    clerkUserId: missingId,
+  });
+  await expect(
+    t.mutation(internal.users.createUser, {
+      userId: missingId,
+      clerkId: missingId,
+      email: "synthetic-checkout@example.test",
+      role: "student",
+    })
+  ).rejects.toThrow(/deleted/i);
+  const rows = await t.run(async (ctx) => {
+    return await ctx.db
+      .query("users")
+      .withIndex("by_userId", (q) => q.eq("userId", missingId))
+      .collect();
+  });
+  expect(rows).toHaveLength(0);
+});
+
 test("clerk user.deleted: failed receipt is retryable and processes once", async () => {
   const t = convexTest(schema, modules);
   const ids = await seedDeletionFixture(t);
@@ -440,4 +463,20 @@ test("clerk user.deleted HTTP endpoint requires bearer auth and applies idempote
   const replayBody = await replay.json();
   expect(replayBody.noOp).toBe(true);
   expect(replayBody.needsRevocation).toBe(false);
+
+  const deletedEmailStatus = await t.fetch("/users/deleted-email-status", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ email: DELETED_EMAIL }),
+  });
+  expect(deletedEmailStatus.status).toBe(200);
+  expect(await deletedEmailStatus.json()).toEqual({ deleted: true });
+
+  const activeEmailStatus = await t.fetch("/users/deleted-email-status", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ email: ACTIVE_EMAIL }),
+  });
+  expect(activeEmailStatus.status).toBe(200);
+  expect(await activeEmailStatus.json()).toEqual({ deleted: false });
 });

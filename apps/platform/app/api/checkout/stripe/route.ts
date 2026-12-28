@@ -138,6 +138,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       const normalizedEmail = email.trim().toLowerCase();
       customerEmail = normalizedEmail;
 
+      // Deleted-user P0: never recreate a Clerk/Convex identity or order for
+      // an email that belongs to a deleted/revoked account.
+      try {
+        const deletionStatus = await convexServerCall<{ deleted?: boolean }>(
+          "/users/deleted-email-status",
+          { email: normalizedEmail }
+        );
+        if (deletionStatus?.deleted === true) {
+          return NextResponse.json(
+            { error: "Account is inactive or deleted" },
+            { status: 403 }
+          );
+        }
+      } catch (error) {
+        console.error("Failed to preflight deleted-user checkout:", error);
+      }
+
       try {
         const client = await clerkClient();
         // Try to find existing user by email
@@ -202,6 +219,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           role: "student",
         });
       } catch (error) {
+        if (
+          error instanceof Error &&
+          /deleted|receipt/i.test(error.message)
+        ) {
+          return NextResponse.json(
+            { error: "Account is inactive or deleted" },
+            { status: 403 }
+          );
+        }
         console.error("Failed to upsert Convex user for guest checkout:", error);
       }
     }

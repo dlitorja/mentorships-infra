@@ -324,3 +324,31 @@ test("restoreUser refuses a Clerk-deleted user", async () => {
       .mutation(api.users.restoreUser, { userId: targetId })
   ).rejects.toThrow(/Clerk/i);
 });
+
+
+test("restoreUser keeps previously inactive instructors inactive", async () => {
+  const t = convexTest(schema, modules);
+  const adminId = "user_synthetic_admin_restore_inactive";
+  await seedUser(t, { userId: adminId, role: "admin" });
+  const targetId = "user_synthetic_inactive_instructor";
+  await seedUser(t, { userId: targetId, role: "instructor" });
+  const instructorId = await t.run(async (ctx) => {
+    return await ctx.db.insert("instructors", {
+      userId: targetId,
+      email: `${targetId}@example.test`,
+      name: "Previously Inactive",
+      isActive: false,
+    });
+  });
+
+  await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.users.softDeleteUser, { userId: targetId });
+  await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.users.restoreUser, { userId: targetId });
+
+  const instructor = await t.run(async (ctx) => await ctx.db.get(instructorId));
+  expect(instructor?.isActive).toBe(false);
+  expect(instructor?.deletedAt).toBeUndefined();
+});

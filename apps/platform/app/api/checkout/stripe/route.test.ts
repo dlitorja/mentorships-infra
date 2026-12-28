@@ -145,6 +145,16 @@ describe("POST /api/checkout/stripe", () => {
     expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
   });
 
+  it("returns 403 for guest checkout whose email belongs to a deleted account", async () => {
+    mockConvexServerCall.mockResolvedValueOnce({ deleted: true });
+    const response = await POST(makeCheckoutRequest());
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: "Account is inactive or deleted",
+    });
+    expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
+  });
+
   it("creates Stripe checkout session for guest user", async () => {
     const response = await POST(makeCheckoutRequest());
     expect(response.status).toBe(200);

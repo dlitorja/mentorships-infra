@@ -95,6 +95,45 @@ export async function getWorkspaceRole(
 }
 
 /**
+ * Role derivation for image-counter bookkeeping only (not an authorization
+ * check). A deleted/deactivated creator still owns their historical images;
+ * deleting one must decrement the counter that was incremented on upload.
+ */
+async function getWorkspaceRoleForImageCounter(
+  ctx: WorkspaceCtx,
+  workspace: { instructorId?: any; ownerId: string; type?: string },
+  userId: string
+): Promise<WorkspaceRole> {
+  const [byUserId, byClerkId] = await Promise.all([
+    ctx.db
+      .query("users")
+      .withIndex("by_userId", (q: any) => q.eq("userId", userId))
+      .collect(),
+    ctx.db
+      .query("users")
+      .withIndex("by_clerkId", (q: any) => q.eq("clerkId", userId))
+      .collect(),
+  ]);
+  if ([...byUserId, ...byClerkId].some((row) => row.role === "admin")) {
+    return "admin";
+  }
+  if (workspace.type === "admin_student") {
+    return workspace.ownerId === userId ? "student" : null;
+  }
+  if (workspace.instructorId) {
+    const instructor = await ctx.db
+      .query("instructors")
+      .withIndex("by_userId", (q: any) => q.eq("userId", userId))
+      .first();
+    if (instructor && instructor._id === workspace.instructorId) {
+      return "instructor";
+    }
+  }
+  if (workspace.ownerId === userId) return "student";
+  return null;
+}
+
+/**
  * Returns the workspace only if it exists and is not soft-deleted.
  * Ended workspaces are still accessible (18-month retention period).
  */
@@ -2934,7 +2973,11 @@ export const deleteWorkspaceImage = mutation({
     // Derive the creator's role at deletion time using the same helper
     // used during creation. This correctly handles admin workspaces
     // where the owner is an admin (not a student).
-    const imageCreatorRole = await getWorkspaceRole(ctx, workspace, image.createdBy);
+    const imageCreatorRole = await getWorkspaceRoleForImageCounter(
+      ctx,
+      workspace,
+      image.createdBy
+    );
     if (imageCreatorRole === "student") {
       const cur = workspace.studentImageCount ?? 0;
       await ctx.db.patch(workspace._id, {

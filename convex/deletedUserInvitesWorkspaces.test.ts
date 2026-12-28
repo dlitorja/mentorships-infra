@@ -438,3 +438,45 @@ test("deletedUserAudit returns aggregate counts only (no identifiers)", async ()
   expect(serialized).not.toContain("user_audit_deleted");
   expect(serialized).not.toContain("synthetic-audit-deleted@example.test");
 });
+
+
+test("deleting an image uploaded by a deleted user still decrements the original counter", async () => {
+  const t = convexTest(schema, modules);
+  const studentId = "user_synthetic_deleted_uploader";
+  const adminId = "user_synthetic_image_admin";
+  const seed = await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: studentId,
+      clerkId: studentId,
+      email: "synthetic-deleted-uploader@example.test",
+      role: "student",
+      deletedAt: 1,
+      authRevokedAt: 1,
+    });
+    await ctx.db.insert("users", {
+      userId: adminId,
+      clerkId: adminId,
+      email: "synthetic-image-admin@example.test",
+      role: "admin",
+    });
+    const workspaceId = await ctx.db.insert("workspaces", {
+      name: "Deleted Uploader Workspace",
+      ownerId: studentId,
+      isPublic: false,
+      studentImageCount: 1,
+      instructorImageCount: 0,
+    });
+    const imageId = await ctx.db.insert("workspaceImages", {
+      workspaceId,
+      imageUrl: "https://example.test/upload.png",
+      createdBy: studentId,
+    });
+    return { workspaceId, imageId };
+  });
+
+  await t
+    .withIdentity({ subject: adminId })
+    .mutation(api.workspaces.deleteWorkspaceImage, { id: seed.imageId });
+  const workspace = await t.run(async (ctx) => await ctx.db.get(seed.workspaceId));
+  expect(workspace?.studentImageCount).toBe(0);
+});

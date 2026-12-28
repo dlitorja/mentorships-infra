@@ -72,6 +72,13 @@ export async function deactivateInstructorsForDeletedUser(
     userIds: string[];
     emails: string[];
     now?: number;
+    /**
+     * When true (admin soft-delete), leave already-inactive/deleted
+     * instructor rows untouched so restoreUser can tell exactly which rows
+     * this deletion changed and won't reactivate a pre-existing inactive
+     * instructor.
+     */
+    preservePriorInactiveState?: boolean;
   }
 ): Promise<number> {
   const now = args.now ?? Date.now();
@@ -98,6 +105,17 @@ export async function deactivateInstructorsForDeletedUser(
 
   let count = 0;
   for (const row of rowsById.values()) {
+    if (args.preservePriorInactiveState) {
+      const wasActive =
+        row.deletedAt === undefined && row.isActive !== false;
+      if (!wasActive) continue;
+      await ctx.db.patch(row._id, {
+        deletedAt: now,
+        isActive: false,
+      });
+      count++;
+      continue;
+    }
     const needsDeletedAt = row.deletedAt === undefined;
     const needsInactive = row.isActive !== false;
     if (!needsDeletedAt && !needsInactive) continue;

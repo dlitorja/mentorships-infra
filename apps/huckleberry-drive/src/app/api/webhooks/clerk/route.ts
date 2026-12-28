@@ -18,10 +18,12 @@ type ApplyClerkUserDeletedResult = {
   } | null;
 };
 
-function isValidApplyClerkUserDeletedResult(
+function parseApplyClerkUserDeletedResult(
   value: unknown
-): value is ApplyClerkUserDeletedResult {
-  if (!value || typeof value !== "object") return false;
+): ApplyClerkUserDeletedResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid response from /internal/clerk-user-deleted");
+  }
   const record = value as Record<string, unknown>;
   if (
     typeof record.receiptKey !== "string" ||
@@ -31,20 +33,35 @@ function isValidApplyClerkUserDeletedResult(
       String(record.status)
     )
   ) {
-    return false;
+    throw new Error("Invalid response from /internal/clerk-user-deleted");
   }
-  if (record.revocationTarget === null) return true;
-  if (!record.revocationTarget || typeof record.revocationTarget !== "object") {
-    return false;
+  if (record.revocationTarget !== null) {
+    if (
+      !record.revocationTarget ||
+      typeof record.revocationTarget !== "object" ||
+      Array.isArray(record.revocationTarget)
+    ) {
+      throw new Error("Invalid response from /internal/clerk-user-deleted");
+    }
+    const target = record.revocationTarget as Record<string, unknown>;
+    if (
+      typeof target.clerkUserId !== "string" ||
+      !Array.isArray(target.emails) ||
+      !target.emails.every((email) => typeof email === "string") ||
+      !Array.isArray(target.invitationIds) ||
+      !target.invitationIds.every((id) => typeof id === "string")
+    ) {
+      throw new Error("Invalid response from /internal/clerk-user-deleted");
+    }
   }
-  const target = record.revocationTarget as Record<string, unknown>;
-  return (
-    typeof target.clerkUserId === "string" &&
-    Array.isArray(target.emails) &&
-    target.emails.every((email) => typeof email === "string") &&
-    Array.isArray(target.invitationIds) &&
-    target.invitationIds.every((id) => typeof id === "string")
-  );
+  return record as unknown as ApplyClerkUserDeletedResult;
+}
+
+function parseRevocationAck(value: unknown): { ok?: boolean } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid response from /internal/clerk-user-deleted/revocation-result");
+  }
+  return value as { ok?: boolean };
 }
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
@@ -98,11 +115,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           eventId,
           occurredAt: Date.now(),
           source: "drive_clerk_webhook",
-        }
+        },
+        parseApplyClerkUserDeletedResult
       );
-      if (!isValidApplyClerkUserDeletedResult(applied)) {
-        throw new Error("Invalid response from /internal/clerk-user-deleted");
-      }
       if (applied.status === "failed") {
         throw new Error("Clerk deletion receipt is in failed state");
       }
@@ -126,7 +141,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
                     .slice(0, 5)
                     .join(",")}`,
                 }),
-          }
+          },
+          parseRevocationAck
         );
         if (recorded?.ok !== true) {
           throw new Error("Convex did not acknowledge Clerk revocation result");

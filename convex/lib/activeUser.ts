@@ -62,11 +62,35 @@ async function getCandidateUserRows(
  */
 export type UserSubjectStatus = "active" | "deleted" | "missing";
 
+async function hasDeletionReceiptForIdentities(
+  ctx: DbCtx,
+  identities: string[]
+): Promise<boolean> {
+  const unique = [...new Set(identities.filter(Boolean))];
+  if (unique.length === 0) return false;
+  const receipts = await Promise.all(
+    unique.map((id) =>
+      ctx.db
+        .query("clerkDeletionReceipts")
+        .withIndex("by_key", (q) => q.eq("key", `clerk-user-deleted:${id}`))
+        .first()
+    )
+  );
+  return receipts.some((receipt) => receipt !== null);
+}
+
 export async function getUserSubjectStatus(
   ctx: DbCtx,
   subject: string
 ): Promise<UserSubjectStatus> {
   const rows = await getCandidateUserRows(ctx, subject);
+  const identities = [
+    subject,
+    ...rows.flatMap((row) => [row.userId, row.clerkId]),
+  ];
+  if (await hasDeletionReceiptForIdentities(ctx, identities)) {
+    return "deleted";
+  }
   if (rows.length === 0) return "missing";
   return rows.some((row) => !isActiveUserDoc(row)) ? "deleted" : "active";
 }
@@ -77,6 +101,11 @@ export async function getActiveUserRowsForSubject(
 ): Promise<Doc<"users">[]> {
   const rows = await getCandidateUserRows(ctx, subject);
   if (rows.length === 0) return [];
+  const identities = [
+    subject,
+    ...rows.flatMap((row) => [row.userId, row.clerkId]),
+  ];
+  if (await hasDeletionReceiptForIdentities(ctx, identities)) return [];
   if (rows.some((row) => !isActiveUserDoc(row))) return [];
   return rows;
 }

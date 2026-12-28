@@ -13,6 +13,43 @@ type ScanTruncated = {
   clerkDeletionReceipts: boolean;
 };
 
+export type DeletedUserAuditTruncated = {
+  users: boolean;
+  instructors: boolean;
+  workspaces: boolean;
+  hdInvitations: boolean;
+  studentInvitations: boolean;
+  clerkDeletionReceipts: boolean;
+};
+
+export type DeletedUserAuditCounts = {
+  usersScanned: number;
+  deletedUsers: number;
+  softDeletedUsers: number;
+  hardDeletedUsers: number;
+  authRevokedUsers: number;
+  deletedAdmins: number;
+  deletedInstructorRoleUsers: number;
+  activeInstructorsLinkedToDeletedUsers: number;
+  pendingHdInvitationsForDeletedUsers: number;
+  pendingStudentInvitationsForDeletedUsers: number;
+  workspacesOwnedByDeletedUsers: number;
+  workspacesWithDeletedInstructor: number;
+  completedClerkDeletionReceipts: number;
+  needsReconciliationClerkDeletionReceipts: number;
+  failedClerkDeletionReceipts: number;
+  pendingClerkRevocationReceipts: number;
+};
+
+export type DeletedUserAuditResult = {
+  generatedAt: number;
+  scanLimit: number;
+  readOnly: true;
+  aggregateOnly: true;
+  truncated: DeletedUserAuditTruncated;
+  counts: DeletedUserAuditCounts;
+};
+
 /**
  * Read-only aggregate dry-run audit for deleted users.
  *
@@ -25,7 +62,7 @@ type ScanTruncated = {
  */
 export const auditDeletedUsers = internalQuery({
   args: { limit: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<DeletedUserAuditResult> => {
     const requested =
       typeof args.limit === "number" && Number.isFinite(args.limit)
         ? Math.floor(args.limit)
