@@ -26,6 +26,10 @@ import {
 } from "@/lib/timezone";
 import type { bookingSeriesNotifications } from "../../../../../../src/trigger/booking-series-notifications";
 import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
+import {
+  getRateLimitRetryAfterSeconds,
+  rateLimitHttpResponse,
+} from "@/lib/rate-limit-errors";
 
 const createSeriesSchema = z.object({
   instructorId: z.string().min(1),
@@ -133,6 +137,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     const results: ResultItem[] = [];
     const createdTimes: number[] = [];
+    let rateLimitError: unknown = null;
+    let summaryQueued = false;
 
     for (let i = 1; i <= weeks; i++) {
       // Add i weeks to the local calendar components, then convert the local
@@ -350,6 +356,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           }
         }
       } catch (err) {
+        // Rate-limit refusals stop further week creation but preserve the
+        // weeks already confirmed and their consolidated summary notification.
+        // The 429 is returned after the summary trigger below.
+        if (getRateLimitRetryAfterSeconds(err) !== null) {
+          rateLimitError = err;
+          break;
+        }
         // PR-C (Greptile round-7 + round-8): the calendar-booking
         // guard in `convex/bookings.createPending` throws one of
         // four typed `ConvexError` codes that discriminate the
@@ -405,13 +418,26 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           instructorTimeZone: instructor.timeZone || null,
           skippedCount: skipped,
         });
+        summaryQueued = true;
       } catch (e) {
         console.error("Failed to trigger booking-series-notifications task:", e);
       }
     }
 
+    if (rateLimitError !== null) {
+      const rateLimitResponse = rateLimitHttpResponse(rateLimitError, {
+        route: "POST /api/bookings/series",
+        details: { created, skipped, results, partial: true, summaryQueued },
+      });
+      if (rateLimitResponse) return rateLimitResponse;
+    }
+
     return NextResponse.json({ success: true, created, skipped, results });
   } catch (error) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/bookings/series",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
     if (isUnauthorizedError(error)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

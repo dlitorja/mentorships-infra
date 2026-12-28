@@ -1,6 +1,7 @@
 import { query, mutation, type MutationCtx } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
 import type { Id, Doc } from "./_generated/dataModel";
+import { enforceBookingCreateRateLimit } from "./rateLimits";
 
 /** Fetch a booking by id */
 export const getBookingById = query({
@@ -49,6 +50,11 @@ export const createPending = mutation({
     if (existing && (existing.status === "pending" || existing.status === "confirmed")) {
       return { conflict: true as const, bookingId: existing._id };
     }
+
+    // Tech Queue #74 pilot: durable per-user cap before workspace scans and the
+    // pending-booking insert. Same-idempotencyKey replays returned above do
+    // not consume the bucket.
+    await enforceBookingCreateRateLimit(ctx, identity.subject);
 
     // PR archive-gating: a caller whose ONLY eligible workspace pair
     // with this instructor is archived or ended should not be able to

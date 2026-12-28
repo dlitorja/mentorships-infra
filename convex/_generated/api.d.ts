@@ -101,6 +101,7 @@ import type * as products from "../products.js";
 import type * as queries_emailHealth from "../queries/emailHealth.js";
 import type * as queries_http from "../queries/http.js";
 import type * as queries_suppressionListQueries from "../queries/suppressionListQueries.js";
+import type * as rateLimits from "../rateLimits.js";
 import type * as recordingHealth from "../recordingHealth.js";
 import type * as recordingHealthDigest from "../recordingHealthDigest.js";
 import type * as recordingReadyNotifications from "../recordingReadyNotifications.js";
@@ -235,6 +236,7 @@ declare const fullApi: ApiFromModules<{
   "queries/emailHealth": typeof queries_emailHealth;
   "queries/http": typeof queries_http;
   "queries/suppressionListQueries": typeof queries_suppressionListQueries;
+  rateLimits: typeof rateLimits;
   recordingHealth: typeof recordingHealth;
   recordingHealthDigest: typeof recordingHealthDigest;
   recordingReadyNotifications: typeof recordingReadyNotifications;

@@ -11,6 +11,8 @@ import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
 import { describeProviderError } from "@/lib/checkout-errors";
 import { isActiveUser } from "@/lib/auth-helpers";
+import { buildCheckoutRateLimitKey } from "@/lib/checkout-rate-limit-key";
+import { rateLimitHttpResponse } from "@/lib/rate-limit-errors";
 
 const checkoutSchema = z.object({
   packId: z.string().min(1, "packId is required"),
@@ -250,6 +252,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     }
 
+    const rateLimitBuyerKey = buildCheckoutRateLimitKey(
+      authedUserId ? "user" : "guest",
+      authedUserId ?? (email ?? "")
+    );
+
     let order: { _id: string; _creationTime?: number };
     try {
       order = await convexServerCall<{ _id: string; _creationTime?: number }>("/orders/create", {
@@ -258,6 +265,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         totalAmount: finalPrice,
         currency: "usd",
         productId: packId,
+        rateLimitBuyerKey,
         // Collapse a double-submit into one pending order. The provider
         // idempotency key below also reuses the Stripe session.
         dedupeWindowMs: 60_000,
@@ -398,6 +406,11 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ url: session.url });
   } catch (error: unknown) {
+    const rateLimitResponse = rateLimitHttpResponse(error, {
+      route: "POST /api/checkout/stripe",
+    });
+    if (rateLimitResponse) return rateLimitResponse;
+
     // Prefer Clerk 422 details when available; otherwise sanitized logging
     const isClerkErr = (err: unknown): err is {
       clerkError: true;

@@ -202,6 +202,29 @@ describe("POST /api/checkout/stripe", () => {
     expect(sessionParams.allow_promotion_codes).toBe(false);
   });
 
+  it("returns 429 with Retry-After when /orders/create is rate limited", async () => {
+    mockConvexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/users/deleted-email-status") return { deleted: false };
+      if (path === "/orders/create") {
+        throw Object.assign(new Error("Convex HTTP 429 at /orders/create"), {
+          status: 429,
+          retryAfter: 11,
+        });
+      }
+      return order;
+    });
+
+    const response = await POST(makeCheckoutRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("11");
+    expect(await response.json()).toEqual({
+      error: "Too Many Requests",
+      code: "RATE_LIMITED",
+      retryAfter: 11,
+    });
+    expect(mockStripeCheckoutCreate).not.toHaveBeenCalled();
+  });
+
   it("returns 500 when Stripe session creation fails", async () => {
     mockStripeCheckoutCreate.mockRejectedValueOnce(new Error("Stripe error"));
     const response = await POST(makeCheckoutRequest());
