@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The root postinstall runs convex codegen whenever CONVEX_DEPLOY_KEY is
-      # set. Blank it for the install so a staging push cannot upload functions
-      # to the production deployment during `pnpm install`.
+      # The root postinstall no longer runs convex codegen. Blank the install
+      # env anyway and rely on setup-pnpm --ignore-scripts so no staging push
+      # can upload functions to the production deployment during install.
       - uses: ./.github/actions/setup-pnpm
         env:
           CONVEX_DEPLOY_KEY: ""
@@ -30,12 +30,13 @@ jobs:
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
           CONVEX_DEPLOYMENT: production
+          ALLOW_CONVEX_CODEGEN: "1"
         run: |
           if [ -z "$CONVEX_DEPLOY_KEY" ]; then
             echo "Skipping convex codegen: missing CONVEX_DEPLOY_KEY"
             exit 0
           fi
-          npx convex codegen
+          pnpm run codegen:convex
       - name: Skip codegen on PRs (avoid mutating prod deployment during review)
         if: ${{ github.event_name == 'pull_request' }}
         run: |

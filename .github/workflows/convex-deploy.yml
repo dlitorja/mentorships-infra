@@ -12,28 +12,31 @@ on:
 jobs:
   reconcile-gate:
     runs-on: ubuntu-latest
-    env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
+    environment: Production
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
         with:
-          install-args: ""
+          install-args: "--frozen-lockfile --ignore-scripts"
       - name: Verify instructorProfiles reconciliation against prod
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          CONVEX_DEPLOYMENT: production
         run: node scripts/check-reconciliation-status.mjs --prod --acceptance-file docs/post-merge/reconciliation-acceptance.json
 
   deploy:
     runs-on: ubuntu-latest
     needs: reconcile-gate
-    env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
+    environment: Production
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
         with:
-          install-args: ""
+          install-args: "--frozen-lockfile --ignore-scripts"
       # convex >= 1.47 asks for confirmation before creating or changing an
       # index on a large table, because the deploy blocks until that index is
       # backfilled. `--yes` answers deploy prompts today, so this job is fine
@@ -42,4 +45,7 @@ jobs:
       # background) or add `--skip-large-indexes-check` here deliberately.
       # https://docs.convex.dev/database/schemas#staged-validators
       - name: Deploy Convex
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          CONVEX_DEPLOYMENT: production
         run: pnpm exec convex deploy --yes

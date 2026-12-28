@@ -2,9 +2,16 @@ name: Tests
 
 on:
   push:
-    branches: [main, develop, staging]
+    branches: [main, staging]
   pull_request:
     branches: [main, develop, staging]
+
+permissions:
+  contents: read
+
+env:
+  CONVEX_DEPLOY_KEY: ""
+  CONVEX_DEPLOYMENT: ""
 
 concurrency:
   group: tests-${{ github.ref }}
@@ -25,6 +32,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Paths filter
         id: filter
         # PR 6 fix: replaced `dorny/paths-filter@v3` with a git-diff based
@@ -77,20 +85,13 @@ jobs:
   lint-and-typecheck:
     name: Lint & Type Check
     runs-on: ubuntu-22.04
-    env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
-        env:
-          # Lint/Typecheck doesn't need to deploy Convex code; the dedicated
-          # convex-codegen job (ci.yml) validates generated files. Leaving the
-          # deploy key inherited from the job-level env causes the postinstall
-          # script to push, which can race with the codegen job and fail the lint
-          # job before it runs. Explicitly blank it out here.
-          CONVEX_DEPLOY_KEY: ''
-          CONVEX_DEPLOYMENT: ''
+        with:
+          install-args: "--frozen-lockfile --ignore-scripts"
 
       - name: Lint
         run: pnpm lint
@@ -110,26 +111,19 @@ jobs:
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-22.04
-    environment: Preview
-    env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
-        env:
-          CONVEX_DEPLOY_KEY: ${{ env.CONVEX_DEPLOY_KEY }}
-          CONVEX_DEPLOYMENT: ${{ env.CONVEX_DEPLOYMENT }}
+        with:
+          install-args: "--frozen-lockfile --ignore-scripts"
 
       - name: Run unit tests
         run: pnpm test:unit
-        env:
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238 # v4.6.0
         if: always()
         with:
           files: ./coverage/coverage-final.json
@@ -143,16 +137,11 @@ jobs:
     if: needs.changes.outputs.convex == 'true' || needs.changes.outputs.packages == 'true'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
-        # Explicitly blank out CONVEX_DEPLOY_KEY here. The tests run against
-        # an in-memory database via `convex-test` and do not require a live
-        # deployment. Leaving the production deploy key in the runner env
-        # would cause the postinstall script to push codegen against prod
-        # on push-to-develop runs and expose the key to test code on
-        # same-repo PRs. Mirror the `lint-and-typecheck` job's pattern.
-        env:
-          CONVEX_DEPLOY_KEY: ''
-          CONVEX_DEPLOYMENT: ''
+        with:
+          install-args: "--frozen-lockfile --ignore-scripts"
       # `pnpm test:convex` runs the `convex/*.test.ts` files via vitest's
       # edge-runtime environment (see `convex/vitest.config.mjs`). These
       # cover the Convex function surface (queries/mutations/actions) with
@@ -167,18 +156,13 @@ jobs:
     name: E2E Tests
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    environment:
-      name: Preview
-      deployment: false
-    env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
-        env:
-          CONVEX_DEPLOY_KEY: ${{ env.CONVEX_DEPLOY_KEY }}
-          CONVEX_DEPLOYMENT: ${{ env.CONVEX_DEPLOYMENT }}
+        with:
+          install-args: "--frozen-lockfile --ignore-scripts"
 
       - name: Cache Playwright browsers
         id: playwright-cache
@@ -195,14 +179,6 @@ jobs:
         run: pnpm exec playwright test --config apps/web/playwright.config.mts --project=chromium
         env:
           PLAYWRIGHT_TEST_BASE_URL: http://localhost:3000
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
@@ -210,76 +186,42 @@ jobs:
         with:
           name: playwright-report
           path: playwright-report/
-          retention-days: 30
+          retention-days: 7
 
   build:
     name: Build
     runs-on: ubuntu-22.04
     needs: [changes, lint-and-typecheck, unit-tests, e2e-tests]
-    environment: Preview
     env:
-      CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
-      CONVEX_DEPLOYMENT: production
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_placeholder_for_build_time_only
+      CLERK_SECRET_KEY: placeholder-clerk-secret
+      NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder-supabase-anon-key
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      STRIPE_SECRET_KEY: placeholder-stripe-secret
+      STRIPE_WEBHOOK_SECRET: placeholder-stripe-webhook-secret
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_placeholder_for_build_time_only
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-pnpm
-        env:
-          CONVEX_DEPLOY_KEY: ${{ env.CONVEX_DEPLOY_KEY }}
-          CONVEX_DEPLOYMENT: ${{ env.CONVEX_DEPLOYMENT }}
-
+        with:
+          install-args: "--frozen-lockfile --ignore-scripts"
 
       - name: Build Web
         if: needs.changes.outputs.web == 'true' || needs.changes.outputs.packages == 'true' || needs.changes.outputs.convex == 'true'
         run: pnpm --filter @mentorships/web build
-        env:
-          NEXT_PUBLIC_APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
 
       - name: Build Platform
         if: needs.changes.outputs.platform == 'true' || needs.changes.outputs.packages == 'true' || needs.changes.outputs.convex == 'true'
         run: NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @mentorships/platform build
-        env:
-          NEXT_PUBLIC_APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
 
       - name: Build Marketing (optional)
         if: needs.changes.outputs.marketing == 'true' || needs.changes.outputs.packages == 'true'
         run: pnpm --filter @mentorships/marketing build || echo "Marketing build skipped or failed (non-blocking)"
-        env:
-          NEXT_PUBLIC_APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
 
       - name: Build Huckleberry Drive
         if: needs.changes.outputs.drive == 'true' || needs.changes.outputs.packages == 'true' || needs.changes.outputs.convex == 'true'
         run: pnpm --filter @mentorships/huckleberry-drive build
-        env:
-          NEXT_PUBLIC_APP_URL: ${{ secrets.NEXT_PUBLIC_APP_URL }}
-          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY }}
