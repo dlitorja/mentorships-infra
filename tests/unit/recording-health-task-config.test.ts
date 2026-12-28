@@ -27,8 +27,10 @@ describe("recording-health Trigger task declaration safety", () => {
     expect(sweep).toContain('id: "recording-health-daily-catchup"');
     expect(sweep).toContain("scheduleCreated: false");
     expect(sweep).toContain("concurrency: recordingHealthSweepLimit");
+    expect(sweep).toContain("recordingHealthSweepSelection");
     const digest = readRepoFile("src/trigger/recording-health-digest.ts");
     expect(digest).toContain('id: "recording-health-digest"');
+    expect(digest).toContain("shouldRetryRecordingHealthDigestDelivery");
   });
 
   it("binds the approved retry 3/backoff and max-2 concurrency constants to the check task", () => {
