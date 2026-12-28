@@ -1323,25 +1323,33 @@ function applyPurchase(
         });
       }
       flags.push("subscription_missing_subscription_id");
-      const before = { sold: state.sold, remaining: remainingFor(state) };
+      const soldBefore = state.sold;
+      const remainingBefore = remainingFor(state);
       state.sold += 1;
       const purchase = basePurchase();
       purchase.quantity = 1;
       purchase.soldUnits = 1;
       purchase.status = "active";
       registerPurchase(ctx, purchase);
+      const outcomeFlags = [...flags];
+      const oversoldProbe: OutcomeFlagProbe = {
+        status: "applied",
+        flags: outcomeFlags,
+        simulatedPlatformAction: "would_decrement",
+      };
+      applyOversoldFlags(state, oversoldProbe);
       return {
         ...outcomeBase(event, state, {
           status: "applied",
-          simulatedPlatformAction: "would_decrement",
+          simulatedPlatformAction: oversoldProbe.simulatedPlatformAction,
           quantity: 1,
           soldAfter: state.sold,
           remainingAfter: remainingFor(state),
-          flags,
+          flags: oversoldProbe.flags,
           evidenceRefs: refs,
         }),
-        soldBefore: before.sold,
-        remainingBefore: before.remaining,
+        soldBefore,
+        remainingBefore,
       };
     }
 

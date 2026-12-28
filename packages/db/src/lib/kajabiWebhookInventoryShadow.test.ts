@@ -1239,6 +1239,75 @@ describe("refresh review regression coverage", () => {
     expect(target.activeSubscriptionIds).toEqual([]);
   });
 
+  it("flags oversold when a subscription purchase arrives without subscriptionId", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        instructors: [
+          {
+            slug: "instructor-a",
+            storedLimit: 0,
+            platformSpots: 0,
+            platformVisible: true,
+            publicOfferLinks: [
+              {
+                mentorshipType: "one-on-one",
+                url: "https://home.huckleberry.art/offers/tokenAAA/checkout",
+                billingModel: "subscription",
+              },
+            ],
+          },
+        ],
+        crosswalks: [
+          {
+            kajabiOfferId: "9000000903",
+            publicOfferToken: "tokenAAA",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            billingModel: "subscription",
+            verification: "synthetic_fixture",
+          },
+        ],
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 0,
+            source: "fixture_synthetic",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000903",
+          },
+        ],
+        events: [
+          {
+            kind: "purchase",
+            eventId: "oversold-missing-sub",
+            offerRef: "tokenAAA",
+            transactionId: "tx-oversold-missing-sub",
+            rawEventType: "purchase.created",
+          },
+        ],
+      }),
+    );
+    const outcome = outcomeFor(result, "oversold-missing-sub");
+    expect(outcome).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_reject_insufficient",
+      soldBefore: 0,
+      soldAfter: 1,
+      remainingAfter: -1,
+    });
+    expect(outcome.flags).toEqual(
+      expect.arrayContaining([
+        "subscription_missing_subscription_id",
+        "oversold_beyond_limit",
+        "webhook_would_reject_insufficient_inventory",
+      ]),
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target.sold).toBe(1);
+    expect(target.storedLimit).toBe(0);
+  });
+
   it("releases the active seat for renewal-linked cancellation but not renewal refund", () => {
     const result = runWebhookInventoryShadow(
       makeInput({
