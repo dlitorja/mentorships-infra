@@ -41,7 +41,7 @@ export type RecordingHealthDigestInput = {
 
 function formatStamp(ms: number): string {
   const date = new Date(ms);
-  const two = (value: number) => String(value).padStart(2, "0");
+  const two = (value: number): string => String(value).padStart(2, "0");
   return `${two(date.getUTCMonth() + 1)}-${two(date.getUTCDate())} ${two(
     date.getUTCHours()
   )}:${two(date.getUTCMinutes())}Z`;
@@ -90,10 +90,12 @@ function isInfrastructureFailureCheck(
       return /range request failed/i.test(reason);
     case "temp_copy_download":
       return (
-        /temporary copy download failed/i.test(reason) &&
-        /(?:timed out|HTTP 5\d\d|network|fetch failed|ECONN|ETIMEDOUT)/i.test(
-          reason
-        )
+        /createTempDir failed/i.test(reason) ||
+        (/temporary copy download failed/i.test(reason) &&
+          (/(?:timed out|HTTP 5\d\d|network|fetch failed|ECONN|ETIMEDOUT)/i.test(
+            reason
+          ) ||
+            TRANSIENT_TOOL_ERROR_PATTERN.test(reason)))
       );
     case "ffprobe_container":
       // Broken/corrupt media (e.g. "moov atom not found") is a content
