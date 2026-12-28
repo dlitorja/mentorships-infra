@@ -228,6 +228,15 @@ crons.interval(
   {}
 );
 
+// Tech Queue #52: sanitized recording-health results are retained 180 days.
+// This cron purges rows whose retainUntil passed (batched/self-rescheduling).
+crons.cron(
+  "purge-recording-health-results",
+  "30 3 * * *",
+  internal.recordingHealth.purgeExpiredRecordingHealthResults,
+  {}
+);
+
 crons.cron(
   "cleanup-expired-workspace-b2-uploads",
   "0 3 * * *",
