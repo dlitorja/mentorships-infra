@@ -132,6 +132,8 @@ export type LimitSetShadowEvent = {
   mentorshipType: MentorshipType;
   newLimit: number;
   actorRef?: string;
+  approvalRef?: string;
+  version?: string;
   reason?: string;
   occurredAt?: string;
   receivedAt?: string;
@@ -545,6 +547,8 @@ type InternalTargetState = {
   storedLimit: number | null;
   storedLimitSource: StoredLimitSource | null;
   storedLimitEffectiveAt: string | null;
+  /** Original capacity snapshot baseline effective time; limit_set events do not move it. */
+  storedLimitBaselineEffectiveAt: string | null;
   storedLimitVersion: string | null;
   storedLimitActorRef: string | null;
   storedLimitApprovalRef: string | null;
@@ -819,19 +823,24 @@ export function resolveStoredLimits(
       chosen.instructorSlug,
       chosen.mentorshipType,
     );
-    const primaryCanonical = mapping.primary?.canonicalOfferId ?? null;
+    const resolvedCanonicalIds = new Set(
+      mapping.resolved
+        .map((offer) => offer.canonicalOfferId)
+        .filter((id): id is string => id !== null && id.length > 0),
+    );
     const canonicalInvalid =
       chosen.canonicalOfferId !== undefined &&
       classifyOfferId(chosen.canonicalOfferId) !== "numeric_id";
+    const chosenCanonical = chosen.canonicalOfferId?.trim();
     const canonicalMismatch =
       chosen.canonicalOfferId !== undefined &&
-      primaryCanonical !== null &&
-      chosen.canonicalOfferId.trim() !== primaryCanonical;
+      resolvedCanonicalIds.size > 0 &&
+      !resolvedCanonicalIds.has(chosenCanonical ?? "");
     if (canonicalMismatch) {
       flags.push({
         target,
         flag: "stored_limit_offer_mismatch",
-        detail: `Limit snapshot canonicalOfferId ${chosen.canonicalOfferId} does not match mapping canonical ${primaryCanonical}; capability fails closed.`,
+        detail: `Limit snapshot canonicalOfferId ${chosen.canonicalOfferId} does not match any mapped canonical offer (${Array.from(resolvedCanonicalIds).sort().join(", ")}); capability fails closed.`,
       });
     }
     if (mapping.primary === null) {
@@ -926,6 +935,9 @@ function eventSemanticFingerprint(event: WebhookShadowEvent): string {
       core.adjustmentId = event.adjustmentId ?? null;
       core.target = targetKey(event.instructorSlug, event.mentorshipType);
       core.newLimit = event.newLimit;
+      core.actorRef = event.actorRef ?? null;
+      core.approvalRef = event.approvalRef ?? null;
+      core.version = event.version ?? null;
       break;
     case "sold_correction":
       core.correctionId = event.correctionId ?? null;
@@ -1064,6 +1076,7 @@ function buildInitialStates(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitBaselineEffectiveAt: limitEntry?.effectiveAt ?? null,
       storedLimitVersion: limitEntry?.version ?? null,
       storedLimitActorRef: limitEntry?.actorRef ?? null,
       storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
@@ -1948,6 +1961,7 @@ function applyLimitSet(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitBaselineEffectiveAt: limitEntry?.effectiveAt ?? null,
       storedLimitVersion: limitEntry?.version ?? null,
       storedLimitActorRef: limitEntry?.actorRef ?? null,
       storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
@@ -2020,6 +2034,9 @@ function applyLimitSet(
   const remainingBefore = remainingFor(state);
   state.storedLimit = event.newLimit;
   state.storedLimitSource = "manual_config_snapshot";
+  state.storedLimitActorRef = event.actorRef?.trim() || null;
+  state.storedLimitVersion = event.version?.trim() || null;
+  state.storedLimitApprovalRef = event.approvalRef?.trim() || null;
   if (eventEffectiveAt !== null) {
     state.storedLimitEffectiveAt = eventEffectiveAt;
   }
@@ -2070,6 +2087,7 @@ function applySoldCorrection(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitBaselineEffectiveAt: limitEntry?.effectiveAt ?? null,
       storedLimitVersion: limitEntry?.version ?? null,
       storedLimitActorRef: limitEntry?.actorRef ?? null,
       storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
@@ -2163,6 +2181,7 @@ function applyCapacityAdjustment(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitBaselineEffectiveAt: limitEntry?.effectiveAt ?? null,
       storedLimitVersion: limitEntry?.version ?? null,
       storedLimitActorRef: limitEntry?.actorRef ?? null,
       storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
@@ -2206,8 +2225,8 @@ function applyCapacityAdjustment(
   const eventEffectiveMs = eventEffectiveAt
     ? Date.parse(eventEffectiveAt)
     : NaN;
-  const snapshotEffectiveMs = state.storedLimitEffectiveAt
-    ? Date.parse(state.storedLimitEffectiveAt)
+  const snapshotEffectiveMs = state.storedLimitBaselineEffectiveAt
+    ? Date.parse(state.storedLimitBaselineEffectiveAt)
     : NaN;
   if (
     Number.isFinite(eventEffectiveMs) &&

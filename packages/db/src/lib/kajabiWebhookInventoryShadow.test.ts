@@ -2658,4 +2658,104 @@ describe("stored-limit A snapshot metadata and capacity adjustments", () => {
       remaining: -1,
     });
   });
+
+  it("accepts a capacity snapshot naming any active offer in a multi-offer target pool", () => {
+    const base = makeInput({
+      crosswalks: [
+        {
+          kajabiOfferId: "9000000901",
+          publicOfferToken: "tokenAAA",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+        {
+          kajabiOfferId: "9000000902",
+          publicOfferToken: "tokenBBB",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "one_time",
+          verification: "synthetic_fixture",
+        },
+      ],
+    });
+    const resolution = resolveOfferMappings(base);
+    const resolved = resolveStoredLimits(
+      base.instructors,
+      [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          storedLimit: 2,
+          source: "manual_config_snapshot",
+          effectiveAt: "2026-12-10T00:00:00Z",
+          canonicalOfferId: "9000000902",
+        },
+      ],
+      resolution,
+    );
+    expect(
+      resolved.byTarget.get(targetKey("instructor-a", "one-on-one"))
+        ?.storedLimit,
+    ).toBe(2);
+    expect(
+      resolved.flags.some((flag) => flag.flag === "stored_limit_offer_mismatch"),
+    ).toBe(false);
+  });
+
+  it("keeps outstanding holds independent of replay order and clears superseded approval metadata", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        storedLimits: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            storedLimit: 2,
+            source: "manual_config_snapshot",
+            effectiveAt: "2026-12-10T00:00:00Z",
+            canonicalOfferId: "9000000901",
+            version: "snapshot-v1",
+            actorRef: "admin:old",
+            approvalRef: "approval-old",
+          },
+        ],
+        events: [
+          {
+            kind: "limit_set",
+            eventId: "limit-before-hold-replay",
+            adjustmentId: "adj-limit-new",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            newLimit: 4,
+            actorRef: "admin:new",
+            occurredAt: "2026-12-12T00:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "hold-out-of-order",
+            capacityAdjustmentId: "hold-out-of-order",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -1,
+            adjustmentKind: "platform_hold",
+            occurredAt: "2026-12-11T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "limit-before-hold-replay").status).toBe("applied");
+    expect(outcomeFor(result, "hold-out-of-order")).toMatchObject({
+      status: "applied",
+      remainingAfter: 3,
+    });
+    expect(targetFor(result, "instructor-a")).toMatchObject({
+      storedLimit: 4,
+      capacityAdjustment: -1,
+      remaining: 3,
+      storedLimitActorRef: "admin:new",
+      storedLimitVersion: null,
+      storedLimitApprovalRef: null,
+    });
+  });
 });

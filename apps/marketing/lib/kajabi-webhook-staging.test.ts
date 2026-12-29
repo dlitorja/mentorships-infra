@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   buildHardenedKajabiPurchaseIdentity,
+  buildLegacyKajabiInventoryPurchaseIds,
   classifyKajabiWebhookEvent,
   getKajabiWebhookStagingConfig,
   isKajabiSourceAllowed,
@@ -54,6 +55,22 @@ describe("Kajabi webhook staging hardening config", () => {
       KAJABI_WEBHOOK_HARDENING_MODE: "sometimes",
     });
     expect(invalid.configError).toBe("invalid_hardening_mode:sometimes");
+    expect(invalid.mode).toBe("enforce");
+    expect(
+      preflightKajabiWebhookStaging({
+        config: invalid,
+        rawBody: BODY,
+        providedSecret: null,
+        signatureHeader: null,
+        ip: "203.0.113.10",
+        userAgent: "Kajabi/1.0",
+      }),
+    ).toEqual({
+      allowed: false,
+      status: 503,
+      reason: "Invalid webhook hardening configuration",
+      flags: ["invalid_hardening_mode:sometimes"],
+    });
   });
 
   it("matches exact IPs and IPv4 CIDR ranges", () => {
@@ -302,5 +319,28 @@ describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
     });
     expect(fallback.identityKind).toBe("payload_hash");
     expect(fallback.flags).toContain("missing_transaction_or_payment_identity");
+
+    expect(
+      buildLegacyKajabiInventoryPurchaseIds({
+        eventName: "purchase.created",
+        offerId: "9000000901",
+        transactionId: "tx-1",
+        memberEmail: "buyer@example.com",
+        canonicalPayload: "{}",
+      }),
+    ).toEqual([
+      "kajabi:purchase.created:9000000901:tx-1:buyer@example.com",
+      "kajabi:payment.succeeded:9000000901:tx-1:buyer@example.com",
+      "kajabi:order.created:9000000901:tx-1:buyer@example.com",
+    ]);
+    expect(
+      buildLegacyKajabiInventoryPurchaseIds({
+        eventName: "purchase.created",
+        offerId: "9000000901",
+        transactionId: null,
+        memberEmail: "",
+        canonicalPayload: "{}",
+      })[0],
+    ).toMatch(/^kajabi:purchase\.created:9000000901:hash:/);
   });
 });

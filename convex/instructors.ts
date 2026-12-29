@@ -2638,6 +2638,8 @@ export const applyInventoryChange = internalMutation({
     ),
     source: v.optional(v.string()),
     purchaseId: v.optional(v.string()),
+    /** Legacy key(s) used before a dedupe-key format migration; checked atomically with purchaseId. */
+    legacyPurchaseIds: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     if (!Number.isInteger(args.quantity) || args.quantity <= 0) {
@@ -2646,14 +2648,20 @@ export const applyInventoryChange = internalMutation({
       );
     }
 
-    // Idempotency check: if a change log row with this purchaseId
-    // already exists, return its values without applying a second
-    // decrement. Without purchaseId (e.g. manual updates), the mutation
-    // is non-idempotent and applies the change directly.
-    if (args.purchaseId) {
+    // Idempotency check: if a change log row with this purchaseId (or a
+    // bridged legacy key) already exists, return its values without applying
+    // a second decrement. Without purchaseId (e.g. manual updates), the
+    // mutation is non-idempotent and applies the change directly.
+    const candidatePurchaseIds = [
+      ...(args.purchaseId ? [args.purchaseId] : []),
+      ...(args.legacyPurchaseIds ?? []),
+    ];
+    for (const candidatePurchaseId of candidatePurchaseIds) {
       const prior = await ctx.db
         .query("inventoryChangeLog")
-        .withIndex("by_purchaseId", (q) => q.eq("purchaseId", args.purchaseId))
+        .withIndex("by_purchaseId", (q) =>
+          q.eq("purchaseId", candidatePurchaseId),
+        )
         .first();
       if (prior) {
         return {

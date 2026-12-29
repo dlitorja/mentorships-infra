@@ -745,5 +745,71 @@ describe("Kajabi webhook route", () => {
       expect(response.status).toBe(503);
       expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
     });
+
+    it("fails closed on an invalid hardening mode instead of falling back to legacy writes", async () => {
+      process.env.KAJABI_WEBHOOK_HARDENING_MODE = "enfroce";
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(503);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("uses hardened transaction identity and passes legacy inventory keys for atomic bridging", async () => {
+      process.env.KAJABI_WEBHOOK_HARDENING_MODE = "enforce";
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyApplied: false,
+          newValue: 9,
+          oldValue: 10,
+        });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload({ transaction: { id: "tx_unique_xyz", quantity: 1 } }),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+      const applyCall = vi
+        .mocked(convexServerCall)
+        .mock.calls.find((call) => call[0] === "/inventory/apply");
+      expect(applyCall?.[1]).toMatchObject({
+        purchaseId: "kajabi:txn:off_test_123:tx_unique_xyz",
+      });
+      expect(
+        (applyCall?.[1] as { legacyPurchaseIds?: string[] } | undefined)
+          ?.legacyPurchaseIds,
+      ).toEqual(
+        expect.arrayContaining([
+          "kajabi:purchase.created:off_test_123:tx_unique_xyz:buyer@example.com",
+          "kajabi:payment.succeeded:off_test_123:tx_unique_xyz:buyer@example.com",
+          "kajabi:order.created:off_test_123:tx_unique_xyz:buyer@example.com",
+        ]),
+      );
+    });
   });
 });

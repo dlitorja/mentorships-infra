@@ -62,6 +62,9 @@ export function getKajabiWebhookStagingConfig(
     if (rawMode === "off" || rawMode === "shadow" || rawMode === "enforce") {
       mode = rawMode;
     } else {
+      // Invalid nonempty configuration fails closed through the hardened
+      // preflight path instead of falling back to legacy writes.
+      mode = "enforce";
       configError = `invalid_hardening_mode:${rawMode}`;
     }
   }
@@ -233,9 +236,6 @@ export function preflightKajabiWebhookStaging(input: {
   userAgent: string;
 }): KajabiWebhookPreflightResult {
   const { config } = input;
-  if (config.mode === "off") {
-    return { allowed: true, shadowOnly: false, flags: ["hardening_off"] };
-  }
   if (config.configError) {
     return {
       allowed: false,
@@ -243,6 +243,9 @@ export function preflightKajabiWebhookStaging(input: {
       reason: "Invalid webhook hardening configuration",
       flags: [config.configError],
     };
+  }
+  if (config.mode === "off") {
+    return { allowed: true, shadowOnly: false, flags: ["hardening_off"] };
   }
   const flags: string[] = [];
   if (!input.userAgent.toLowerCase().includes("kajabi")) {
@@ -337,6 +340,34 @@ export function resolveKajabiWebhookDisposition(input: {
     return { eventClass, action: "ignored" };
   }
   return { eventClass, action: "shadow_only" };
+}
+
+export function buildLegacyKajabiInventoryPurchaseIds(input: {
+  eventName: string;
+  offerId: string;
+  transactionId: string | null;
+  memberEmail: string;
+  canonicalPayload: string;
+}): string[] {
+  const offerId = input.offerId.trim();
+  const memberEmail = input.memberEmail;
+  const transactionId = input.transactionId?.trim() ?? "";
+  if (transactionId.length > 0) {
+    return Array.from(
+      new Set(
+        ["purchase.created", "payment.succeeded", "order.created"].map((name) =>
+          ["kajabi", name, offerId, transactionId, memberEmail]
+            .filter((part) => part !== "")
+            .join(":"),
+        ),
+      ),
+    );
+  }
+  const hash = createHash("sha256")
+    .update(input.canonicalPayload)
+    .digest("hex")
+    .slice(0, 32);
+  return [`kajabi:${input.eventName}:${offerId}:hash:${hash}`];
 }
 
 export function buildHardenedKajabiPurchaseIdentity(input: {

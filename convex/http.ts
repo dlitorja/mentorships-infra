@@ -5208,6 +5208,12 @@ export const httpApplyInventoryChange = httpAction(
           changeType: body?.changeType,
           source: body?.source,
           purchaseId: body?.purchaseId,
+          legacyPurchaseIds: Array.isArray(body?.legacyPurchaseIds)
+            ? body.legacyPurchaseIds.filter(
+                (value: unknown): value is string =>
+                  typeof value === "string" && value.length > 0,
+              )
+            : undefined,
         }
       );
       return new Response(JSON.stringify({ success: true, ...result }), {

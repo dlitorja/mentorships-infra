@@ -190,3 +190,11 @@ Dee approved effective-dated capacity snapshots + adjustment semantics and webho
 - `apps/marketing/lib/ratelimit.ts` now applies both the webhook short window (10/60s) and long window (100/1h) rather than only the short limiter; 429 `Retry-After` reflects the failing window.
 - Tests cover config parsing, IP/CIDR allowlist, shared-secret/HMAC timing-safe validation, fail-closed cases, lifecycle dispositions, hardened identity dedupe, and route shadow/lifecycle behavior. No secrets or endpoints were provisioned.
 - **External blockers:** current Kajabi plan webhook availability remains conflicting in repo docs; vendor HMAC signing capability/signature format/header cannot be verified locally; approved staging secret/allowlist/HMAC operator provisioning and a safe synthetic-event window require Dee/security/marketing approval. Until then keep flag `off`; do not treat webhook as correctness boundary.
+
+### Step 169 review fixes (2026-12-29)
+
+- Invalid nonempty `KAJABI_WEBHOOK_HARDENING_MODE` now fails closed (503) instead of falling back to legacy writes.
+- Enforce mode passes legacy event-name/email-bearing inventory keys as `legacyPurchaseIds` to `inventory/apply`; the Convex mutation checks both new and legacy keys atomically in one transaction so switching modes cannot double-decrement an existing purchase.
+- Stored-limit canonical offer validation accepts any active canonical offer in a multi-offer target pool rather than only the display primary.
+- Capacity adjustment stale check uses the original snapshot baseline effective time (not an advanced `limit_set` time), so hold/adjustment replay order cannot drop outstanding holds.
+- Applied `limit_set` replaces actor/version/approval metadata from the old snapshot (or clears when not supplied).

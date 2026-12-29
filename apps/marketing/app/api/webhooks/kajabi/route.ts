@@ -7,6 +7,7 @@ import { reportError } from "@/lib/observability";
 import { getIp } from "@/lib/ratelimit";
 import {
   buildHardenedKajabiPurchaseIdentity,
+  buildLegacyKajabiInventoryPurchaseIds,
   getKajabiWebhookStagingConfig,
   preflightKajabiWebhookStaging,
   readProvidedKajabiWebhookSecret,
@@ -300,7 +301,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // distinct events produce distinct purchaseIds AND equivalent
     // JSON redeliveries (with whitespace/ordering differences) get
     // the same hash and dedupe correctly.
+    const canonicalPayload = canonicalJsonStringify(parsedJson);
     let purchaseId: string;
+    let legacyInventoryPurchaseIds: string[] = [];
     if (stagingConfig.mode !== "off") {
       // Hardened staging/enforce path: dedupe on transaction/payment identity
       // independent of the event name so purchase.created + payment.succeeded
@@ -310,8 +313,17 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         offerId,
         transactionId: transactionId.length > 0 ? transactionId : null,
         paymentTransactionId: event.payment_transaction?.id ?? null,
-        canonicalPayload: canonicalJsonStringify(parsedJson),
+        canonicalPayload,
       }).purchaseId;
+      // Bridge legacy event-name/email-bearing inventory keys atomically so
+      // switching off -> enforce cannot double-apply an existing purchase.
+      legacyInventoryPurchaseIds = buildLegacyKajabiInventoryPurchaseIds({
+        eventName: event.event,
+        offerId,
+        transactionId: transactionId.length > 0 ? transactionId : null,
+        memberEmail,
+        canonicalPayload,
+      }).filter((legacyId) => legacyId !== purchaseId);
     } else if (transactionId.length > 0) {
       purchaseId = [
         "kajabi",
@@ -323,9 +335,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         .filter((part) => part !== "")
         .join(":");
     } else {
-      const canonical = canonicalJsonStringify(parsedJson);
       const hash = createHash("sha256");
-      hash.update(canonical);
+      hash.update(canonicalPayload);
       purchaseId = `kajabi:${event.event}:${offerId}:hash:${hash.digest("hex").slice(0, 32)}`;
     }
 
@@ -378,6 +389,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         changeType: "kajabi_purchase",
         source: purchaseId,
         purchaseId,
+        ...(legacyInventoryPurchaseIds.length > 0
+          ? { legacyPurchaseIds: legacyInventoryPurchaseIds }
+          : {}),
       });
       alreadyApplied = result.alreadyApplied === true;
       newInventory = result.newValue ?? null;
