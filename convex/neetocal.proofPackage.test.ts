@@ -2,14 +2,18 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import type { NeetoCalQuarantineReasonCode } from "./lib/neetocalWebhook";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 const approval = "synthetic.approval@example.test";
 const syntheticEmail = "synthetic.neetocal.instructor@example.test";
 
-async function seedProofFixture(t: ReturnType<typeof convexTest>) {
-  await t.run(async (ctx) => {
+async function seedProofFixture(
+  t: ReturnType<typeof convexTest>
+): Promise<{ sessionId: Id<"sessions"> }> {
+  const sessionId = await t.run(async (ctx): Promise<Id<"sessions">> => {
     await ctx.db.insert("users", {
       userId: "synthetic_proof_admin",
       clerkId: "synthetic_proof_admin",
@@ -42,18 +46,18 @@ async function seedProofFixture(t: ReturnType<typeof convexTest>) {
         signatureValid: boolean;
         receivedAt: number;
         bookingSid?: string;
-        quarantineReasonCode?: string;
+        quarantineReasonCode?: NeetoCalQuarantineReasonCode;
         error?: string;
         mappedBy?: string;
         mappingSessionId?: typeof sessionId;
         mappedAt?: number;
         processedAt?: number;
         rawPayload: string;
-        bodyHash: string;
+        bodyHash?: string;
       }>
-    ) => {
+    ): Promise<void> => {
       await ctx.db.insert("neetocalWebhookEvents", {
-        bodyHash: `hash_proof_${index}`,
+        bodyHash: overrides.bodyHash ?? `hash_proof_${index}`,
         payloadFingerprint: `fp_proof_${index}`,
         type: overrides.type ?? "create",
         bookingSid: overrides.bookingSid,
@@ -62,12 +66,11 @@ async function seedProofFixture(t: ReturnType<typeof convexTest>) {
         status: overrides.status ?? "processed",
         error: overrides.error,
         processedAt: overrides.processedAt,
-        quarantineReasonCode: overrides.quarantineReasonCode as any,
+        quarantineReasonCode: overrides.quarantineReasonCode,
         mappingSessionId: overrides.mappingSessionId,
         mappedBy: overrides.mappedBy,
         mappedAt: overrides.mappedAt,
         rawPayload: overrides.rawPayload,
-        ...(overrides.bodyHash ? { bodyHash: overrides.bodyHash } : {}),
       });
     };
 
@@ -130,7 +133,7 @@ async function seedProofFixture(t: ReturnType<typeof convexTest>) {
       });
     }
 
-    const fixtureRaw = (method: "create" | "update") =>
+    const fixtureRaw = (method: "create" | "update"): string =>
       JSON.stringify({
         webhook: {
           source: "neetoCal",
@@ -183,7 +186,9 @@ async function seedProofFixture(t: ReturnType<typeof convexTest>) {
         rawPayload: "{}",
       });
     }
+    return sessionId;
   });
+  return { sessionId };
 }
 
 test("getNeetoCalProofPackageForAdmin returns sanitized 26-row proof package with correct classification", async () => {
@@ -381,4 +386,46 @@ test("getNeetoCalProofPackageForAdmin reports audit counts and booking presence 
   expect(result.invariants.ksw3kqvAbsentAsHuckleberryBooking).toBe(false);
   expect(JSON.stringify(result)).not.toContain("synthetic.student@example.test");
   expect(JSON.stringify(result)).not.toContain("synthetic-row");
+});
+
+test("getNeetoCalProofPackageForAdmin flags payment fields even when method has no payment signal", async () => {
+  const t = convexTest(schema, modules);
+  const { sessionId } = await seedProofFixture(t);
+  const rowId = await t.run(async (ctx) => {
+    return await ctx.db.insert("neetocalWebhookEvents", {
+      bodyHash: "hash_proof_payment_field",
+      payloadFingerprint: "fp_proof_payment_field",
+      type: "create",
+      bookingSid: "8wqtujz",
+      receivedAt: 1798300030000,
+      signatureValid: true,
+      status: "processed",
+      processedAt: 1798300030010,
+      mappingSessionId: sessionId,
+      mappedBy: "neetocal_webhook",
+      mappedAt: 1798300030010,
+      rawPayload: JSON.stringify({
+        webhook: {
+          source: "neetoCal",
+          method: "create",
+          id: "synthetic-neetocal-rehearsal-payment-field",
+          sid: "8wqtujz",
+          hosts: [
+            {
+              name: "Synthetic NeetoCal Proof Host",
+              email: syntheticEmail,
+            },
+          ],
+          payment: { amount: 100 },
+        },
+      }),
+    });
+  });
+
+  const result = await t
+    .withIdentity({ subject: "synthetic_proof_admin" })
+    .query(api.neetocal.getNeetoCalProofPackageForAdmin, {});
+  const fixture = result.fixtureBooleans.rows.find((row) => row.rowId === rowId);
+  expect(fixture?.method).toBe("create");
+  expect(fixture?.forbidden_field_presence.payment).toBe(true);
 });

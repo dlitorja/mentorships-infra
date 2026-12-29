@@ -8,7 +8,25 @@ import {
   sha256HexUtf8,
 } from "./proofPackage";
 
-function makeProjection(overrides: Record<string, unknown> = {}) {
+type ArtifactRow = {
+  rowId: string;
+  type: string;
+  status: string;
+  bookingSid: string | null;
+  quarantineReasonCode: string | null;
+  errorCode: string | null;
+  mappingSessionId: string | null;
+  mappingSource: string | null;
+  classification: string;
+};
+
+type ArtifactView = { ledger: { rows: ArtifactRow[] } };
+
+function artifactView(artifact: Record<string, unknown>): ArtifactView {
+  return artifact as unknown as ArtifactView;
+}
+
+function makeProjection(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const base = {
     schemaVersion: 1,
     baselineCutoffUtc: NEETOCAL_PROOF_BASELINE_CUTOFF_UTC,
@@ -291,7 +309,7 @@ describe("NeetoCal proof package serializer", () => {
       },
       { capturedAtUtc: "2026-12-29T00:00:00.000Z" }
     );
-    const row = (built.response.artifact as any).ledger.rows[0];
+    const row = artifactView(built.response.artifact).ledger.rows[0];
     expect(row.type).toBe("redacted");
     expect(row.status).toBe("redacted");
     expect(row.bookingSid).toBeNull();
@@ -319,8 +337,24 @@ describe("NeetoCal proof package serializer", () => {
       { capturedAtUtc: "2026-12-29T00:00:00.000Z" }
     );
     expect(
-      (built.response.artifact as any).ledger.rows.map((row: any) => row.rowId)
+      artifactView(built.response.artifact).ledger.rows.map((row) => row.rowId)
     ).toEqual(["row_a", "row_b", "row_new_update"]);
+  });
+
+  it("keeps mappingSessionId for synthetic sessions approved in the same package", () => {
+    const projection = makeProjection();
+    const dynamicSessionId = "synthetic-session-dynamic";
+    projection.ledger.rows[0].mappingSessionId = dynamicSessionId;
+    projection.invariants.syntheticSessions[0].id = dynamicSessionId;
+
+    const built = buildNeetoCalProofPackageResponse(projection, {
+      capturedAtUtc: "2026-12-29T00:00:00.000Z",
+    });
+    expect(
+      artifactView(built.response.artifact).ledger.rows.find(
+        (row) => row.rowId === "row_new_update"
+      )?.mappingSessionId
+    ).toBe(dynamicSessionId);
   });
 
   it("never outputs denylist fields or synthetic host email", () => {

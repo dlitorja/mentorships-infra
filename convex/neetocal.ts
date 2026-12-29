@@ -879,16 +879,146 @@ function classifyProofRow(
   return "unexplained";
 }
 
+type SafeFixtureForbiddenFields = {
+  metadata: boolean | null;
+  link: boolean | null;
+  reschedule: boolean | null;
+  payment: boolean | null;
+  error: boolean | null;
+  root_event_fields: boolean | null;
+};
+
 type SafeFixtureInspection = {
   hosts_object_array_single: boolean | null;
   host_email_matches_approved_synthetic_test: boolean | null;
-  forbidden_field_presence: {
-    metadata: boolean | null;
-    link: boolean | null;
-    reschedule: boolean | null;
-    payment: boolean | null;
-    error: boolean | null;
-    root_event_fields: boolean | null;
+  forbidden_field_presence: SafeFixtureForbiddenFields;
+};
+
+type ProofPackageRowProjection = {
+  rowId: string;
+  receivedAtUtc: string | null;
+  processedAtUtc: string | null;
+  mappedAtUtc: string | null;
+  type: string;
+  status: string;
+  signatureValid: boolean;
+  bookingSid: string | null;
+  quarantineReasonCode: NeetoCalQuarantineReasonCode | null;
+  errorCode: string | null;
+  mappingSessionId: string | null;
+  mappingSource: "webhook_rule" | "admin_manual" | null;
+  classification: ProofRowClassification;
+};
+
+type ProofPackageQueryResult = {
+  schemaVersion: number;
+  baselineCutoffUtc: string;
+  environment: {
+    service: string;
+    route: string;
+    namesOnlyEnv: string[];
+    healthStatus: null;
+    deploymentCommit: null;
+    convexDeployment: null;
+    convexDeploymentMismatch: null;
+  };
+  ledger: {
+    counts: {
+      total: number;
+      processed: number;
+      quarantined: number;
+      failed: number;
+      received: number;
+      invalidSignatures: number;
+      duplicateRows: number;
+      quarantineReasonBreakdown: Record<NeetoCalQuarantineReasonCode, number>;
+    };
+    baselineComparison: {
+      expectedTotal: number;
+      expectedProcessed: number;
+      expectedQuarantined: number;
+      expectedFailed: number;
+      expectedReceived: number;
+      expectedInvalidSignatures: number;
+      observedTotal: number;
+      observedProcessed: number;
+      observedQuarantined: number;
+      observedFailed: number;
+      observedReceived: number;
+      observedInvalidSignatures: number;
+      countsMatchExpected: boolean;
+    };
+    classificationCounts: Record<ProofRowClassification, number>;
+    rows: ProofPackageRowProjection[];
+  };
+  fixtureBooleans: {
+    rows: Array<{
+      rowId: string;
+      method: string;
+      sid_matches_approved_constant: boolean;
+      hosts_object_array_single: boolean | null;
+      host_email_matches_approved_synthetic_test: boolean | null;
+      forbidden_field_presence: SafeFixtureForbiddenFields;
+      status_processed: boolean;
+      signature_valid: boolean;
+      no_duplicate: boolean;
+    }>;
+  };
+  iCloudProof: {
+    providerConnectionStateTimeline: Array<{
+      atUtc: string;
+      status: "connected" | "needs_reconnecting" | "not_connected";
+    }>;
+    lifecycle: Array<{
+      bookingSid: string | null;
+      type: string;
+      status: string;
+      receivedAtUtc: string | null;
+      processedAtUtc: string | null;
+    }>;
+    busySlotCheck: boolean | null;
+    syncLagSeconds: number | null;
+    reconnectBehavior: string | null;
+    vendorEmailsDisabled: boolean | null;
+    unintendedSends: number | null;
+  };
+  ciDeployReview: {
+    commitSha: string | null;
+    treeSha: string | null;
+    testsStatus: string | null;
+    reviewGate: string | null;
+    deployRun: string | null;
+    smoke: string | null;
+    independentReview: string | null;
+  };
+  invariants: {
+    counts: {
+      sessionsTotal: number;
+      sessionsNonDeleted: number;
+      bookingsTotal: number;
+      instructorsTotal: number;
+      instructorsNonDeleted: number;
+    };
+    syntheticSessions: Array<{
+      id: string;
+      status: string;
+      scheduledAtUtc: string | null;
+      neetoBookingSid: string | null;
+    }>;
+    syntheticInstructor: {
+      id: string;
+      isActive: boolean | null;
+      isNew: boolean | null;
+      isListed: boolean | null;
+      deleted: boolean;
+      emailMatchesApprovedSyntheticTest: boolean;
+    } | null;
+    ksw3kqvAbsentAsHuckleberryBooking: boolean;
+    adminAuditCounts: {
+      neetocal_webhook_requeue: number;
+      neetocal_webhook_manual_map: number;
+    };
+    adminBaselineMutationCount: number;
   };
 };
 
@@ -939,8 +1069,10 @@ function inspectSafeFixtureShape(rawPayload: string | undefined): SafeFixtureIns
       typeof email === "string" &&
       email.trim().toLowerCase() === NEETOCAL_PROOF_APPROVED_SYNTHETIC_EMAIL;
   }
-  const hasKey = (record: Record<string, unknown> | null, keys: string[]) =>
-    Boolean(record && keys.some((key) => key in record));
+  const hasKey = (
+    record: Record<string, unknown> | null,
+    keys: string[]
+  ): boolean => Boolean(record && keys.some((key) => key in record));
   const linkKeys = ["link_sid", "linkSid", "link"];
   const rescheduleKeys = [
     "reschedule_details",
@@ -960,6 +1092,16 @@ function inspectSafeFixtureShape(rawPayload: string | undefined): SafeFixtureIns
     "event_name",
   ];
   const paymentRegex = /(payment|refund|charge|payout)/i;
+  const paymentKeyRegex = /(payment|refund|charge|payout|paid|amount|currency)/i;
+  const hasPaymentField = (value: unknown, depth = 0): boolean => {
+    if (depth > 5 || value === null || typeof value !== "object") return false;
+    if (Array.isArray(value)) {
+      return value.some((item) => hasPaymentField(item, depth + 1));
+    }
+    return Object.entries(value as Record<string, unknown>).some(
+      ([key, child]) => paymentKeyRegex.test(key) || hasPaymentField(child, depth + 1)
+    );
+  };
   const paymentSignal = [
     wrapper.method,
     wrapper.event_type,
@@ -988,7 +1130,7 @@ function inspectSafeFixtureShape(rawPayload: string | undefined): SafeFixtureIns
       metadata: wrapper.metadata !== undefined || root.metadata !== undefined,
       link: hasKey(wrapper, linkKeys) || hasKey(metadata, linkKeys),
       reschedule: hasKey(wrapper, rescheduleKeys) || hasKey(metadata, rescheduleKeys),
-      payment: paymentSignal,
+      payment: paymentSignal || hasPaymentField(root),
       error: errorPresent,
       root_event_fields: hasKey(root, rootEventKeys),
     },
@@ -1017,7 +1159,7 @@ function containsExactString(value: unknown, target: string, depth = 0): boolean
  */
 export const getNeetoCalProofPackageForAdmin = query({
   args: {},
-  handler: async (ctx) => {
+  handler: async (ctx): Promise<ProofPackageQueryResult> => {
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Unauthorized");
     await requireAdmin(ctx, identity.subject);
@@ -1139,8 +1281,8 @@ export const getNeetoCalProofPackageForAdmin = query({
           ),
           mappingSource: row.mappingSessionId
             ? row.mappedBy === "neetocal_webhook"
-              ? "webhook_rule"
-              : "admin_manual"
+              ? ("webhook_rule" as const)
+              : ("admin_manual" as const)
             : null,
           classification,
         },

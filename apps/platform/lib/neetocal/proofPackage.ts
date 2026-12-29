@@ -256,6 +256,29 @@ function sanitizeProjection(input: unknown): Record<string, unknown> {
     throw new ProofPackageProjectionError("Unexpected baselineCutoffUtc");
   }
 
+  // Approved mapping target IDs come from the fixed allowlist plus synthetic
+  // sessions declared in the same validated package (bounded by the approved
+  // synthetic SID). This keeps query and serializer approval rules aligned
+  // without widening to arbitrary session IDs.
+  const approvedMappingSessionIds = new Set<string>(
+    NEETOCAL_PROOF_APPROVED_MAPPING_SESSION_IDS,
+  );
+  const rawInvariants = isRecord(root.invariants) ? root.invariants : null;
+  const rawSyntheticSessions =
+    rawInvariants && Array.isArray(rawInvariants.syntheticSessions)
+      ? rawInvariants.syntheticSessions
+      : [];
+  for (const rawSession of rawSyntheticSessions) {
+    if (
+      isRecord(rawSession) &&
+      rawSession.neetoBookingSid === "8wqtujz" &&
+      typeof rawSession.id === "string" &&
+      rawSession.id.length > 0
+    ) {
+      approvedMappingSessionIds.add(rawSession.id);
+    }
+  }
+
   const env = expectExactObject(root.environment, "$.environment", [
     "service",
     "route",
@@ -442,7 +465,7 @@ function sanitizeProjection(input: unknown): Record<string, unknown> {
     );
     const mappingSessionId = optionalRedactedString(
       row.mappingSessionId,
-      new Set<string>(NEETOCAL_PROOF_APPROVED_MAPPING_SESSION_IDS),
+      approvedMappingSessionIds,
       `${path}.mappingSessionId`,
     );
     const mappingSource = optionalRedactedString(
