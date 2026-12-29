@@ -26,9 +26,8 @@ function artifactView(artifact: Record<string, unknown>): ArtifactView {
   return artifact as unknown as ArtifactView;
 }
 
-function makeProjection(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  const base = {
-    schemaVersion: 1,
+const BASE_PROJECTION = {
+  schemaVersion: 1,
     baselineCutoffUtc: NEETOCAL_PROOF_BASELINE_CUTOFF_UTC,
     environment: {
       service: "platform",
@@ -196,8 +195,10 @@ function makeProjection(overrides: Record<string, unknown> = {}): Record<string,
       },
       adminBaselineMutationCount: 0,
     },
-  };
-  return { ...base, ...overrides };
+};
+
+function makeProjection(): typeof BASE_PROJECTION {
+  return structuredClone(BASE_PROJECTION);
 }
 
 describe("NeetoCal proof package serializer", () => {
