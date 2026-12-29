@@ -2,7 +2,7 @@ import { RateLimiter, HOUR, MINUTE, isRateLimitError } from "@convex-dev/rate-li
 import type { RateLimitConfig } from "@convex-dev/rate-limiter";
 import { ConvexError } from "convex/values";
 import { components } from "./_generated/api";
-import type { MutationCtx } from "./_generated/server";
+import { env, type MutationCtx } from "./_generated/server";
 
 /**
  * Staging-only Convex Rate Limiter pilot for Tech Queue #74.
@@ -19,7 +19,18 @@ import type { MutationCtx } from "./_generated/server";
  * SHA-256 digests (never raw emails, Clerk ids, IPs, or other identifiers).
  * Component errors fail closed: the surrounding mutation rolls back and
  * callers receive a structured RATE_LIMITED error with a retryAfter value.
+ *
+ * The entire pilot is default-off. Production throttling requires the Convex
+ * deployment env `RATE_LIMIT_PILOT_ENABLED` to be exact `"true"`; when unset,
+ * false, or any other value, all three enforcement helpers return without
+ * calling the limiter component or consuming a bucket.
  */
+
+export const RATE_LIMIT_PILOT_ENABLED_FLAG = "RATE_LIMIT_PILOT_ENABLED" as const;
+
+export function isRateLimitPilotEnabled(): boolean {
+  return env.RATE_LIMIT_PILOT_ENABLED === "true";
+}
 
 export const RATE_LIMIT_ERROR_CODE: "RATE_LIMITED" = "RATE_LIMITED";
 const DEFAULT_LIMIT_ERROR_RETRY_AFTER_SECONDS = 60;
@@ -176,6 +187,7 @@ async function enforceRateLimitGroup(
   operation: RateLimitOperation,
   requests: readonly RateLimitRequest[],
 ): Promise<void> {
+  if (!isRateLimitPilotEnabled()) return;
   const allowed: Array<{ limit: RateLimitName; durationMs: number }> = [];
 
   for (const request of requests) {

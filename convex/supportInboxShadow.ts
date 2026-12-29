@@ -80,6 +80,8 @@ export type SupportInboxShadowStateView = {
   lastReceivedAt: number;
   lastEmailIdHash: string;
   lastDigestWindowEnd: number | null;
+  newestSeenId: string | null;
+  pollCursor: string | null;
   createdAt: number;
   updatedAt: number;
 };
@@ -89,6 +91,8 @@ export type EnsureSupportInboxShadowStateResult = {
   shadowStartedAt: number;
   lastReceivedAt: number;
   lastEmailIdHash: string;
+  newestSeenId: string | null;
+  pollCursor: string | null;
 };
 
 export const getSupportInboxShadowState = internalQuery({
@@ -106,6 +110,8 @@ export const getSupportInboxShadowState = internalQuery({
       lastReceivedAt: row.lastReceivedAt,
       lastEmailIdHash: row.lastEmailIdHash,
       lastDigestWindowEnd: row.lastDigestWindowEnd ?? null,
+      newestSeenId: row.newestSeenId ?? null,
+      pollCursor: row.pollCursor ?? null,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
@@ -129,6 +135,8 @@ export const ensureSupportInboxShadowState = internalMutation({
         shadowStartedAt: existing.shadowStartedAt,
         lastReceivedAt: existing.lastReceivedAt,
         lastEmailIdHash: existing.lastEmailIdHash,
+        newestSeenId: existing.newestSeenId ?? null,
+        pollCursor: existing.pollCursor ?? null,
       };
     }
     const now = Date.now();
@@ -146,7 +154,57 @@ export const ensureSupportInboxShadowState = internalMutation({
       shadowStartedAt: now,
       lastReceivedAt: 0,
       lastEmailIdHash: "",
+      newestSeenId: null,
+      pollCursor: null,
     };
+  },
+});
+
+const SUPPORT_INBOX_RESEND_ID_PATTERN = /^[A-Za-z0-9._~:-]{1,200}$/;
+
+function normalizeSupportInboxPollCursor(value: string | null): string | null {
+  if (value === null) return null;
+  if (!SUPPORT_INBOX_RESEND_ID_PATTERN.test(value)) {
+    throw new Error("Invalid support inbox poll cursor");
+  }
+  return value;
+}
+
+export type SetSupportInboxPollStateResult = {
+  updated: boolean;
+  newestSeenId: string | null;
+  pollCursor: string | null;
+};
+
+/**
+ * Persist only opaque Resend pagination ids used to resume a bounded scan.
+ * No clock/body-derived timestamps or metadata are accepted here.
+ */
+export const setSupportInboxPollState = internalMutation({
+  args: {
+    newestSeenId: v.union(v.string(), v.null()),
+    pollCursor: v.union(v.string(), v.null()),
+  },
+  handler: async (ctx, args): Promise<SetSupportInboxPollStateResult> => {
+    const newestSeenId =
+      args.newestSeenId === null
+        ? null
+        : normalizeSupportInboxPollCursor(args.newestSeenId);
+    const pollCursor =
+      args.pollCursor === null
+        ? null
+        : normalizeSupportInboxPollCursor(args.pollCursor);
+    const state = await ctx.db
+      .query("supportInboxShadowState")
+      .withIndex("by_key", (q) => q.eq("key", SUPPORT_INBOX_STATE_KEY))
+      .first();
+    if (!state) throw new Error("support inbox shadow state unavailable");
+    await ctx.db.patch(state._id, {
+      newestSeenId: newestSeenId ?? undefined,
+      pollCursor: pollCursor ?? undefined,
+      updatedAt: Date.now(),
+    });
+    return { updated: true, newestSeenId, pollCursor };
   },
 });
 
@@ -1111,6 +1169,13 @@ export const runSupportInboxUrgentAlerts = internalAction({
     const env = process.env;
     const urgentEnabled =
       env[SUPPORT_INBOX_URGENT_DISCORD_ENABLED_FLAG] === "true";
+    // Run bounded retention cleanup even while delivery flags are off, so
+    // shadow-mode polling (and quiet periods) still clear expired metadata,
+    // ignored-email hashes, alert copies, and day-run rows.
+    const purgeResult = await ctx.runMutation(
+      internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
+      {}
+    );
     if (!urgentEnabled) {
       return {
         skipped: true,
@@ -1121,7 +1186,7 @@ export const runSupportInboxUrgentAlerts = internalAction({
         urgentEnabled: false,
         urgentAllowed: false,
         urgentReason: "urgent_disabled",
-        purgedExpired: 0,
+        purgedExpired: purgeResult.deleted,
         windowComplete: true,
         pagesScanned: 0,
         maxScanPages: SUPPORT_INBOX_DIGEST_MAX_SCAN_PAGES,
@@ -1145,10 +1210,6 @@ export const runSupportInboxUrgentAlerts = internalAction({
       shadowStartedAt,
       env,
     });
-    const purgeResult = await ctx.runMutation(
-      internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
-      {}
-    );
     const window = await collectSupportInboxMessagesForDigestWindow(ctx, {
       since: now - SUPPORT_INBOX_DAY_MS,
       until: now,
@@ -1216,6 +1277,12 @@ export const runSupportInboxDigest = internalAction({
       env[SUPPORT_INBOX_URGENT_DISCORD_ENABLED_FLAG] === "true";
     const museFlagEnabled =
       env[SUPPORT_INBOX_MUSE_DIGEST_ENABLED_FLAG] === "true";
+    // Retention cleanup is independent of delivery enablement so shadow-mode
+    // digest runs also apply the 90-day metadata retention bound.
+    const purgeResult = await ctx.runMutation(
+      internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
+      {}
+    );
 
     const disabledMuse: SupportInboxMuseSummary = {
       allowed: false,
@@ -1237,7 +1304,7 @@ export const runSupportInboxDigest = internalAction({
         day,
         windowStart: now - SUPPORT_INBOX_DIGEST_WINDOW_MS,
         windowEnd,
-        purgedExpired: 0,
+        purgedExpired: purgeResult.deleted,
         shadowStartedAt: null,
         shadowComplete: false,
         shadowAgeMs: null,
@@ -1283,10 +1350,6 @@ export const runSupportInboxDigest = internalAction({
       shadowStartedAt,
       env,
     });
-    const purgeResult = await ctx.runMutation(
-      internal.supportInboxShadow.purgeExpiredSupportInboxMessages,
-      {}
-    );
     const digestWindow = await collectSupportInboxMessagesForDigestWindow(
       ctx,
       { since: windowStart, until: windowEnd }

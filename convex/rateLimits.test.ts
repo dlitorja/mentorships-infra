@@ -1,11 +1,15 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import rateLimiterTest from "@convex-dev/rate-limiter/test";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
-import { sha256Hex } from "./rateLimits";
+import {
+  RATE_LIMIT_PILOT_ENABLED_FLAG,
+  isRateLimitPilotEnabled,
+  sha256Hex,
+} from "./rateLimits";
 
 const modules = import.meta.glob("./**/*.ts");
 
@@ -200,9 +204,70 @@ async function contactCount(
   );
 }
 
+const originalPilotFlag = process.env[RATE_LIMIT_PILOT_ENABLED_FLAG];
+
+beforeEach(() => {
+  process.env[RATE_LIMIT_PILOT_ENABLED_FLAG] = "true";
+});
+
 afterEach(() => {
+  if (originalPilotFlag === undefined) {
+    delete process.env[RATE_LIMIT_PILOT_ENABLED_FLAG];
+  } else {
+    process.env[RATE_LIMIT_PILOT_ENABLED_FLAG] = originalPilotFlag;
+  }
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("rate-limit pilot deployment gate", () => {
+  test("defaults off unless RATE_LIMIT_PILOT_ENABLED is exact true", () => {
+    delete process.env[RATE_LIMIT_PILOT_ENABLED_FLAG];
+    expect(isRateLimitPilotEnabled()).toBe(false);
+    for (const value of ["false", "TRUE", "1", "yes", " true "]) {
+      process.env[RATE_LIMIT_PILOT_ENABLED_FLAG] = value;
+      expect(isRateLimitPilotEnabled()).toBe(false);
+    }
+    process.env[RATE_LIMIT_PILOT_ENABLED_FLAG] = "true";
+    expect(isRateLimitPilotEnabled()).toBe(true);
+  });
+
+  test("disabled pilot leaves booking, checkout, and contact writes unthrottled with no limiter rows", async () => {
+    delete process.env[RATE_LIMIT_PILOT_ENABLED_FLAG];
+    const t = makeTest();
+    const instructorId = await seedInstructor(t);
+    const bookingClient = t.withIdentity({ subject: "user-synthetic-pilot-off" });
+    for (let i = 0; i < 6; i += 1) {
+      const result = await bookingClient.mutation(
+        api.bookings.createPending,
+        bookingArgs(instructorId, `ik_pilot_off_${i}`),
+      );
+      expect(result.conflict).toBe(false);
+    }
+    expect(await bookingCount(t)).toBe(6);
+
+    for (let i = 0; i < 4; i += 1) {
+      const result = await t.mutation(internal.orders.createOrderInternal, {
+        userId: "guest",
+        provider: "stripe",
+        totalAmount: "10.00",
+        rateLimitBuyerKey: `checkout:guest:${await sha256Hex(
+          `pilot-off-guest-${i}@example.test`,
+        )}`,
+      });
+      expect(result).toBeDefined();
+    }
+    expect(await orderCount(t)).toBe(4);
+
+    for (let i = 0; i < 4; i += 1) {
+      const result = await t.mutation(api.contacts.addContact, {
+        email: "pilot-off-contact@example.test",
+      });
+      expect(result.success).toBe(true);
+    }
+    expect(await contactCount(t)).toBe(1);
+    expect(await readRateLimitRows(t)).toEqual([]);
+  });
 });
 
 describe("booking createPending rate limits", () => {
