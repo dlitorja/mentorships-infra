@@ -36,8 +36,10 @@ import {
   createTempDir,
   createVideoAnalysisAdapter,
   downloadUrlToTempFile,
+  getAudioAnalysisTimeoutMs,
   getDownloadTimeoutMs,
   getMediaBinaryTimeoutMs,
+  getVideoAnalysisTimeoutMs,
   parseAudioAnalysisOutput,
   parseFfprobeJson,
   parseFrameRate,
@@ -771,6 +773,60 @@ describe("temporary copy cleanup and failure-only alerting", (): void => {
     ).toBe(true);
   });
 
+  it("calls warn logger with its receiver and never lets logger failures hide a completed result", async (): Promise<void> => {
+    class TriggerStyleLogger {
+      _LoggerAPI = { log: vi.fn() };
+      info(message: string, context?: Record<string, unknown>): void {
+        if (!this._LoggerAPI) throw new TypeError("_LoggerAPI missing");
+        this._LoggerAPI.log("info", message, context);
+      }
+      warn(message: string, context?: Record<string, unknown>): void {
+        if (!this._LoggerAPI) throw new TypeError("_LoggerAPI missing");
+        this._LoggerAPI.log("warn", message, context);
+      }
+      error(message: string, context?: Record<string, unknown>): void {
+        if (!this._LoggerAPI) throw new TypeError("_LoggerAPI missing");
+        this._LoggerAPI.log("error", message, context);
+      }
+    }
+    const logger = new TriggerStyleLogger();
+    const warned = await runRecordingHealthCheck(
+      syntheticMetadata(),
+      makeDeps({
+        log: logger,
+        analyzeVideo: vi.fn(async (): Promise<VideoAnalysis> => ({
+          durationSeconds: 600,
+          blackSeconds: 600,
+          freezeSeconds: 0,
+        })),
+      }).deps
+    );
+    expect(warned.status).toBe("warn");
+    expect(logger._LoggerAPI.log).toHaveBeenCalledWith(
+      "warn",
+      "Recording health check has warnings",
+      expect.objectContaining({ status: "warn" })
+    );
+
+    const throwingLogger: NonNullable<RecordingHealthDeps["log"]> = {
+      info: vi.fn((): never => {
+        throw new Error("logger unavailable");
+      }),
+      warn: vi.fn((): never => {
+        throw new Error("logger unavailable");
+      }),
+      error: vi.fn((): never => {
+        throw new Error("logger unavailable");
+      }),
+    };
+    const passed = await runRecordingHealthCheck(
+      syntheticMetadata(),
+      makeDeps({ log: throwingLogger }).deps
+    );
+    expect(passed.status).toBe("pass");
+    expect(passed.failures).toEqual([]);
+  });
+
   it("sends exactly one failure-only alert and never alerts on pass/warn", async (): Promise<void> => {
     const pass = await runRecordingHealthCheck(syntheticMetadata(), makeDeps().deps);
     expect(shouldSendHealthAlert(pass)).toBe(false);
@@ -1211,20 +1267,25 @@ describe("recording health adapter timeout scaling and return types", (): void =
     expect(getDownloadTimeoutMs(14)).toBe(
       RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs
     );
-    expect(getDownloadTimeoutMs(64 * 1024 * 1024)).toBe(512_000);
+    expect(getDownloadTimeoutMs(32 * 1024 * 1024)).toBe(256_000);
+    expect(getDownloadTimeoutMs(64 * 1024 * 1024)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadMaxMs
+    );
     expect(getDownloadTimeoutMs(2 * 1024 * 1024 * 1024)).toBe(
-      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadMaxMs
     );
     expect(getDownloadTimeoutMs(-1)).toBe(
       RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadBaseMs
     );
     expect(
-      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs * 3 +
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadMaxMs +
+        RECORDING_HEALTH_MEDIA_TIMEOUTS.audioMaxMs +
+        RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs +
         RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs * 4
     ).toBeLessThanOrEqual(60 * 60_000);
   });
 
-  it("scales full-file binary timeouts by duration with floor and cap", (): void => {
+  it("scales full-file binary timeouts by duration with phase-specific floors and caps", (): void => {
     expect(getMediaBinaryTimeoutMs()).toBe(
       RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs
     );
@@ -1234,7 +1295,13 @@ describe("recording health adapter timeout scaling and return types", (): void =
     expect(getMediaBinaryTimeoutMs(300)).toBe(300_000);
     expect(getMediaBinaryTimeoutMs(600)).toBe(600_000);
     expect(getMediaBinaryTimeoutMs(10 * 60 * 60)).toBe(
-      RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs
+    );
+    expect(getAudioAnalysisTimeoutMs(10 * 60 * 60)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.audioMaxMs
+    );
+    expect(getVideoAnalysisTimeoutMs(10 * 60 * 60)).toBe(
+      RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs
     );
     expect(getMediaBinaryTimeoutMs(-1)).toBe(
       RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs
@@ -1261,6 +1328,19 @@ describe("recording health adapter timeout scaling and return types", (): void =
         600
       )
     ).rejects.toThrow(/timed out after 20ms/);
+
+    const slowSigtermTrap = path.join(dir, "slow-ffmpeg-sigterm-trap");
+    await writeFile(
+      slowSigtermTrap,
+      "#!/bin/sh\ntrap 'exit 255' TERM\nwhile true; do sleep 0.05; done\n"
+    );
+    await chmod(slowSigtermTrap, 0o755);
+    await expect(
+      createVideoAnalysisAdapter(slowSigtermTrap, { timeoutMs: 40 })(
+        "synthetic.mp4",
+        600
+      )
+    ).rejects.toThrow(/timed out after 40ms/);
   });
 
   it("reports download timeouts distinctly from HTTP and size errors", async (): Promise<void> => {
@@ -1384,6 +1464,28 @@ describe("recording health decode error and blank config hardening", (): void =>
         "metadata-no-error"
       );
     }
+  });
+
+  it("uses trailing stderr context when a nonzero scan has no error-level marker", async (): Promise<void> => {
+    const dir = await makeRealTempDir();
+    const flagGuard =
+      'case " $* " in *" -xerror "*) ;; *) echo "missing -xerror" >&2; exit 2;; esac\ncase " $* " in *" level+info "*) ;; *) echo "missing level+info" >&2; exit 2;; esac';
+    const noMarker = path.join(dir, "fake-video-nonzero-no-marker");
+    await writeFile(
+      noMarker,
+      [
+        "#!/bin/sh",
+        flagGuard,
+        "echo '[info] Input #0, mov,mp4,m4a,3gp,3g2,mj2, from synthetic.mp4' >&2",
+        "echo '[info] Duration: 00:57:44.47, start: 0.000000' >&2",
+        "echo 'Conversion failed!' >&2",
+        "exit 1",
+      ].join("\n") + "\n"
+    );
+    await chmod(noMarker, 0o755);
+    await expect(
+      createVideoAnalysisAdapter(noMarker)("synthetic.mp4", 600)
+    ).rejects.toThrow(/failed: .*Conversion failed!/);
   });
 
   it("passes healthy audio/video scans with keyword-bearing metadata on stderr", async (): Promise<void> => {
