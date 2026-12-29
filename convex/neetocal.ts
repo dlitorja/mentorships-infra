@@ -6,6 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isAdminUser } from "./admin";
 import { writeAuditLog } from "./auditLog";
 import {
+  NEETOCAL_QUARANTINE_REASON_CODES,
   evaluateNeetoCalWebhookGuardrail,
   parseNeetoCalWebhookPayload,
   safeNeetoCalQuarantineSummary,
@@ -739,6 +740,740 @@ export const listInstructorSyncStatusForAdmin = query({
         neetoSyncError: row.neetoSyncError ?? null,
         neetoSyncedAt: row.neetoSyncedAt ?? null,
       })),
+    };
+  },
+});
+
+const NEETOCAL_PROOF_BASELINE_CUTOFF_MS = 1798139257140; // 2026-12-24T19:07:37.140Z Step127 baseline
+const NEETOCAL_PROOF_BASELINE_EXPECTED = {
+  total: 21,
+  processed: 16,
+  quarantined: 5,
+  failed: 0,
+  received: 0,
+  invalidSignatures: 0,
+} as const;
+const NEETOCAL_PROOF_APPROVED_SYNTHETIC_SIDS = new Set(["8wqtujz", "ksw3kqv"]);
+const NEETOCAL_PROOF_APPROVED_MAPPING_SESSION_IDS = new Set([
+  "q1745d8rc5b401wbp79jvag2k98mpcbq",
+]);
+const NEETOCAL_PROOF_APPROVED_SYNTHETIC_EMAIL =
+  "synthetic.neetocal.instructor@example.test";
+const NEETOCAL_PROOF_MAX_LEDGER_ROWS = 500;
+const NEETOCAL_PROOF_MAX_COLLECTION_ROWS = 2000;
+const NEETOCAL_PROOF_MAX_AUDIT_ROWS = 1000;
+const NEETOCAL_PROOF_NAMES_ONLY_ENV = [
+  "NEETOCAL_ENABLED",
+  "NEETOCAL_WEBHOOK_ENABLED",
+  "NEETOCAL_SYNC_ENABLED",
+  "NEETOCAL_TEMPLATE_ID",
+] as const;
+
+const SAFE_PROOF_ERROR_CODES: Record<NeetoCalQuarantineReasonCode, string> = {
+  missing_correlation: "MISSING_CORRELATION",
+  unknown_booking_sid: "UNKNOWN_BOOKING_SID",
+  ambiguous_correlation: "AMBIGUOUS_CORRELATION",
+  conflicting_booking_time: "CONFLICTING_BOOKING_TIME",
+  unmapped_host: "UNMAPPED_HOST",
+  unmapped_link: "UNMAPPED_LINK",
+  unexpected_payment_event: "UNEXPECTED_PAYMENT_EVENT",
+  unrecognized_shape: "UNRECOGNIZED_SHAPE",
+  stale_or_out_of_order_event: "STALE_OR_OUT_OF_ORDER_EVENT",
+  vendor_error: "VENDOR_ERROR",
+  internal_error: "INTERNAL_ERROR",
+};
+
+type ProofRowClassification =
+  | "baseline-old"
+  | "new-create"
+  | "new-update"
+  | "new-icloud"
+  | "unexplained";
+
+const PROOF_QUARANTINE_CODES = new Set<string>(NEETOCAL_QUARANTINE_REASON_CODES);
+
+function isProofRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function proofIsoOrNull(ms: number | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function normalizeProofType(value: string): "create" | "update" | "cancel" | "unknown" {
+  return value === "create" || value === "update" || value === "cancel"
+    ? value
+    : "unknown";
+}
+
+function normalizeProofReason(
+  value: string | undefined
+): NeetoCalQuarantineReasonCode | null {
+  return value && PROOF_QUARANTINE_CODES.has(value)
+    ? (value as NeetoCalQuarantineReasonCode)
+    : null;
+}
+
+function proofSafeErrorCode(
+  reason: NeetoCalQuarantineReasonCode | null,
+  hasStoredError: boolean
+): string | null {
+  if (reason) return SAFE_PROOF_ERROR_CODES[reason];
+  return hasStoredError ? "UNSPECIFIED_ERROR" : null;
+}
+
+function proofSafeMappingSessionId(
+  mappingSessionId: unknown,
+  allowlist: ReadonlySet<string> = NEETOCAL_PROOF_APPROVED_MAPPING_SESSION_IDS
+): string | null {
+  if (mappingSessionId === undefined || mappingSessionId === null) return null;
+  const id = String(mappingSessionId);
+  return allowlist.has(id) ? id : null;
+}
+
+function proofSafeBookingSid(value: string | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  return NEETOCAL_PROOF_APPROVED_SYNTHETIC_SIDS.has(trimmed) ? trimmed : null;
+}
+
+function classifyProofRow(
+  row: Doc<"neetocalWebhookEvents">,
+  approvedMappingSessionIds: ReadonlySet<string>
+): ProofRowClassification {
+  if (
+    typeof row.receivedAt === "number" &&
+    Number.isFinite(row.receivedAt) &&
+    row.receivedAt <= NEETOCAL_PROOF_BASELINE_CUTOFF_MS
+  ) {
+    return "baseline-old";
+  }
+  const type = normalizeProofType(row.type);
+  const sid = proofSafeBookingSid(row.bookingSid);
+  const reason = normalizeProofReason(row.quarantineReasonCode);
+  if (
+    sid === "ksw3kqv" &&
+    row.status === "quarantined" &&
+    reason === "unknown_booking_sid" &&
+    (type === "create" || type === "update" || type === "cancel")
+  ) {
+    return "new-icloud";
+  }
+  const safeMappingId = proofSafeMappingSessionId(
+    row.mappingSessionId,
+    approvedMappingSessionIds
+  );
+  if (
+    sid === "8wqtujz" &&
+    row.status === "processed" &&
+    row.signatureValid === true &&
+    row.mappedBy === "neetocal_webhook" &&
+    safeMappingId !== null &&
+    (type === "create" || type === "update") &&
+    !row.quarantineReasonCode &&
+    !row.error
+  ) {
+    return type === "create" ? "new-create" : "new-update";
+  }
+  return "unexplained";
+}
+
+type SafeFixtureForbiddenFields = {
+  metadata: boolean | null;
+  link: boolean | null;
+  reschedule: boolean | null;
+  payment: boolean | null;
+  error: boolean | null;
+  root_event_fields: boolean | null;
+};
+
+type SafeFixtureInspection = {
+  hosts_object_array_single: boolean | null;
+  host_email_matches_approved_synthetic_test: boolean | null;
+  forbidden_field_presence: SafeFixtureForbiddenFields;
+};
+
+type ProofPackageRowProjection = {
+  rowId: string;
+  receivedAtUtc: string | null;
+  processedAtUtc: string | null;
+  mappedAtUtc: string | null;
+  type: string;
+  status: string;
+  signatureValid: boolean;
+  bookingSid: string | null;
+  quarantineReasonCode: NeetoCalQuarantineReasonCode | null;
+  errorCode: string | null;
+  mappingSessionId: string | null;
+  mappingSource: "webhook_rule" | "admin_manual" | null;
+  classification: ProofRowClassification;
+};
+
+type ProofPackageQueryResult = {
+  schemaVersion: number;
+  baselineCutoffUtc: string;
+  environment: {
+    service: string;
+    route: string;
+    namesOnlyEnv: string[];
+    healthStatus: null;
+    deploymentCommit: null;
+    convexDeployment: null;
+    convexDeploymentMismatch: null;
+  };
+  ledger: {
+    counts: {
+      total: number;
+      processed: number;
+      quarantined: number;
+      failed: number;
+      received: number;
+      invalidSignatures: number;
+      duplicateRows: number;
+      quarantineReasonBreakdown: Record<NeetoCalQuarantineReasonCode, number>;
+    };
+    baselineComparison: {
+      expectedTotal: number;
+      expectedProcessed: number;
+      expectedQuarantined: number;
+      expectedFailed: number;
+      expectedReceived: number;
+      expectedInvalidSignatures: number;
+      observedTotal: number;
+      observedProcessed: number;
+      observedQuarantined: number;
+      observedFailed: number;
+      observedReceived: number;
+      observedInvalidSignatures: number;
+      countsMatchExpected: boolean;
+    };
+    classificationCounts: Record<ProofRowClassification, number>;
+    rows: ProofPackageRowProjection[];
+  };
+  fixtureBooleans: {
+    rows: Array<{
+      rowId: string;
+      method: string;
+      sid_matches_approved_constant: boolean;
+      hosts_object_array_single: boolean | null;
+      host_email_matches_approved_synthetic_test: boolean | null;
+      forbidden_field_presence: SafeFixtureForbiddenFields;
+      status_processed: boolean;
+      signature_valid: boolean;
+      no_duplicate: boolean;
+    }>;
+  };
+  iCloudProof: {
+    providerConnectionStateTimeline: Array<{
+      atUtc: string;
+      status: "connected" | "needs_reconnecting" | "not_connected";
+    }>;
+    lifecycle: Array<{
+      bookingSid: string | null;
+      type: string;
+      status: string;
+      receivedAtUtc: string | null;
+      processedAtUtc: string | null;
+    }>;
+    busySlotCheck: boolean | null;
+    syncLagSeconds: number | null;
+    reconnectBehavior: string | null;
+    vendorEmailsDisabled: boolean | null;
+    unintendedSends: number | null;
+  };
+  ciDeployReview: {
+    commitSha: string | null;
+    treeSha: string | null;
+    testsStatus: string | null;
+    reviewGate: string | null;
+    deployRun: string | null;
+    smoke: string | null;
+    independentReview: string | null;
+  };
+  invariants: {
+    counts: {
+      sessionsTotal: number;
+      sessionsNonDeleted: number;
+      bookingsTotal: number;
+      instructorsTotal: number;
+      instructorsNonDeleted: number;
+    };
+    syntheticSessions: Array<{
+      id: string;
+      status: string;
+      scheduledAtUtc: string | null;
+      neetoBookingSid: string | null;
+    }>;
+    syntheticInstructor: {
+      id: string;
+      isActive: boolean | null;
+      isNew: boolean | null;
+      isListed: boolean | null;
+      deleted: boolean;
+      emailMatchesApprovedSyntheticTest: boolean;
+    } | null;
+    ksw3kqvAbsentAsHuckleberryBooking: boolean;
+    adminAuditCounts: {
+      neetocal_webhook_requeue: number;
+      neetocal_webhook_manual_map: number;
+    };
+    adminBaselineMutationCount: number;
+  };
+};
+
+/**
+ * Derives safe fixture booleans from the stored body WITHOUT returning any
+ * payload bytes, host values, addresses, or free-form fields. Returns nulls if
+ * the body is absent/purged or unparseable.
+ */
+function inspectSafeFixtureShape(rawPayload: string | undefined): SafeFixtureInspection {
+  const unavailable: SafeFixtureInspection = {
+    hosts_object_array_single: null,
+    host_email_matches_approved_synthetic_test: null,
+    forbidden_field_presence: {
+      metadata: null,
+      link: null,
+      reschedule: null,
+      payment: null,
+      error: null,
+      root_event_fields: null,
+    },
+  };
+  if (!rawPayload) return unavailable;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawPayload);
+  } catch {
+    return unavailable;
+  }
+  if (!isProofRecord(parsed) || !isProofRecord(parsed.webhook)) {
+    return unavailable;
+  }
+  const root = parsed;
+  const wrapper = parsed.webhook;
+  const metadata = isProofRecord(wrapper.metadata)
+    ? wrapper.metadata
+    : isProofRecord(root.metadata)
+      ? root.metadata
+      : null;
+  const hosts = wrapper.hosts;
+  const hostsObjectArraySingle =
+    Array.isArray(hosts) &&
+    hosts.length === 1 &&
+    isProofRecord(hosts[0]);
+  let hostEmailMatches = false;
+  if (hostsObjectArraySingle) {
+    const email = (hosts[0] as Record<string, unknown>).email;
+    hostEmailMatches =
+      typeof email === "string" &&
+      email.trim().toLowerCase() === NEETOCAL_PROOF_APPROVED_SYNTHETIC_EMAIL;
+  }
+  const hasKey = (
+    record: Record<string, unknown> | null,
+    keys: string[]
+  ): boolean => Boolean(record && keys.some((key) => key in record));
+  const linkKeys = ["link_sid", "linkSid", "link"];
+  const rescheduleKeys = [
+    "reschedule_details",
+    "new_start",
+    "new_end",
+    "start_time",
+    "end_time",
+  ];
+  const rootEventKeys = [
+    "id",
+    "event_id",
+    "eventId",
+    "type",
+    "event",
+    "event_type",
+    "eventType",
+    "event_name",
+  ];
+  const paymentRegex = /(payment|refund|charge|payout)/i;
+  const paymentKeyRegex = /(payment|refund|charge|payout|paid|amount|currency)/i;
+  const hasPaymentField = (value: unknown, depth = 0): boolean => {
+    if (depth > 5 || value === null || typeof value !== "object") return false;
+    if (Array.isArray(value)) {
+      return value.some((item) => hasPaymentField(item, depth + 1));
+    }
+    return Object.entries(value as Record<string, unknown>).some(
+      ([key, child]) => paymentKeyRegex.test(key) || hasPaymentField(child, depth + 1)
+    );
+  };
+  const paymentSignal = [
+    wrapper.method,
+    wrapper.event_type,
+    wrapper.event,
+    wrapper.kind,
+    wrapper.type,
+    metadata?.event_type,
+    metadata?.event,
+    metadata?.kind,
+    metadata?.type,
+    root.event_type,
+    root.event,
+    root.kind,
+    root.type,
+  ].some((value) => typeof value === "string" && paymentRegex.test(value));
+  const rawError = wrapper.error;
+  const errorPresent =
+    rawError !== undefined &&
+    rawError !== null &&
+    rawError !== false &&
+    (typeof rawError !== "string" || rawError.trim().length > 0);
+  return {
+    hosts_object_array_single: hostsObjectArraySingle,
+    host_email_matches_approved_synthetic_test: hostEmailMatches,
+    forbidden_field_presence: {
+      metadata: wrapper.metadata !== undefined || root.metadata !== undefined,
+      link: hasKey(wrapper, linkKeys) || hasKey(metadata, linkKeys),
+      reschedule: hasKey(wrapper, rescheduleKeys) || hasKey(metadata, rescheduleKeys),
+      payment: paymentSignal || hasPaymentField(root),
+      error: errorPresent,
+      root_event_fields: hasKey(root, rootEventKeys),
+    },
+  };
+}
+
+function containsExactString(value: unknown, target: string, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (typeof value === "string") return value === target;
+  if (Array.isArray(value)) {
+    return value.some((item) => containsExactString(item, target, depth + 1));
+  }
+  if (isProofRecord(value)) {
+    return Object.values(value).some((item) =>
+      containsExactString(item, target, depth + 1)
+    );
+  }
+  return false;
+}
+
+/**
+ * Admin-only, read-only, sanitized proof-package query (Step 163/168).
+ *
+ * Returns only allowlisted fields. Never returns raw payload/body/hash/hosts/
+ * email/PII/secrets. Bounded and fail-closed when collection limits are hit.
+ */
+export const getNeetoCalProofPackageForAdmin = query({
+  args: {},
+  handler: async (ctx): Promise<ProofPackageQueryResult> => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Unauthorized");
+    await requireAdmin(ctx, identity.subject);
+
+    const ledgerRows = await ctx.db
+      .query("neetocalWebhookEvents")
+      .withIndex("by_receivedAt")
+      .take(NEETOCAL_PROOF_MAX_LEDGER_ROWS + 1);
+    if (ledgerRows.length > NEETOCAL_PROOF_MAX_LEDGER_ROWS) {
+      throw new Error("Proof package projection exceeds ledger row limit");
+    }
+
+    const sessions = await ctx.db
+      .query("sessions")
+      .take(NEETOCAL_PROOF_MAX_COLLECTION_ROWS + 1);
+    if (sessions.length > NEETOCAL_PROOF_MAX_COLLECTION_ROWS) {
+      throw new Error("Proof package projection exceeds sessions limit");
+    }
+    const instructors = await ctx.db
+      .query("instructors")
+      .take(NEETOCAL_PROOF_MAX_COLLECTION_ROWS + 1);
+    if (instructors.length > NEETOCAL_PROOF_MAX_COLLECTION_ROWS) {
+      throw new Error("Proof package projection exceeds instructors limit");
+    }
+    const bookings = await ctx.db
+      .query("bookings")
+      .take(NEETOCAL_PROOF_MAX_COLLECTION_ROWS + 1);
+    if (bookings.length > NEETOCAL_PROOF_MAX_COLLECTION_ROWS) {
+      throw new Error("Proof package projection exceeds bookings limit");
+    }
+
+    const approvedMappingSessionIds = new Set<string>(
+      NEETOCAL_PROOF_APPROVED_MAPPING_SESSION_IDS
+    );
+    for (const session of sessions) {
+      if (session.neetoBookingSid === "8wqtujz") {
+        approvedMappingSessionIds.add(String(session._id));
+      }
+    }
+
+    const bodyHashCounts = new Map<string, number>();
+    const fingerprintCounts = new Map<string, number>();
+    for (const row of ledgerRows) {
+      bodyHashCounts.set(row.bodyHash, (bodyHashCounts.get(row.bodyHash) ?? 0) + 1);
+      if (row.payloadFingerprint) {
+        fingerprintCounts.set(
+          row.payloadFingerprint,
+          (fingerprintCounts.get(row.payloadFingerprint) ?? 0) + 1
+        );
+      }
+    }
+
+    const rowsByClassification: Record<ProofRowClassification, number> = {
+      "baseline-old": 0,
+      "new-create": 0,
+      "new-update": 0,
+      "new-icloud": 0,
+      unexplained: 0,
+    };
+    let total = 0;
+    let processed = 0;
+    let quarantined = 0;
+    let failed = 0;
+    let received = 0;
+    let invalidSignatures = 0;
+    let duplicateRows = 0;
+    const quarantineBreakdown = Object.fromEntries(
+      NEETOCAL_QUARANTINE_REASON_CODES.map((code) => [code, 0])
+    ) as Record<NeetoCalQuarantineReasonCode, number>;
+    let baselineTotal = 0;
+    let baselineProcessed = 0;
+    let baselineQuarantined = 0;
+    let baselineFailed = 0;
+    let baselineReceived = 0;
+    let baselineInvalidSignatures = 0;
+
+    const safeRows = ledgerRows.map((row) => {
+      total += 1;
+      if (row.status === "processed") processed += 1;
+      else if (row.status === "quarantined") quarantined += 1;
+      else if (row.status === "failed") failed += 1;
+      else if (row.status === "received") received += 1;
+      if (!row.signatureValid) invalidSignatures += 1;
+      const duplicate =
+        (bodyHashCounts.get(row.bodyHash) ?? 0) > 1 ||
+        (row.payloadFingerprint
+          ? (fingerprintCounts.get(row.payloadFingerprint) ?? 0) > 1
+          : false);
+      if (duplicate) duplicateRows += 1;
+      const reason = normalizeProofReason(row.quarantineReasonCode);
+      if (reason) quarantineBreakdown[reason] += 1;
+      const classification = classifyProofRow(row, approvedMappingSessionIds);
+      rowsByClassification[classification] += 1;
+      const isBaseline = classification === "baseline-old";
+      if (isBaseline) {
+        baselineTotal += 1;
+        if (row.status === "processed") baselineProcessed += 1;
+        else if (row.status === "quarantined") baselineQuarantined += 1;
+        else if (row.status === "failed") baselineFailed += 1;
+        else if (row.status === "received") baselineReceived += 1;
+        if (!row.signatureValid) baselineInvalidSignatures += 1;
+      }
+      return {
+        raw: row,
+        safe: {
+          rowId: String(row._id),
+          receivedAtUtc: proofIsoOrNull(row.receivedAt),
+          processedAtUtc: proofIsoOrNull(row.processedAt),
+          mappedAtUtc: proofIsoOrNull(row.mappedAt),
+          type: normalizeProofType(row.type),
+          status: row.status,
+          signatureValid: row.signatureValid,
+          bookingSid: proofSafeBookingSid(row.bookingSid),
+          quarantineReasonCode: reason,
+          errorCode: proofSafeErrorCode(reason, typeof row.error === "string" && row.error.length > 0),
+          mappingSessionId: proofSafeMappingSessionId(
+            row.mappingSessionId,
+            approvedMappingSessionIds
+          ),
+          mappingSource: row.mappingSessionId
+            ? row.mappedBy === "neetocal_webhook"
+              ? ("webhook_rule" as const)
+              : ("admin_manual" as const)
+            : null,
+          classification,
+        },
+      };
+    });
+
+    safeRows.sort((a, b) => {
+      if (a.raw.receivedAt !== b.raw.receivedAt) {
+        return a.raw.receivedAt - b.raw.receivedAt;
+      }
+      return String(a.raw._id).localeCompare(String(b.raw._id));
+    });
+
+    const fixtureRows = safeRows
+      .filter(
+        (entry) =>
+          entry.safe.classification === "new-create" ||
+          entry.safe.classification === "new-update"
+      )
+      .map((entry) => {
+        const inspection = inspectSafeFixtureShape(entry.raw.rawPayload);
+        const method = entry.safe.type === "create" ? "create" : "update";
+        return {
+          rowId: entry.safe.rowId,
+          method,
+          sid_matches_approved_constant: entry.raw.bookingSid === "8wqtujz",
+          hosts_object_array_single: inspection.hosts_object_array_single,
+          host_email_matches_approved_synthetic_test:
+            inspection.host_email_matches_approved_synthetic_test,
+          forbidden_field_presence: inspection.forbidden_field_presence,
+          status_processed: entry.raw.status === "processed",
+          signature_valid: entry.raw.signatureValid,
+          no_duplicate:
+            (bodyHashCounts.get(entry.raw.bodyHash) ?? 0) === 1 &&
+            (!entry.raw.payloadFingerprint ||
+              (fingerprintCounts.get(entry.raw.payloadFingerprint) ?? 0) === 1),
+        };
+      })
+      .sort((a, b) => a.rowId.localeCompare(b.rowId));
+
+    const iCloudLifecycle = safeRows
+      .filter((entry) => entry.safe.classification === "new-icloud")
+      .map((entry) => ({
+        bookingSid: entry.safe.bookingSid,
+        type: entry.safe.type,
+        status: entry.safe.status,
+        receivedAtUtc: entry.safe.receivedAtUtc,
+        processedAtUtc: entry.safe.processedAtUtc,
+      }));
+
+    const syntheticSessionDocs = sessions
+      .filter((session) => session.neetoBookingSid === "8wqtujz")
+      .sort((a, b) => String(a._id).localeCompare(String(b._id)));
+    const syntheticSessions = syntheticSessionDocs.map((session) => ({
+      id: String(session._id),
+      status: session.status,
+      scheduledAtUtc: proofIsoOrNull(session.scheduledAt),
+      neetoBookingSid: proofSafeBookingSid(session.neetoBookingSid),
+    }));
+    let syntheticInstructor: {
+      id: string;
+      isActive: boolean | null;
+      isNew: boolean | null;
+      isListed: boolean | null;
+      deleted: boolean;
+      emailMatchesApprovedSyntheticTest: boolean;
+    } | null = null;
+    if (syntheticSessionDocs.length > 0) {
+      const instructor = await ctx.db.get(syntheticSessionDocs[0].instructorId);
+      if (instructor) {
+        syntheticInstructor = {
+          id: String(instructor._id),
+          isActive: instructor.isActive ?? null,
+          isNew: instructor.isNew ?? null,
+          isListed: instructor.isListed ?? null,
+          deleted: instructor.deletedAt !== undefined,
+          emailMatchesApprovedSyntheticTest:
+            typeof instructor.email === "string" &&
+            instructor.email.trim().toLowerCase() ===
+              NEETOCAL_PROOF_APPROVED_SYNTHETIC_EMAIL,
+        };
+      }
+    }
+
+    const auditActions = [
+      "neetocal_webhook_requeue",
+      "neetocal_webhook_manual_map",
+    ] as const;
+    const auditCounts: Record<(typeof auditActions)[number], number> = {
+      neetocal_webhook_requeue: 0,
+      neetocal_webhook_manual_map: 0,
+    };
+    for (const action of auditActions) {
+      const auditRows = await ctx.db
+        .query("auditLogs")
+        .withIndex("by_action", (q) => q.eq("action", action))
+        .take(NEETOCAL_PROOF_MAX_AUDIT_ROWS + 1);
+      if (auditRows.length > NEETOCAL_PROOF_MAX_AUDIT_ROWS) {
+        throw new Error("Proof package projection exceeds audit log limit");
+      }
+      auditCounts[action] = auditRows.length;
+    }
+
+    const baselineComparison = {
+      expectedTotal: NEETOCAL_PROOF_BASELINE_EXPECTED.total,
+      expectedProcessed: NEETOCAL_PROOF_BASELINE_EXPECTED.processed,
+      expectedQuarantined: NEETOCAL_PROOF_BASELINE_EXPECTED.quarantined,
+      expectedFailed: NEETOCAL_PROOF_BASELINE_EXPECTED.failed,
+      expectedReceived: NEETOCAL_PROOF_BASELINE_EXPECTED.received,
+      expectedInvalidSignatures: NEETOCAL_PROOF_BASELINE_EXPECTED.invalidSignatures,
+      observedTotal: baselineTotal,
+      observedProcessed: baselineProcessed,
+      observedQuarantined: baselineQuarantined,
+      observedFailed: baselineFailed,
+      observedReceived: baselineReceived,
+      observedInvalidSignatures: baselineInvalidSignatures,
+      countsMatchExpected:
+        baselineTotal === NEETOCAL_PROOF_BASELINE_EXPECTED.total &&
+        baselineProcessed === NEETOCAL_PROOF_BASELINE_EXPECTED.processed &&
+        baselineQuarantined === NEETOCAL_PROOF_BASELINE_EXPECTED.quarantined &&
+        baselineFailed === NEETOCAL_PROOF_BASELINE_EXPECTED.failed &&
+        baselineReceived === NEETOCAL_PROOF_BASELINE_EXPECTED.received &&
+        baselineInvalidSignatures === NEETOCAL_PROOF_BASELINE_EXPECTED.invalidSignatures,
+    };
+
+    return {
+      schemaVersion: 1,
+      baselineCutoffUtc: new Date(NEETOCAL_PROOF_BASELINE_CUTOFF_MS).toISOString(),
+      environment: {
+        service: "platform",
+        route: "/api/admin/neetocal/proof-package",
+        namesOnlyEnv: [...NEETOCAL_PROOF_NAMES_ONLY_ENV],
+        healthStatus: null,
+        deploymentCommit: null,
+        convexDeployment: null,
+        convexDeploymentMismatch: null,
+      },
+      ledger: {
+        counts: {
+          total,
+          processed,
+          quarantined,
+          failed,
+          received,
+          invalidSignatures,
+          duplicateRows,
+          quarantineReasonBreakdown: quarantineBreakdown,
+        },
+        baselineComparison,
+        classificationCounts: rowsByClassification,
+        rows: safeRows.map((entry) => entry.safe),
+      },
+      fixtureBooleans: { rows: fixtureRows },
+      iCloudProof: {
+        providerConnectionStateTimeline: [],
+        lifecycle: iCloudLifecycle,
+        busySlotCheck: null,
+        syncLagSeconds: null,
+        reconnectBehavior: null,
+        vendorEmailsDisabled: null,
+        unintendedSends: null,
+      },
+      ciDeployReview: {
+        commitSha: null,
+        treeSha: null,
+        testsStatus: null,
+        reviewGate: null,
+        deployRun: null,
+        smoke: null,
+        independentReview: null,
+      },
+      invariants: {
+        counts: {
+          sessionsTotal: sessions.length,
+          sessionsNonDeleted: sessions.filter((session) => !session.deletedAt).length,
+          bookingsTotal: bookings.length,
+          instructorsTotal: instructors.length,
+          instructorsNonDeleted: instructors.filter(
+            (instructor) => !instructor.deletedAt
+          ).length,
+        },
+        syntheticSessions,
+        syntheticInstructor,
+        ksw3kqvAbsentAsHuckleberryBooking: !bookings.some((booking) =>
+          containsExactString(booking, "ksw3kqv")
+        ),
+        adminAuditCounts: auditCounts,
+        adminBaselineMutationCount:
+          auditCounts.neetocal_webhook_requeue +
+          auditCounts.neetocal_webhook_manual_map,
+      },
     };
   },
 });

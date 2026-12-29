@@ -1,4 +1,4 @@
-import { concurrencyLimit, logger, metadata, task } from "@trigger.dev/sdk";
+import { concurrencyLimit, logger, metadata, schedules } from "@trigger.dev/sdk";
 import {
   recordingHealthCheck,
   type RecordingHealthPayload,
@@ -11,6 +11,7 @@ import {
 import {
   buildRecordingHealthIdempotencyKey,
   isRecordingHealthKeyHash,
+  normalizeRecordingHealthSweepTaskPayload,
   RECORDING_HEALTH_CHECK_RETRY,
   RECORDING_HEALTH_DAILY_CATCHUP_CRON_PLACEHOLDER,
   RECORDING_HEALTH_DAILY_CATCHUP_UTC_PLACEHOLDER,
@@ -18,7 +19,10 @@ import {
   sanitizeRecordingHealthText,
   type RecordingHealthSweepPath,
   type RecordingHealthSweepSummary,
+  type RecordingHealthSweepTaskPayload,
 } from "./lib/recording-health-scheduling";
+
+export type { RecordingHealthSweepTaskPayload } from "./lib/recording-health-scheduling";
 
 /**
  * Tech Queue #52 — hybrid scheduling entrypoints (approved decisions D1/D2):
@@ -28,10 +32,11 @@ import {
  *     minute requires coordinator/ops confirmation before any schedule is
  *     explicitly created).
  *
- * These are PLAIN `task(...)` definitions — intentionally NOT `schedules.task`
- * and with NO cron declared here, so deploying code never creates or changes a
- * live Trigger schedule. Schedule creation/activation is a separate explicit
- * approval.
+ * These are `schedules.task(...)` definitions with NO declarative `cron`
+ * property, so Trigger marks them schedulable and the runtime Schedules API can
+ * attach the three separately approved imperative schedules, while a deploy
+ * never creates or changes a live Trigger schedule. Schedule creation or
+ * activation remains a separate explicit approval.
  *
  * Safety/concurrency:
  *   - shared named concurrency limit total=1 prevents new/catchup sweeps from
@@ -44,13 +49,6 @@ import {
  *   - `dryRun: true` only reads candidate/day-context metadata and returns the
  *     planned selection (no media checks, persistence, or external sends).
  */
-
-export type RecordingHealthSweepTaskPayload = {
-  /** Optional deterministic clock override; defaults to current time. */
-  now?: number;
-  /** Selection-only dry-run: no checks persisted and no external sends. */
-  dryRun?: boolean;
-};
 
 const recordingHealthSweepLimit = concurrencyLimit({
   name: "recording-health-sweep",
@@ -167,24 +165,22 @@ async function runSweep(
   return summary;
 }
 
-export const recordingHealthNewSweep = task({
+export const recordingHealthNewSweep = schedules.task({
   id: "recording-health-new-sweep",
   retry: RECORDING_HEALTH_CHECK_RETRY,
   concurrency: recordingHealthSweepLimit,
   maxDuration: 3600,
-  run: async (
-    payload: RecordingHealthSweepTaskPayload
-  ): Promise<RecordingHealthSweepSummary> => runSweep("new", payload),
+  run: async (payload): Promise<RecordingHealthSweepSummary> =>
+    runSweep("new", normalizeRecordingHealthSweepTaskPayload(payload)),
 });
 
-export const recordingHealthDailyCatchup = task({
+export const recordingHealthDailyCatchup = schedules.task({
   id: "recording-health-daily-catchup",
   retry: RECORDING_HEALTH_CHECK_RETRY,
   concurrency: recordingHealthSweepLimit,
   maxDuration: 3600,
-  run: async (
-    payload: RecordingHealthSweepTaskPayload
-  ): Promise<RecordingHealthSweepSummary> => runSweep("catchup", payload),
+  run: async (payload): Promise<RecordingHealthSweepSummary> =>
+    runSweep("catchup", normalizeRecordingHealthSweepTaskPayload(payload)),
 });
 
 /**

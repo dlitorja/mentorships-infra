@@ -22,6 +22,7 @@ import {
   RECORDING_HEALTH_NEW_PRIORITY_WINDOW_MS,
   RECORDING_HEALTH_RETENTION_DAYS,
   RECORDING_HEALTH_SHADOW_DAYS,
+  normalizeRecordingHealthSweepTaskPayload,
   runRecordingHealthSweep,
   sanitizeRecordingHealthResultForStorage,
   shouldRetryRecordingHealthDigestDelivery,
@@ -958,6 +959,32 @@ describe("circuit breaker and systemic failure behavior", () => {
         driftDetected: true,
       })
     ).toEqual({ triggered: true, reason: "drift", signature: null });
+  });
+
+  it("normalizes manual payloads and ignores Trigger scheduled-task metadata safely", () => {
+    expect(normalizeRecordingHealthSweepTaskPayload(undefined)).toEqual({});
+    expect(normalizeRecordingHealthSweepTaskPayload(null)).toEqual({});
+    expect(
+      normalizeRecordingHealthSweepTaskPayload({
+        scheduleId: "sched_test",
+        type: "IMPERATIVE",
+        timestamp: new Date(NOW),
+        timezone: "UTC",
+        upcoming: [new Date(NOW + DAY)],
+      })
+    ).toEqual({});
+    expect(
+      normalizeRecordingHealthSweepTaskPayload({ now: NOW, dryRun: true })
+    ).toEqual({ now: NOW, dryRun: true });
+    expect(
+      normalizeRecordingHealthSweepTaskPayload({ now: 0, dryRun: false })
+    ).toEqual({ now: 0 });
+    expect(
+      normalizeRecordingHealthSweepTaskPayload({ now: null, dryRun: "true" })
+    ).toEqual({});
+    expect(() =>
+      normalizeRecordingHealthSweepTaskPayload({ now: "invalid" })
+    ).toThrow("now must be a positive finite timestamp");
   });
 
   it("retries digest task only for transient delivery failures", () => {
