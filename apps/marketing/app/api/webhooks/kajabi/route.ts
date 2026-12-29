@@ -303,18 +303,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // the same hash and dedupe correctly.
     const canonicalPayload = canonicalJsonStringify(parsedJson);
     let purchaseId: string;
+    let purchaseAliases: string[] = [];
     let legacyInventoryPurchaseIds: string[] = [];
     if (stagingConfig.mode !== "off") {
       // Hardened staging/enforce path: dedupe on transaction/payment identity
       // independent of the event name so purchase.created + payment.succeeded
       // for one payment cannot double-decrement inventory.
-      purchaseId = buildHardenedKajabiPurchaseIdentity({
+      const hardenedIdentity = buildHardenedKajabiPurchaseIdentity({
         eventName: event.event,
         offerId,
         transactionId: transactionId.length > 0 ? transactionId : null,
         paymentTransactionId: event.payment_transaction?.id ?? null,
         canonicalPayload,
-      }).purchaseId;
+      });
+      purchaseId = hardenedIdentity.purchaseId;
+      purchaseAliases = hardenedIdentity.aliases;
       // Bridge legacy event-name/email-bearing inventory keys atomically so
       // switching off -> enforce cannot double-apply an existing purchase.
       legacyInventoryPurchaseIds = buildLegacyKajabiInventoryPurchaseIds({
@@ -389,6 +392,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         changeType: "kajabi_purchase",
         source: purchaseId,
         purchaseId,
+        ...(purchaseAliases.length > 0
+          ? { purchaseAliases }
+          : {}),
         ...(legacyInventoryPurchaseIds.length > 0
           ? { legacyPurchaseIds: legacyInventoryPurchaseIds }
           : {}),

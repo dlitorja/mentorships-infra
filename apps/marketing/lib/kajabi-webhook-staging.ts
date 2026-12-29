@@ -378,15 +378,25 @@ export function buildHardenedKajabiPurchaseIdentity(input: {
   canonicalPayload: string;
 }): {
   purchaseId: string;
+  aliases: string[];
   identityKind: "transaction" | "payment" | "payload_hash";
   flags: string[];
 } {
   const offerId = input.offerId.trim();
   const transactionId = input.transactionId?.trim() ?? "";
   const paymentTransactionId = input.paymentTransactionId?.trim() ?? "";
+  const aliases = [
+    ...(transactionId.length > 0
+      ? [`kajabi:txn:${offerId}:${transactionId}`]
+      : []),
+    ...(paymentTransactionId.length > 0
+      ? [`kajabi:pay:${offerId}:${paymentTransactionId}`]
+      : []),
+  ];
   if (transactionId.length > 0) {
     return {
       purchaseId: `kajabi:txn:${offerId}:${transactionId}`,
+      aliases,
       identityKind: "transaction",
       flags: [],
     };
@@ -394,6 +404,7 @@ export function buildHardenedKajabiPurchaseIdentity(input: {
   if (paymentTransactionId.length > 0) {
     return {
       purchaseId: `kajabi:pay:${offerId}:${paymentTransactionId}`,
+      aliases,
       identityKind: "payment",
       flags: [],
     };
@@ -406,8 +417,10 @@ export function buildHardenedKajabiPurchaseIdentity(input: {
     .update(input.canonicalPayload)
     .digest("hex")
     .slice(0, 32);
+  const purchaseId = `kajabi:hash:${offerId}:${hash}`;
   return {
-    purchaseId: `kajabi:hash:${offerId}:${hash}`,
+    purchaseId,
+    aliases: [purchaseId],
     identityKind: "payload_hash",
     flags: ["missing_transaction_or_payment_identity"],
   };

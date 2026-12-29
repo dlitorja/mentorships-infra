@@ -2640,6 +2640,8 @@ export const applyInventoryChange = internalMutation({
     purchaseId: v.optional(v.string()),
     /** Legacy key(s) used before a dedupe-key format migration; checked atomically with purchaseId. */
     legacyPurchaseIds: v.optional(v.array(v.string())),
+    /** Transaction/payment identity aliases stored with this row for cross-event dedupe. */
+    purchaseAliases: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     if (!Number.isInteger(args.quantity) || args.quantity <= 0) {
@@ -2648,14 +2650,25 @@ export const applyInventoryChange = internalMutation({
       );
     }
 
-    // Idempotency check: if a change log row with this purchaseId (or a
-    // bridged legacy key) already exists, return its values without applying
-    // a second decrement. Without purchaseId (e.g. manual updates), the
-    // mutation is non-idempotent and applies the change directly.
-    const candidatePurchaseIds = [
-      ...(args.purchaseId ? [args.purchaseId] : []),
-      ...(args.legacyPurchaseIds ?? []),
-    ];
+    // Idempotency check: if a change log row with this purchaseId, a
+    // bridged legacy key, or an intersecting transaction/payment alias
+    // already exists, return its values without applying a second decrement.
+    // Without purchaseId (e.g. manual updates), the mutation is
+    // non-idempotent and applies the change directly.
+    const purchaseAliases = Array.from(
+      new Set(
+        (args.purchaseAliases ?? [])
+          .map((value) => value.trim())
+          .filter((value) => value.length > 0),
+      ),
+    );
+    const candidatePurchaseIds = Array.from(
+      new Set([
+        ...(args.purchaseId ? [args.purchaseId] : []),
+        ...(args.legacyPurchaseIds ?? []),
+        ...purchaseAliases,
+      ]),
+    );
     for (const candidatePurchaseId of candidatePurchaseIds) {
       const prior = await ctx.db
         .query("inventoryChangeLog")
@@ -2669,6 +2682,40 @@ export const applyInventoryChange = internalMutation({
           newValue: prior.newValue,
           alreadyApplied: true,
         };
+      }
+    }
+    if (purchaseAliases.length > 0) {
+      const candidateAliasSet = new Set(candidatePurchaseIds);
+      const aliasMarker = "|kajabiAliases=";
+      const priorRows = await ctx.db
+        .query("inventoryChangeLog")
+        .withIndex("by_instructorSlug", (q) =>
+          q.eq("instructorSlug", args.instructorSlug),
+        )
+        .collect();
+      for (const prior of priorRows) {
+        const markerIndex = prior.source?.indexOf(aliasMarker) ?? -1;
+        if (markerIndex < 0 || !prior.source) continue;
+        try {
+          const parsed: unknown = JSON.parse(
+            prior.source.slice(markerIndex + aliasMarker.length),
+          );
+          if (
+            Array.isArray(parsed) &&
+            parsed.some(
+              (alias) =>
+                typeof alias === "string" && candidateAliasSet.has(alias),
+            )
+          ) {
+            return {
+              oldValue: prior.oldValue,
+              newValue: prior.newValue,
+              alreadyApplied: true,
+            };
+          }
+        } catch {
+          // Ignore malformed legacy source values; they cannot match aliases.
+        }
       }
     }
 
@@ -2704,6 +2751,10 @@ export const applyInventoryChange = internalMutation({
       [field]: newValue,
     });
 
+    const storedSource =
+      purchaseAliases.length > 0
+        ? `${args.source ?? args.purchaseId ?? ""}|kajabiAliases=${JSON.stringify(purchaseAliases)}`
+        : args.source;
     await ctx.db.insert("inventoryChangeLog", {
       instructorSlug: args.instructorSlug,
       mentorshipType: args.type,
@@ -2711,7 +2762,7 @@ export const applyInventoryChange = internalMutation({
       oldValue: currentValue,
       newValue,
       changedAt: Date.now(),
-      source: args.source,
+      source: storedSource,
       purchaseId: args.purchaseId,
     });
 

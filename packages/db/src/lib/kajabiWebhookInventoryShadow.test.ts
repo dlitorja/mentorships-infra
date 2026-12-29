@@ -2759,3 +2759,44 @@ describe("stored-limit A snapshot metadata and capacity adjustments", () => {
     });
   });
 });
+
+describe("public availability asOf cutoff", () => {
+  it("filters future checkout snapshots before selecting the latest snapshot", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        asOf: "2026-12-15T00:00:00Z",
+        publicAvailability: [
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            offerToken: "tokenAAA",
+            checkedAt: "2026-12-14T00:00:00Z",
+            status: "available",
+            quantityRemaining: 1,
+            priceType: "one_time",
+            source: "fixture_synthetic",
+          },
+          {
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            offerToken: "tokenAAA",
+            checkedAt: "2026-12-20T00:00:00Z",
+            status: "sold_out",
+            quantityRemaining: 0,
+            priceType: "one_time",
+            source: "fixture_synthetic",
+          },
+        ],
+      }),
+    );
+    const row = result.publicAvailability.rows[0];
+    expect(row.checkedAt).toBe("2026-12-14T00:00:00Z");
+    expect(row.publicRemaining).toBe(1);
+    expect(row.flags).not.toContain("public_checkout_future_timestamp");
+    expect(
+      result.publicAvailability.rows.some(
+        (candidate) => candidate.checkedAt === "2026-12-20T00:00:00Z",
+      ),
+    ).toBe(false);
+  });
+});

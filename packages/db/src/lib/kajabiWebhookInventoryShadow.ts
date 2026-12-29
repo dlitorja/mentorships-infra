@@ -2534,7 +2534,15 @@ export function comparePublicAvailabilityToLedger(input: {
     PublicCheckoutAvailabilitySnapshot
   >();
   const supersededKeys = new Set<string>();
+  const asOfMs = input.asOf ? Date.parse(input.asOf) : NaN;
+  const hasAsOf = Number.isFinite(asOfMs);
   for (const snap of input.snapshots) {
+    const checkedMs = Date.parse(snap.checkedAt);
+    if (hasAsOf && Number.isFinite(checkedMs) && checkedMs > asOfMs) {
+      // Future checkout snapshots must not supersede/participate in a past
+      // report; ignore them before choosing the latest snapshot per offer.
+      continue;
+    }
     const key = `${snap.instructorSlug}|${snap.mentorshipType}|${snap.offerToken.trim()}`;
     const prior = latestByKey.get(key);
     if (!prior) {
@@ -2625,9 +2633,6 @@ export function comparePublicAvailabilityToLedger(input: {
     for (const { key, snap } of snaps) {
       const flags: string[] = [];
       if (snap.source === "fixture_synthetic") flags.push("fixture_synthetic");
-      if (input.asOf && Date.parse(snap.checkedAt) > Date.parse(input.asOf)) {
-        flags.push("public_checkout_future_timestamp");
-      }
       if (supersededKeys.has(key)) {
         flags.push("public_checkout_superseded_snapshot");
       }

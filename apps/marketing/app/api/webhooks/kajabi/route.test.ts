@@ -785,7 +785,10 @@ describe("Kajabi webhook route", () => {
       const request = makeRequest({
         method: "POST",
         url: URL,
-        body: makeKajabiPayload({ transaction: { id: "tx_unique_xyz", quantity: 1 } }),
+        body: makeKajabiPayload({
+          transaction: { id: "tx_unique_xyz", quantity: 1 },
+          payment_transaction: { id: "pay_unique_xyz", quantity: 1 },
+        }),
         headers: {
           "user-agent": "Kajabi-Webhook/1.0",
           "x-kajabi-webhook-secret": WEBHOOK_SECRET,
@@ -808,6 +811,15 @@ describe("Kajabi webhook route", () => {
           "kajabi:purchase.created:off_test_123:tx_unique_xyz:buyer@example.com",
           "kajabi:payment.succeeded:off_test_123:tx_unique_xyz:buyer@example.com",
           "kajabi:order.created:off_test_123:tx_unique_xyz:buyer@example.com",
+        ]),
+      );
+      expect(
+        (applyCall?.[1] as { purchaseAliases?: string[] } | undefined)
+          ?.purchaseAliases,
+      ).toEqual(
+        expect.arrayContaining([
+          "kajabi:txn:off_test_123:tx_unique_xyz",
+          "kajabi:pay:off_test_123:pay_unique_xyz",
         ]),
       );
     });

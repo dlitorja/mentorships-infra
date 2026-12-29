@@ -5214,6 +5214,12 @@ export const httpApplyInventoryChange = httpAction(
                   typeof value === "string" && value.length > 0,
               )
             : undefined,
+          purchaseAliases: Array.isArray(body?.purchaseAliases)
+            ? body.purchaseAliases.filter(
+                (value: unknown): value is string =>
+                  typeof value === "string" && value.length > 0,
+              )
+            : undefined,
         }
       );
       return new Response(JSON.stringify({ success: true, ...result }), {

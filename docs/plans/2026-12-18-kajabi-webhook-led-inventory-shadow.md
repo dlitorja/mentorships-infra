@@ -198,3 +198,4 @@ Dee approved effective-dated capacity snapshots + adjustment semantics and webho
 - Stored-limit canonical offer validation accepts any active canonical offer in a multi-offer target pool rather than only the display primary.
 - Capacity adjustment stale check uses the original snapshot baseline effective time (not an advanced `limit_set` time), so hold/adjustment replay order cannot drop outstanding holds.
 - Applied `limit_set` replaces actor/version/approval metadata from the old snapshot (or clears when not supplied).
+- Hardened identity now stores transaction+payment alias pairs in inventory log source metadata and checks them atomically within the mutation, so a payment-only follow-up dedupes against an earlier transaction+payment purchase without schema changes. Future public checkout snapshots are filtered by `asOf` before latest-snapshot selection.
