@@ -1,4 +1,4 @@
-import { logger, task } from "@trigger.dev/sdk";
+import { logger, schedules } from "@trigger.dev/sdk";
 import {
   triggerRecordingHealthDigestRun,
   type RecordingHealthDigestRunResponse,
@@ -9,9 +9,9 @@ import {
 } from "./lib/recording-health-scheduling";
 
 /**
- * Tech Queue #52 — ops-only digest task (manual/scheduled-ready definition;
- * NO cron or schedule is declared here — schedule creation requires separate
- * explicit approval).
+ * Tech Queue #52 — ops-only digest task declared with `schedules.task(...)`
+ * and NO declarative `cron`, so Trigger marks it schedulable for the separately
+ * approved runtime Schedules API while a deploy creates no live schedule.
  *
  * The Convex action behind `/recording-health/digest/run` owns all rollout
  * gating:
@@ -24,7 +24,7 @@ import {
  *     `ALERT_WEBHOOK_URL` via the `opsAlerts` record/dedupe/deliver pattern;
  *   - no hide/remove/student/instructor notifications.
  */
-export const recordingHealthDigest = task({
+export const recordingHealthDigest = schedules.task({
   id: "recording-health-digest",
   retry: RECORDING_HEALTH_CHECK_RETRY,
   concurrency: { total: 1 },
