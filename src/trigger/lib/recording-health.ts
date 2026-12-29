@@ -1234,36 +1234,48 @@ export async function runRecordingHealthCheck(
   }
 
   if (deps.log) {
-    if (status === "fail") {
-      deps.log.error("Recording health check failed", {
-        sessionId: metadata.sessionId,
-        status,
-        failures: failures.map(
-          (check): { id: string; reason: string } => ({
-            id: check.id,
-            reason: check.reason,
-          })
-        ),
-        warningCount: warnings.length,
-        alertStatus: result.alert.status,
-      });
-    } else if (status === "warn") {
-      (deps.log.warn ?? deps.log.info)("Recording health check has warnings", {
-        sessionId: metadata.sessionId,
-        status,
-        warnings: warnings.map(
-          (check): { id: string; reason: string } => ({
-            id: check.id,
-            reason: check.reason,
-          })
-        ),
-      });
-    } else {
-      deps.log.info("Recording health check passed", {
-        sessionId: metadata.sessionId,
-        status,
-        checkCount: checks.length,
-      });
+    try {
+      if (status === "fail") {
+        deps.log.error("Recording health check failed", {
+          sessionId: metadata.sessionId,
+          status,
+          failures: failures.map(
+            (check): { id: string; reason: string } => ({
+              id: check.id,
+              reason: check.reason,
+            })
+          ),
+          warningCount: warnings.length,
+          alertStatus: result.alert.status,
+        });
+      } else if (status === "warn") {
+        const context: Record<string, unknown> = {
+          sessionId: metadata.sessionId,
+          status,
+          warnings: warnings.map(
+            (check): { id: string; reason: string } => ({
+              id: check.id,
+              reason: check.reason,
+            })
+          ),
+        };
+        // Call as a bound method so logger implementations that rely on
+        // `this` (e.g. Trigger's SDK logger/_LoggerAPI) keep their receiver.
+        if (typeof deps.log.warn === "function") {
+          deps.log.warn("Recording health check has warnings", context);
+        } else {
+          deps.log.info("Recording health check has warnings", context);
+        }
+      } else {
+        deps.log.info("Recording health check passed", {
+          sessionId: metadata.sessionId,
+          status,
+          checkCount: checks.length,
+        });
+      }
+    } catch {
+      // Diagnostics are best-effort; a logger failure must not discard or
+      // turn a completed health result into a failed task run.
     }
   }
 
