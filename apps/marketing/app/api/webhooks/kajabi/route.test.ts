@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { makeRequest } from "../../../../../../tests/unit/api-route-utils";
 
 vi.mock("@/lib/inngest", () => ({
@@ -429,6 +429,166 @@ describe("Kajabi webhook route", () => {
       // table instead.
       expect(inventoryCalls[0][0].context).not.toHaveProperty("purchaseId");
     });
+
+    it("omits raw purchaseId and buyer email when inventory apply fails", async () => {
+      process.env.KAJABI_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      const reportError = (await import("@/lib/observability")).reportError;
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockRejectedValueOnce(new Error("convex apply failed"));
+
+      const request = makeRequest({
+        method: "POST",
+        url: SECRET_URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_apply_fail", quantity: 1 },
+        }),
+        headers: { "user-agent": "Kajabi-Webhook/1.0" },
+      });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const response = await POST(request);
+      expect(response.status).toBe(500);
+
+      const call = vi
+        .mocked(reportError)
+        .mock.calls.find(
+          (entry) =>
+            entry[0]?.message ===
+            "Failed to apply inventory change to Convex (authoritative write)"
+        );
+      expect(call).toBeDefined();
+      const serialized = JSON.stringify(call);
+      expect(serialized).not.toContain("buyer@example.com");
+      expect(serialized).not.toContain("tx_apply_fail");
+      expect(serialized).not.toContain("purchaseId");
+      expect(serialized).not.toContain("Fingerprint");
+      expect(call?.[0].context).toMatchObject({
+        offerId: "off_test_123",
+        instructorSlug: "instructor_test",
+        type: "oneOnOne",
+        quantity: 1,
+      });
+    });
+
+    it("uses a static replay message and safe IDs when inventory was already applied", async () => {
+      process.env.KAJABI_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      const reportError = (await import("@/lib/observability")).reportError;
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyApplied: true,
+          newValue: 9,
+          oldValue: 10,
+        })
+        .mockResolvedValueOnce({ success: true });
+
+      const request = makeRequest({
+        method: "POST",
+        url: SECRET_URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_replay", quantity: 1 },
+        }),
+        headers: { "user-agent": "Kajabi-Webhook/1.0" },
+      });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+
+      const call = vi
+        .mocked(reportError)
+        .mock.calls.find((entry) =>
+          String(entry[0]?.message ?? "").includes("replay detected")
+        );
+      expect(call).toBeDefined();
+      const serialized = JSON.stringify(call);
+      expect(serialized).not.toContain("buyer@example.com");
+      expect(serialized).not.toContain("tx_replay");
+      expect(serialized).not.toContain("purchaseId");
+      expect(serialized).not.toContain("Fingerprint");
+      expect(call?.[0].message).toBe(
+        "Kajabi webhook replay detected; Convex skipped."
+      );
+      expect(call?.[0].context).toMatchObject({
+        offerId: "off_test_123",
+        instructorSlug: "instructor_test",
+        type: "oneOnOne",
+        quantity: 1,
+      });
+    });
+
+    it("omits raw purchaseId and buyer email on Inngest send failures", async () => {
+      process.env.KAJABI_WEBHOOK_SECRET = WEBHOOK_SECRET;
+      const reportError = (await import("@/lib/observability")).reportError;
+      const { inngest } = await import("@/lib/inngest");
+      vi.mocked(inngest.send).mockRejectedValueOnce(
+        new Error("inngest unavailable")
+      );
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyApplied: false,
+          newValue: 9,
+          oldValue: 10,
+        })
+        .mockResolvedValueOnce({ success: true });
+
+      const request = makeRequest({
+        method: "POST",
+        url: SECRET_URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_inngest_fail", quantity: 1 },
+        }),
+        headers: { "user-agent": "Kajabi-Webhook/1.0" },
+      });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+
+      const call = vi
+        .mocked(reportError)
+        .mock.calls.find((entry) =>
+          String(entry[0]?.message ?? "").includes("Inngest send threw")
+        );
+      expect(call).toBeDefined();
+      const serialized = JSON.stringify(call);
+      expect(serialized).not.toContain("buyer@example.com");
+      expect(serialized).not.toContain("tx_inngest_fail");
+      expect(serialized).not.toContain("purchaseId");
+      expect(serialized).not.toContain("Fingerprint");
+      expect(call?.[0].context).toMatchObject({
+        offerId: "off_test_123",
+        instructorSlug: "instructor_test",
+        type: "one-on-one",
+        newInventory: 9,
+        quantity: 1,
+      });
+    });
   });
 
   describe("offer lookup", () => {
@@ -466,6 +626,202 @@ describe("Kajabi webhook route", () => {
       expect(response.status).toBe(500);
       const body = await response.json();
       expect(body.error).toBe("Offer mapping lookup failed");
+    });
+  });
+
+  describe("feature-gated staging hardening", () => {
+    const stagingEnv = {
+      KAJABI_WEBHOOK_HARDENING_MODE: "shadow",
+      KAJABI_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      KAJABI_WEBHOOK_ALLOWED_IPS: "203.0.113.10",
+      KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED: "1",
+    } as const;
+
+    beforeEach(() => {
+      Object.assign(process.env, stagingEnv);
+    });
+
+    afterEach(() => {
+      delete process.env.KAJABI_WEBHOOK_HARDENING_MODE;
+      delete process.env.KAJABI_WEBHOOK_ALLOWED_IPS;
+      delete process.env.KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED;
+      delete process.env.KAJABI_WEBHOOK_HMAC_SECRET;
+    });
+
+    it("requires the shared secret and source allowlist before shadow processing", async () => {
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const missingSecret = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const denied = await POST(missingSecret);
+      expect(denied.status).toBe(401);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+
+      const wrongSource = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "198.51.100.7",
+        },
+      });
+      const sourceDenied = await POST(wrongSource);
+      expect(sourceDenied.status).toBe(403);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("accepts payment events as shadow-only with no Convex writes or onboarding", async () => {
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        received: true,
+        shadowOnly: true,
+        eventClass: "purchase",
+      });
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("accepts refund/cancel/subscription lifecycle events as shadow-only", async () => {
+      process.env.KAJABI_WEBHOOK_HARDENING_MODE = "enforce";
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      for (const eventName of [
+        "refund.created",
+        "purchase.canceled",
+        "subscription.renewed",
+      ]) {
+        const request = makeRequest({
+          method: "POST",
+          url: URL,
+          body: makeKajabiPayload({ event: eventName }),
+          headers: {
+            "user-agent": "Kajabi-Webhook/1.0",
+            "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+            "x-vercel-forwarded-for": "203.0.113.10",
+          },
+        });
+        const response = await POST(request);
+        expect(response.status).toBe(202);
+        expect(await response.json()).toMatchObject({
+          received: true,
+          shadowOnly: true,
+        });
+      }
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("fails closed when vendor HMAC is not configured and risk acceptance is absent", async () => {
+      delete process.env.KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED;
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(503);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("fails closed on an invalid hardening mode instead of falling back to legacy writes", async () => {
+      process.env.KAJABI_WEBHOOK_HARDENING_MODE = "enfroce";
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(503);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("uses hardened transaction identity and passes legacy inventory keys for atomic bridging", async () => {
+      process.env.KAJABI_WEBHOOK_HARDENING_MODE = "enforce";
+      vi.mocked(convexServerCall)
+        .mockResolvedValueOnce({
+          success: true,
+          mapping: {
+            offerId: "off_test_123",
+            instructorSlug: "instructor_test",
+            mentorshipType: "one-on-one",
+            kajabiOfferUrl: "https://example.com/offer",
+          },
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          alreadyApplied: false,
+          newValue: 9,
+          oldValue: 10,
+        });
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload({
+          transaction: { id: "tx_unique_xyz", quantity: 1 },
+          payment_transaction: { id: "pay_unique_xyz", quantity: 1 },
+        }),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(200);
+      const applyCall = vi
+        .mocked(convexServerCall)
+        .mock.calls.find((call) => call[0] === "/inventory/apply");
+      expect(applyCall?.[1]).toMatchObject({
+        purchaseId: "kajabi:txn:off_test_123:tx_unique_xyz",
+      });
+      expect(
+        (applyCall?.[1] as { legacyPurchaseIds?: string[] } | undefined)
+          ?.legacyPurchaseIds,
+      ).toEqual(
+        expect.arrayContaining([
+          "kajabi:purchase.created:off_test_123:tx_unique_xyz:buyer@example.com",
+          "kajabi:payment.succeeded:off_test_123:tx_unique_xyz:buyer@example.com",
+          "kajabi:order.created:off_test_123:tx_unique_xyz:buyer@example.com",
+        ]),
+      );
+      expect(
+        (applyCall?.[1] as { purchaseAliases?: string[] } | undefined)
+          ?.purchaseAliases,
+      ).toEqual(
+        expect.arrayContaining([
+          "kajabi:txn:off_test_123:tx_unique_xyz",
+          "kajabi:pay:off_test_123:pay_unique_xyz",
+        ]),
+      );
     });
   });
 });

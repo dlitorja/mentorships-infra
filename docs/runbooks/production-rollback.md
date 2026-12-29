@@ -128,6 +128,8 @@ If codegen changes `convex/_generated`, commit those artifacts before the app de
 
 ## 5. Make the rollback durable
 
+The safe default is revert on `staging` → verify on staging → promote to `main` through the normal reviewed PR/merge path. A narrow, explicitly approved selective-promotion exception exists for staging-equivalent changes (see [`deploy-promotion.md`](./deploy-promotion.md)) and still requires normal checks/review; never use direct `main` pushes, force pushes, admin bypass, or branch-protection edits.
+
 1. Open a revert PR on `staging` with the incident link, the bad SHA, and the rollback reason.
 2. Verify on staging (`staging.` health + the affected flow).
 3. Promote `staging` → `main` with a merge commit; let `deploy-on-main.yml` run.
@@ -135,7 +137,15 @@ If codegen changes `convex/_generated`, commit those artifacts before the app de
    - `dev./api/health` → `commit` is the new merge commit, `environment: "production"`, `convexDeployment: "fine-bulldog-260"`, `convexDeploymentMismatch: false`
    - the affected route/flow works
    - no new 5xx/alert spike
-5. Fast-forward `staging` back to `main` so the next promotion stays compatible.
+5. Sync `staging` with `main` using a normal merge commit so the next promotion
+   stays compatible (branches can diverge under the approved selective-promotion
+   exception; do not rewrite history or force):
+   ```bash
+   git fetch origin
+   git switch staging
+   git merge --no-edit origin/main
+   git push origin staging
+   ```
 
 The Vercel alias should now point at a deployment built from the reverted `main`, not remain pinned to an old deployment.
 

@@ -2,6 +2,12 @@ import { internalMutation, internalQuery, query, mutation } from "./_generated/s
 import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { writeAuditLog } from "./auditLog";
+import {
+  getActiveUserRowsForSubject,
+  getActiveUserForSubject,
+  hasClerkDeletionReceipt,
+  isActiveUserDoc,
+} from "./lib/activeUser";
 
 /**
  * Gate all admin-or-support-only entry points.
@@ -32,22 +38,10 @@ async function requireAdminOrSupport(
   ctx: QueryCtx | MutationCtx,
   userId: string
 ): Promise<{ ok: true; role: "admin" | "support" } | { ok: false }> {
-  const byUserId = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .first();
-  if (byUserId?.role === "admin") return { ok: true, role: "admin" };
-  if (byUserId?.role === "support") return { ok: true, role: "support" };
-  // Linked-admin case (PR-A admin-merge): multiple `users` rows may
-  // share one `clerkId`. The `by_clerkId` index is non-unique so we
-  // `.collect()` and scan every row before deciding. The first row
-  // found via `.first()` could be the non-admin primary account,
-  // silently locking out the linked admin.
-  const byClerkId = await ctx.db
-    .query("users")
-    .withIndex("by_clerkId", (q) => q.eq("clerkId", userId))
-    .collect();
-  for (const row of byClerkId) {
+  // Active-only lookup; a deleted/revoked admin or support account is
+  // denied (fail closed if any linked row is revoked).
+  const activeRows = await getActiveUserRowsForSubject(ctx, userId);
+  for (const row of activeRows) {
     if (row.role === "admin") return { ok: true, role: "admin" };
     if (row.role === "support") return { ok: true, role: "support" };
   }
@@ -151,10 +145,19 @@ export const createStudentInvitation = mutation({
       throw new Error("Forbidden: admin or support role required");
     }
 
+    const normalizedEmail = args.email.toLowerCase();
+    const existingUsersByEmail = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", normalizedEmail))
+      .collect();
+    if (existingUsersByEmail.some((user) => !isActiveUserDoc(user))) {
+      throw new Error("Cannot invite a deleted account");
+    }
+
     const existingPending = await ctx.db
       .query("studentInvitations")
       .withIndex("by_email_instructorId", (q) =>
-        q.eq("email", args.email.toLowerCase()).eq("instructorId", args.instructorId)
+        q.eq("email", normalizedEmail).eq("instructorId", args.instructorId)
       )
       .first();
 
@@ -163,7 +166,7 @@ export const createStudentInvitation = mutation({
     }
 
     const invitationId = await ctx.db.insert("studentInvitations", {
-      email: args.email.toLowerCase(),
+      email: normalizedEmail,
       instructorId: args.instructorId,
       clerkInvitationId: args.clerkInvitationId ?? undefined,
       expiresAt: args.expiresAt,
@@ -557,7 +560,12 @@ export const findPendingStudentInvitationByEmailInternal = internalQuery({
  * or `"non_pending_<status>"`.
  */
 export const acceptStudentInvitationByIdInternal = internalMutation({
-  args: { invitationId: v.id("studentInvitations") },
+  args: {
+    invitationId: v.id("studentInvitations"),
+    // Optional Clerk subject from the linking worker. When provided, the
+    // account and any row linked to it must be active (not deleted/revoked).
+    clerkUserId: v.optional(v.string()),
+  },
   handler: async (ctx, args): Promise<{ accepted: true; previousStatus: string } | { accepted: false; reason: string }> => {
     const row = await ctx.db.get(args.invitationId);
     if (!row) return { accepted: false, reason: "not_found" };
@@ -567,6 +575,54 @@ export const acceptStudentInvitationByIdInternal = internalMutation({
     // lookup and the accept patch.
     if (row.status !== "pending") {
       return { accepted: false, reason: `non_pending_${row.status}` };
+    }
+    if (row.revokedAt !== undefined) {
+      return { accepted: false, reason: "invitation_revoked" };
+    }
+    const normalizedEmail = row.email.toLowerCase();
+    const usersByEmail = await ctx.db
+      .query("users")
+      .withIndex("by_email", (q) => q.eq("email", normalizedEmail))
+      .collect();
+    if (usersByEmail.some((user) => !isActiveUserDoc(user))) {
+      return { accepted: false, reason: "deleted_account" };
+    }
+    if (args.clerkUserId) {
+      const clerkUserId = args.clerkUserId;
+      if (await hasClerkDeletionReceipt(ctx, clerkUserId)) {
+        return { accepted: false, reason: "deleted_account" };
+      }
+      const active = await getActiveUserForSubject(ctx, clerkUserId);
+      const linkedUserRows = await ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", clerkUserId))
+        .collect();
+      const byUserIdRows = await ctx.db
+        .query("users")
+        .withIndex("by_userId", (q) => q.eq("userId", clerkUserId))
+        .collect();
+      if (
+        [...linkedUserRows, ...byUserIdRows].some((user) => !isActiveUserDoc(user))
+      ) {
+        return { accepted: false, reason: "deleted_account" };
+      }
+      // If a user row exists for this Clerk subject, require it to be active
+      // and matched to an active account. New signups with no row yet remain
+      // allowed only when no deletion/revocation marker exists.
+      if (
+        (linkedUserRows.length > 0 || byUserIdRows.length > 0) &&
+        !active
+      ) {
+        return { accepted: false, reason: "deleted_account" };
+      }
+      // Existing identity rows must match the invitation email; a Clerk
+      // subject belonging to a different active account cannot claim it.
+      if (
+        active &&
+        active.email.trim().toLowerCase() !== normalizedEmail
+      ) {
+        return { accepted: false, reason: "email_mismatch" };
+      }
     }
     if (row.expiresAt <= Date.now()) {
       // Auto-expire past-due pending rows instead of letting them

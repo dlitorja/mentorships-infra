@@ -1,4 +1,8 @@
 import { PostHog } from "posthog-node";
+import {
+  resolveCorrelation,
+  toPostHogCorrelationProperties,
+} from "@/lib/alerts/correlation";
 
 /**
  * Capture a server-side exception with PostHog. Returns silently when the
@@ -16,6 +20,16 @@ export async function captureServerException(
   const host = process.env.NEXT_PUBLIC_POSTHOG_HOST;
   if (!key || !host) return;
 
+  const correlation = resolveCorrelation({
+    requestId: properties.requestId,
+    releaseSha: properties.releaseSha,
+    appVersion: properties.appVersion ?? properties["$app_version"],
+  });
+  const correlatedProperties = {
+    ...properties,
+    ...toPostHogCorrelationProperties(correlation),
+  };
+
   const client = new PostHog(key, {
     host,
     flushAt: 1,
@@ -25,7 +39,7 @@ export async function captureServerException(
   try {
     client.captureException(error, {
       distinctId: "server",
-      properties,
+      properties: correlatedProperties,
     });
     await client.shutdown();
   } catch {

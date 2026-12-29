@@ -62,12 +62,19 @@ Use only when **both** Greptile and Claude Review are unavailable and a merge ca
    - ask Greptile/Claude to review the merged head or open a follow-up review issue,
    - record the bypass in the incident/Linear issue.
 
-On `main`, admins cannot bypass branch protection (`enforce_admins: true`), so the label path is the supported route. On `staging`, admins can technically bypass protection; do not do that silently — use the same PR comment + label process.
+Repo policy is that admins do not bypass protection on either branch. The
+branch-protection API observed on 2026-12-23 reports `enforce_admins: false` on
+both `main` and `staging` (see settings below), so the configuration alone does
+not stop an admin; do not treat that as permission to bypass. Use the same PR
+comment + label process on either branch; never force-push, delete, or edit
+branch protection to get one PR through.
 
 ## Branch protection settings
 
 `Review Gate` must be a required status check on both branches. The exact settings are recorded here for verification; they are not applied by code:
 
-- **`main`:** `Review Gate` + `Fast-forward guard`, strict/up-to-date, admins enforced. Already configured.
-- **`staging`:** add `Review Gate` to the required status checks alongside `convex-codegen`, `typecheck-apps`, `typecheck-convex`, `build-apps`; keep strict/up-to-date. **Pending Dee's verification** — a branch-protection change affects every merge.
+- **`main`:** required checks `Review Gate` + `Fast-forward guard`, strict/up-to-date. Already configured.
+- **`staging`:** required checks `convex-codegen`, `typecheck-apps`, `typecheck-convex`, `build-apps`, `Review Gate`, + `Fast-forward guard`, strict/up-to-date. Already configured (observed 2026-12-23).
+- Observed protection settings on both branches (read-only API, 2026-12-23): `enforce_admins: false`, `required_approving_review_count: 0`, `require_code_owner_reviews: false`, force pushes and deletions disabled. These are recorded for verification, not as a reason to bypass; repo policy still forbids admin/force/bypass and branch-protection edits. Enabling stricter review/admin enforcement is a separate maintainer branch-protection decision, not part of a docs change.
+- `.github/CODEOWNERS` protects `/.github/ @dlitorja`, but CODEOWNERS review is advisory unless `require_code_owner_reviews` is enabled (currently observed false).
 - Do **not** add `Claude Review` or `Greptile Review` individually as required checks. The single `Review Gate` is the either-reviewer contract; requiring one specific reviewer would reintroduce the stall this change removes.

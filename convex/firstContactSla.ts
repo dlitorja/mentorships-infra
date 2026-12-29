@@ -3,6 +3,7 @@ import {
   internalMutation,
   internalQuery,
   query,
+  env,
 } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
@@ -284,9 +285,9 @@ async function sendEmail(args: {
   text: string;
   idempotencyKey: string;
 }): Promise<{ ok: boolean; skipped?: boolean }> {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = env.RESEND_API_KEY;
   const from =
-    process.env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? null;
+    env.EMAIL_FROM_TRANSACTIONAL ?? process.env.EMAIL_FROM ?? null;
   if (!apiKey || !from) return { ok: false, skipped: true };
 
   const response = await fetch("https://api.resend.com/emails", {

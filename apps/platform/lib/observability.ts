@@ -1,3 +1,11 @@
+import { resolveCorrelation } from "./alerts/correlation";
+import {
+  isDroppedLogKey,
+  redactLogString,
+  sanitizeLogContext,
+  sanitizeLogValue,
+} from "./log-redaction";
+
 export type ObservabilityLevel = "debug" | "info" | "warn" | "error";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [k: string]: JsonValue };
@@ -7,6 +15,9 @@ type ObservabilityEvent = {
   level: ObservabilityLevel;
   timestamp: string;
   source: string;
+  requestId: string;
+  releaseSha: string;
+  "$app_version": string;
   context?: Record<string, JsonValue>;
 };
 
@@ -23,39 +34,32 @@ function timeoutSignal(ms: number): AbortSignal {
 }
 
 /**
- * Properties that must never be forwarded to Axiom, at any nesting depth.
- */
-const SENSITIVE_ERROR_KEY =
-  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
-
-/**
- * Recursively serializes an unknown value into a JSON-safe value.
- *
- * Depth-limited so an error that carries a cyclic or pathologically deep
- * provider payload cannot hang the logger.
+ * Recursively serializes an unknown value into a redacted JSON-safe value.
+ * PII keys (buyer/student email, purchaseId) and secret-like keys are dropped
+ * at every depth; email-like text is scrubbed; strings/arrays are truncated.
  */
 function toJsonValue(value: unknown, depth = 0): JsonValue {
-  if (value === null) return null;
-  if (typeof value === "string") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
-  if (typeof value === "boolean") return value;
-  if (depth >= 6) return "[truncated]";
-  if (Array.isArray(value)) return value.map((entry) => toJsonValue(entry, depth + 1));
-  if (typeof value === "object") {
-    const out: Record<string, JsonValue> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      // Redact at every depth, not just the error's own properties: provider
-      // SDKs bury credentials in `config.headers.Authorization` or
-      // `cause.request`.
-      if (SENSITIVE_ERROR_KEY.test(k)) continue;
-      out[k] = toJsonValue(v, depth + 1);
-    }
-    return out;
-  }
-  return String(value);
+  return sanitizeLogValue(value, depth) as JsonValue;
 }
 
 const MAX_ERROR_PROPERTY_CHARS = 4000;
+
+/**
+ * Browser bundles cannot read server env through an aliased `process.env`
+ * object. Read the public values directly here so Next.js inlines them before
+ * they are passed into the shared correlation helper.
+ */
+function clientPublicReleaseInput(): {
+  publicReleaseSha: string | undefined;
+  publicAppVersion: string | undefined;
+} {
+  return {
+    publicReleaseSha:
+      process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA ??
+      process.env.NEXT_PUBLIC_RELEASE_SHA,
+    publicAppVersion: process.env.NEXT_PUBLIC_APP_VERSION,
+  };
+}
 
 /**
  * Own enumerable properties of an error, minus identity/stack and anything
@@ -68,7 +72,7 @@ function errorProperties(error: Error): Record<string, JsonValue> {
 
   for (const [key, value] of Object.entries(error as unknown as Record<string, unknown>)) {
     if (key === "name" || key === "message" || key === "stack") continue;
-    if (SENSITIVE_ERROR_KEY.test(key)) continue;
+    if (isDroppedLogKey(key)) continue;
     if (value === undefined) continue;
 
     try {
@@ -107,17 +111,22 @@ export function errorToContext(error: unknown): Record<string, JsonValue> {
 
   if (error instanceof Error) {
     return {
-      errorName: error.name,
-      errorMessage: error.message,
-      // Stack can contain paths; keep it, but truncate to avoid huge payloads.
-      errorStack: typeof error.stack === "string" ? error.stack.slice(0, 4000) : null,
+      errorName: redactLogString(error.name),
+      errorMessage: redactLogString(error.message),
+      // Stack can contain paths; keep it, but redact and truncate to avoid huge payloads.
+      errorStack:
+        typeof error.stack === "string"
+          ? redactLogString(error.stack, 4000)
+          : null,
       ...errorProperties(error),
     };
   }
 
   return {
     errorName: "UnknownError",
-    errorMessage: typeof error === "string" ? error : JSON.stringify(toJsonValue(error)),
+    errorMessage: redactLogString(
+      typeof error === "string" ? error : JSON.stringify(toJsonValue(error))
+    ),
   };
 }
 
@@ -159,6 +168,9 @@ async function sendToClientEndpoint(event: ObservabilityEvent): Promise<void> {
       message: event.message,
       level: event.level,
       timestamp: event.timestamp,
+      requestId: event.requestId,
+      releaseSha: event.releaseSha,
+      "$app_version": event["$app_version"],
       context: event.context ?? {},
     }),
     signal: timeoutSignal(3000),
@@ -201,12 +213,7 @@ async function sendToAxiom(event: ObservabilityEvent): Promise<void> {
  * Safe serialization helper that narrows the type properly
  */
 function serializeContext(context: unknown): Record<string, JsonValue> {
-  const serialized = toJsonValue(context);
-  if (serialized !== null && typeof serialized === "object" && !Array.isArray(serialized)) {
-    return serialized as Record<string, JsonValue>;
-  }
-  // If context is not a proper object, wrap it
-  return { rawContext: serialized };
+  return sanitizeLogContext(context) as Record<string, JsonValue>;
 }
 
 /**
@@ -218,21 +225,41 @@ export async function reportError(args: {
   error: unknown;
   message?: string;
   level?: ObservabilityLevel;
+  requestId?: string;
+  releaseSha?: string;
+  appVersion?: string;
   context?: Record<string, unknown>;
 }): Promise<void> {
   const timestamp = new Date().toISOString();
   const level: ObservabilityLevel = args.level ?? "error";
 
-  const context: Record<string, JsonValue> = {
+  const correlation = resolveCorrelation({
+    requestId:
+      args.requestId ??
+      (args.context as Record<string, unknown> | undefined)?.requestId,
+    releaseSha:
+      args.releaseSha ??
+      (args.context as Record<string, unknown> | undefined)?.releaseSha,
+    appVersion:
+      args.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.["$app_version"],
+    ...clientPublicReleaseInput(),
+  });
+
+  const context: Record<string, JsonValue> = sanitizeLogContext({
     ...errorToContext(args.error),
-    ...(args.context ? serializeContext(args.context) : {}),
-  };
+    ...(args.context ?? {}),
+  }) as Record<string, JsonValue>;
 
   const event: ObservabilityEvent = {
     source: args.source,
-    message: args.message ?? "Unhandled error",
+    message: redactLogString(args.message ?? "Unhandled error"),
     level,
     timestamp,
+    requestId: correlation.requestId,
+    releaseSha: correlation.releaseSha,
+    "$app_version": correlation.appVersion,
     context,
   };
 
@@ -255,15 +282,34 @@ export async function reportInfo(args: {
   source: string;
   message: string;
   level?: "info" | "warn";
+  requestId?: string;
+  releaseSha?: string;
+  appVersion?: string;
   context?: Record<string, unknown>;
 }): Promise<void> {
   const timestamp = new Date().toISOString();
+  const correlation = resolveCorrelation({
+    requestId:
+      args.requestId ??
+      (args.context as Record<string, unknown> | undefined)?.requestId,
+    releaseSha:
+      args.releaseSha ??
+      (args.context as Record<string, unknown> | undefined)?.releaseSha,
+    appVersion:
+      args.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.appVersion ??
+      (args.context as Record<string, unknown> | undefined)?.["$app_version"],
+    ...clientPublicReleaseInput(),
+  });
 
   const event: ObservabilityEvent = {
     source: args.source,
-    message: args.message,
+    message: redactLogString(args.message),
     level: args.level ?? "info",
     timestamp,
+    requestId: correlation.requestId,
+    releaseSha: correlation.releaseSha,
+    "$app_version": correlation.appVersion,
     context: args.context ? serializeContext(args.context) : undefined,
   };
 

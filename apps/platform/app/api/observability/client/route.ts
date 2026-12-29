@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isActiveUser } from "@/lib/auth-helpers";
 
 import { reportError } from "@/lib/observability";
 import { protectWithRateLimit } from "@/lib/ratelimit";
@@ -43,6 +44,9 @@ const bodySchema = z.object({
   message: z.string().min(1).max(500),
   level: z.enum(["debug", "info", "warn", "error"]).default("error"),
   timestamp: z.string().max(40).optional(),
+  requestId: z.string().max(160).optional(),
+  releaseSha: z.string().max(160).optional(),
+  "$app_version": z.string().max(160).optional(),
   context: contextValueSchema.optional(),
 });
 
@@ -53,6 +57,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const { userId } = await auth();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!(await isActiveUser(userId))) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const contentLength = Number(request.headers.get("content-length") ?? "0");
@@ -95,6 +102,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     error,
     level,
     message,
+    requestId: parsed.data.requestId,
+    releaseSha: parsed.data.releaseSha,
+    appVersion: parsed.data["$app_version"],
     context: {
       ...safeContext,
       clientReported: true,

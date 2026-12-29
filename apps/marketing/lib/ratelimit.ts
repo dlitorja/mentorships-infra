@@ -30,9 +30,14 @@ export const rateLimitRedis = redis;
 
 export type RateLimitPolicy = "default" | "admin" | "webhook";
 
+interface RateWindow {
+  limit: number;
+  window: string;
+}
+
 interface PolicyConfig {
-  short: { limit: number; window: string };
-  long?: { limit: number; window: string };
+  short: RateWindow;
+  long?: RateWindow;
   identifyBy: "ip" | "userId";
 }
 
@@ -74,14 +79,19 @@ export function getIp(req: NextRequest): string {
   );
 }
 
-function createRatelimit(policy: RateLimitPolicy): Ratelimit | null {
+function createRatelimit(
+  policy: RateLimitPolicy,
+  windowName: "short" | "long",
+): Ratelimit | null {
   if (!redis) return null;
 
   const config = policies[policy];
+  const spec = windowName === "short" ? config.short : config.long;
+  if (!spec) return null;
   return new Ratelimit({
     redis,
-    limiter: Ratelimit.slidingWindow(config.short.limit, config.short.window as Duration),
-    prefix: `ratelimit:${policy}:short`,
+    limiter: Ratelimit.slidingWindow(spec.limit, spec.window as Duration),
+    prefix: `ratelimit:${policy}:${windowName}`,
   });
 }
 
@@ -107,52 +117,69 @@ export async function protectWithRateLimit(
       : getIp(req);
 
   try {
-    const ratelimit = createRatelimit(policy);
-    if (!ratelimit) {
-      return null;
-    }
-
-    const result = await ratelimit.limit(identifier);
-
-    if (result.success) {
-      return null;
-    }
-
-    // Emit an observability event for the rejected request so
-    // operators can alert on sustained forgery bursts. Source is
-    // `ratelimit.middleware` (constant) so it can be filtered
-    // separately from the per-route error stream; `context.ip`
-    // matches the `ip` field that handlers also emit on per-route
-    // rejections, so a single monitor can pivot by IP across both.
-    after(() =>
-      reportError({
-        source: "ratelimit.middleware",
-        error: new Error("Rate limit exceeded"),
-        message: `Rate limit exceeded for ${config.identifyBy} on ${req.nextUrl.pathname}`,
-        level: "warn",
-        context: {
-          policy,
-          pathname: req.nextUrl.pathname,
-          method: req.method,
-          identifier,
-          // `identifier` is the rate-limit key (IP for unauthenticated
-          // requests, Clerk userId for authenticated admin routes).
-          // Operators investigating these alerts should see the
-          // request's actual IP, not a userId masquerading as one.
-          ip: getIp(req),
-          identifyBy: config.identifyBy,
-          limit: config.short.limit,
-          window: config.short.window,
-        },
-      })
-    );
-
-    return new NextResponse("Too many requests", {
-      status: 429,
-      headers: {
-        "Retry-After": "60",
+    const windows: Array<{
+      name: "short" | "long";
+      spec: RateWindow;
+      retryAfterSeconds: number;
+    }> = [
+      {
+        name: "short",
+        spec: config.short,
+        retryAfterSeconds: 60,
       },
-    });
+    ];
+    if (config.long) {
+      windows.push({
+        name: "long",
+        spec: config.long,
+        retryAfterSeconds: 3600,
+      });
+    }
+
+    for (const { name, spec, retryAfterSeconds } of windows) {
+      const ratelimit = createRatelimit(policy, name);
+      if (!ratelimit) continue;
+      const result = await ratelimit.limit(identifier);
+      if (result.success) continue;
+
+      // Emit an observability event for the rejected request so
+      // operators can alert on sustained forgery bursts. Source is
+      // `ratelimit.middleware` (constant) so it can be filtered
+      // separately from the per-route error stream; `context.ip`
+      // matches the `ip` field that handlers also emit on per-route
+      // rejections, so a single monitor can pivot by IP across both.
+      after(() =>
+        reportError({
+          source: "ratelimit.middleware",
+          error: new Error("Rate limit exceeded"),
+          message: `Rate limit exceeded for ${config.identifyBy} on ${req.nextUrl.pathname}`,
+          level: "warn",
+          context: {
+            policy,
+            pathname: req.nextUrl.pathname,
+            method: req.method,
+            identifier,
+            // `identifier` is the rate-limit key (IP for unauthenticated
+            // requests, Clerk userId for authenticated admin routes).
+            // Operators investigating these alerts should see the
+            // request's actual IP, not a userId masquerading as one.
+            ip: getIp(req),
+            identifyBy: config.identifyBy,
+            limit: spec.limit,
+            window: spec.window,
+            windowName: name,
+          },
+        })
+      );
+
+      return new NextResponse("Too many requests", {
+        status: 429,
+        headers: {
+          "Retry-After": String(retryAfterSeconds),
+        },
+      });
+    }
+    return null;
   } catch (error) {
     void reportError({
       source: "ratelimit.middleware",

@@ -4,7 +4,8 @@
  *
  * Sends a signed fixture to a deployed /api/webhooks/neetocal endpoint. It
  * never prints the webhook secret or signature. This is an ops script, not a
- * session-writing tool: P1 records the delivery only.
+ * session-writing tool: the guardrail records/quarantines deliveries and never
+ * creates sessions or bookings.
  *
  * Usage (defaults to the canonical staging host):
  *   NEETOCAL_WEBHOOK_SECRET=<from Vercel> \
@@ -53,12 +54,11 @@ const checkDuplicate = args.has("--duplicate");
 
 const suffix = randomUUID().slice(0, 8);
 const body = JSON.stringify({
-  type: "booking_confirmed",
-  id: `evt_smoke_${suffix}`,
-  data: {
-    booking: {
-      sid: `bk_smoke_${suffix}`,
-    },
+  webhook: {
+    source: "neetoCal",
+    method: "create",
+    id: `uuid-smoke-${suffix}`,
+    sid: `bk_smoke_${suffix}`,
   },
 });
 
@@ -132,18 +132,26 @@ async function main() {
     fail("route is disabled; enable the kill switches or run with --disabled", first);
     return;
   }
-  if (first.body?.ok !== true || first.body?.processed !== true) {
+  if (
+    first.body?.ok !== true ||
+    first.body?.status !== "quarantined" ||
+    first.body?.quarantineReasonCode !== "unknown_booking_sid"
+  ) {
     fail(
-      "expected ok:true and processed:true for a valid delivery (check the ledger/status patch)",
+      "expected ok:true, status:quarantined, reason:unknown_booking_sid for an unmapped smoke SID",
       first
     );
     return;
   }
-  console.log(`PASS: valid delivery accepted and recorded (status ${first.status})`);
+  console.log(
+    `PASS: valid delivery accepted, recorded, and quarantined as unmapped (status ${first.status})`
+  );
   console.log(
     JSON.stringify({
       ok: first.body.ok,
       processed: first.body.processed,
+      status: first.body.status,
+      quarantineReasonCode: first.body.quarantineReasonCode,
       id: first.body.id ?? null,
     })
   );

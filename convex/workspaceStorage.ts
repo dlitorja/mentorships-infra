@@ -4,6 +4,7 @@ import {
   internalMutation,
   internalQuery,
   mutation,
+  env,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
@@ -2370,7 +2371,7 @@ function loadB2Credentials(): B2Credentials {
     process.env.WORKSPACE_STORAGE_BUCKET_ENDPOINT ||
     `https://s3.${region}.backblazeb2.com`;
   const bucket =
-    process.env.WORKSPACE_STORAGE_BUCKET_NAME || "mentorship-workspace-storage";
+    env.WORKSPACE_STORAGE_BUCKET_NAME || "mentorship-workspace-storage";
   return { accessKeyId, secretAccessKey, region, endpoint, bucket };
 }
 

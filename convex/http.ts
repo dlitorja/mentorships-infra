@@ -1,8 +1,16 @@
 import { httpRouter } from "convex/server";
-import { httpAction } from "./_generated/server";
+import { httpAction, env } from "./_generated/server";
 import { api } from "./_generated/api";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import {
+  SUPPORT_INBOX_MAX_FILTER_HASHES,
+  SUPPORT_INBOX_MAX_INGEST_MESSAGES_PER_REQUEST,
+  isSupportInboxPriority,
+  isSupportInboxSha256Hex,
+  isSupportInboxSignalCode,
+} from "./lib/supportInboxPolicy";
+import { getRateLimitRetryAfterSeconds } from "./rateLimits";
 
 const CONVEX_HTTP_KEY = process.env.CONVEX_HTTP_KEY;
 
@@ -756,8 +764,29 @@ const httpRefundOrder = httpAction(async (ctx, request) => {
 const httpCreateOrder = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   const args = await request.json();
-  const result = await ctx.runMutation(internal.orders.createOrderInternal, args);
-  return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  try {
+    const result = await ctx.runMutation(internal.orders.createOrderInternal, args);
+    return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+  } catch (error) {
+    const retryAfter = getRateLimitRetryAfterSeconds(error);
+    if (retryAfter !== null) {
+      return new Response(
+        JSON.stringify({
+          error: "Too Many Requests",
+          code: "RATE_LIMITED",
+          retryAfter,
+        }),
+        {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json",
+            "Retry-After": String(retryAfter),
+          },
+        },
+      );
+    }
+    throw error;
+  }
 });
 
 const httpCreatePayment = httpAction(async (ctx, request) => {
@@ -846,6 +875,32 @@ const httpCreateUser = httpAction(async (ctx, request) => {
   const args = await request.json();
   const result = await ctx.runMutation(internal.users.createUser, args);
   return new Response(JSON.stringify(result), { headers: { "Content-Type": "application/json" } });
+});
+
+const httpCheckDeletedUserEmail = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let email = "";
+  try {
+    const body = (await request.json()) as { email?: unknown };
+    email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!email) {
+    return new Response(JSON.stringify({ error: "email is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const deleted = await ctx.runQuery(internal.users.hasDeletedUserForEmail, {
+    email,
+  });
+  return new Response(JSON.stringify({ deleted }), {
+    headers: { "Content-Type": "application/json" },
+  });
 });
 
 /**
@@ -1188,6 +1243,46 @@ http.route({
   handler: httpMarkNeetoCalWebhookEvent,
 });
 
+const httpProcessNeetoCalWebhookEvent = httpAction(
+  async (ctx, request): Promise<Response> => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const args = await request.json();
+    const result = await ctx.runMutation(
+      internal.neetocal.processWebhookEvent,
+      args
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+);
+
+http.route({
+  path: "/neetocal/webhook-events/process",
+  method: "POST",
+  handler: httpProcessNeetoCalWebhookEvent,
+});
+
+const httpFailNeetoCalWebhookEvent = httpAction(
+  async (ctx, request): Promise<Response> => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    const args = await request.json();
+    const result = await ctx.runMutation(
+      internal.neetocal.failWebhookEvent,
+      args
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+);
+
+http.route({
+  path: "/neetocal/webhook-events/fail",
+  method: "POST",
+  handler: httpFailNeetoCalWebhookEvent,
+});
+
 const httpGetNeetoCalWebhookHealth = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   const result = await ctx.runQuery(internal.neetocal.getWebhookHealth, {});
@@ -1520,6 +1615,12 @@ http.route({
   path: "/users/create",
   method: "POST",
   handler: httpCreateUser,
+});
+
+http.route({
+  path: "/users/deleted-email-status",
+  method: "POST",
+  handler: httpCheckDeletedUserEmail,
 });
 
 http.route({
@@ -1947,7 +2048,7 @@ type ResendWebhookEvent = {
 };
 
 export const httpPostResendWebhook = httpAction(async (ctx, request) => {
-  const RESEND_WEBHOOK_SECRET = process.env.RESEND_WEBHOOK_SECRET;
+  const RESEND_WEBHOOK_SECRET = env.RESEND_WEBHOOK_SECRET;
 
   if (!RESEND_WEBHOOK_SECRET) {
     console.error("RESEND_WEBHOOK_SECRET is not configured");
@@ -2427,8 +2528,17 @@ export const httpAcceptStudentInvitationById = httpAction(async (ctx, request) =
   if (!verifyAuth(request)) return unauthorizedResponse();
 
   let invitationId: string;
+  let clerkUserId: string | undefined;
   try {
-    ({ invitationId } = (await request.json()) as { invitationId: string });
+    const body = (await request.json()) as {
+      invitationId?: unknown;
+      clerkUserId?: unknown;
+    };
+    invitationId = typeof body.invitationId === "string" ? body.invitationId : "";
+    clerkUserId =
+      typeof body.clerkUserId === "string" && body.clerkUserId.trim()
+        ? body.clerkUserId.trim()
+        : undefined;
   } catch {
     return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
       status: 400,
@@ -2446,7 +2556,10 @@ export const httpAcceptStudentInvitationById = httpAction(async (ctx, request) =
   try {
     const result = await ctx.runMutation(
       internal.studentInvitations.acceptStudentInvitationByIdInternal,
-      { invitationId: invitationId as Id<"studentInvitations"> }
+      {
+        invitationId: invitationId as Id<"studentInvitations">,
+        ...(clerkUserId ? { clerkUserId } : {}),
+      }
     );
     return new Response(JSON.stringify(result), {
       headers: { "Content-Type": "application/json" },
@@ -3552,7 +3665,7 @@ const httpKajabiPurchaseOnboarding = httpAction(async (ctx, request) => {
       }
     );
 
-    const eventKey = process.env.INNGEST_EVENT_KEY;
+    const eventKey = env.INNGEST_EVENT_KEY;
     if (!eventKey) {
       throw new Error(
         "INNGEST_EVENT_KEY is not configured on the Convex deployment"
@@ -5095,6 +5208,18 @@ export const httpApplyInventoryChange = httpAction(
           changeType: body?.changeType,
           source: body?.source,
           purchaseId: body?.purchaseId,
+          legacyPurchaseIds: Array.isArray(body?.legacyPurchaseIds)
+            ? body.legacyPurchaseIds.filter(
+                (value: unknown): value is string =>
+                  typeof value === "string" && value.length > 0,
+              )
+            : undefined,
+          purchaseAliases: Array.isArray(body?.purchaseAliases)
+            ? body.purchaseAliases.filter(
+                (value: unknown): value is string =>
+                  typeof value === "string" && value.length > 0,
+              )
+            : undefined,
         }
       );
       return new Response(JSON.stringify({ success: true, ...result }), {
@@ -5837,9 +5962,9 @@ const httpEmailConfigHealth = httpAction(async (_ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   return new Response(
     JSON.stringify({
-      resendConfigured: Boolean(process.env.RESEND_API_KEY),
+      resendConfigured: Boolean(env.RESEND_API_KEY),
       senderConfigured: Boolean(
-        process.env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM
+        env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM
       ),
     }),
     { headers: { "Content-Type": "application/json" } }
@@ -5850,6 +5975,481 @@ http.route({
   path: "/health/email-config",
   method: "POST",
   handler: httpEmailConfigHealth,
+});
+
+/**
+ * Tech Queue #55 — support-inbox alerting shadow internal endpoints.
+ *
+ * Bearer-auth (`CONVEX_HTTP_KEY`) because the poll and daily digest run in
+ * server-side Inngest workers. `ensure` and `digest/run` deliberately ignore
+ * any request body/clock override so `shadowStartedAt` and the 7-day gate can
+ * never be backdated or bypassed. `ingest` accepts only sanitized metadata;
+ * raw bodies, HTML, attachments, links, and credentials are not part of the
+ * payload and are rejected/ignored.
+ */
+const httpSupportInboxShadowEnsure = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  const result = await ctx.runMutation(
+    internal.supportInboxShadow.ensureSupportInboxShadowState,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/shadow/ensure",
+  method: "POST",
+  handler: httpSupportInboxShadowEnsure,
+});
+
+const httpSupportInboxShadowIngest = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawMessages = (body as Record<string, unknown>).messages;
+  if (
+    !Array.isArray(rawMessages) ||
+    rawMessages.length > SUPPORT_INBOX_MAX_INGEST_MESSAGES_PER_REQUEST
+  ) {
+    return new Response(
+      JSON.stringify({ error: "messages must be a bounded array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  const messages: Array<{
+    emailIdHash: string;
+    groupKey: string;
+    sender: string;
+    subject: string;
+    receivedAt: number;
+    priority: "P1" | "P2" | "P3" | "P4";
+    urgent: boolean;
+    quarantined: boolean;
+    signalCode: string;
+  }> = [];
+  for (const raw of rawMessages) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return new Response(JSON.stringify({ error: "Invalid message entry" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const entry = raw as Record<string, unknown>;
+    if (
+      typeof entry.emailIdHash !== "string" ||
+      !isSupportInboxSha256Hex(entry.emailIdHash) ||
+      typeof entry.groupKey !== "string" ||
+      !isSupportInboxSha256Hex(entry.groupKey) ||
+      typeof entry.sender !== "string" ||
+      typeof entry.subject !== "string" ||
+      typeof entry.receivedAt !== "number" ||
+      !Number.isFinite(entry.receivedAt) ||
+      entry.receivedAt <= 0 ||
+      !isSupportInboxPriority(entry.priority) ||
+      typeof entry.urgent !== "boolean" ||
+      typeof entry.quarantined !== "boolean" ||
+      typeof entry.signalCode !== "string" ||
+      !isSupportInboxSignalCode(entry.signalCode)
+    ) {
+      return new Response(
+        JSON.stringify({ error: "Invalid support inbox message metadata" }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    messages.push({
+      emailIdHash: entry.emailIdHash,
+      groupKey: entry.groupKey,
+      sender: entry.sender,
+      subject: entry.subject,
+      receivedAt: entry.receivedAt,
+      priority: entry.priority,
+      urgent: entry.urgent,
+      quarantined: entry.quarantined,
+      signalCode: entry.signalCode,
+    });
+  }
+  try {
+    const result = await ctx.runMutation(
+      internal.supportInboxShadow.ingestSupportInboxMessages,
+      { messages }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox ingest failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/ingest",
+  method: "POST",
+  handler: httpSupportInboxShadowIngest,
+});
+
+const httpSupportInboxShadowFilterUnseen = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawHashes = (body as Record<string, unknown>).emailIdHashes;
+  if (
+    !Array.isArray(rawHashes) ||
+    rawHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES ||
+    rawHashes.some(
+      (hash) => typeof hash !== "string" || !isSupportInboxSha256Hex(hash)
+    )
+  ) {
+    return new Response(
+      JSON.stringify({ error: "emailIdHashes must be a bounded hash array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runQuery(
+      internal.supportInboxShadow.filterUnseenSupportInboxEmailIdHashes,
+      { emailIdHashes: rawHashes as string[] }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox filter failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/filter-unseen",
+  method: "POST",
+  handler: httpSupportInboxShadowFilterUnseen,
+});
+
+const httpSupportInboxShadowMarkIgnored = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const rawHashes = (body as Record<string, unknown>).emailIdHashes;
+  if (
+    !Array.isArray(rawHashes) ||
+    rawHashes.length > SUPPORT_INBOX_MAX_FILTER_HASHES ||
+    rawHashes.some(
+      (hash) => typeof hash !== "string" || !isSupportInboxSha256Hex(hash)
+    )
+  ) {
+    return new Response(
+      JSON.stringify({ error: "emailIdHashes must be a bounded hash array" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runMutation(
+      internal.supportInboxShadow.recordSupportInboxIgnoredEmails,
+      { emailIdHashes: rawHashes as string[] }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox ignored-record failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/mark-ignored",
+  method: "POST",
+  handler: httpSupportInboxShadowMarkIgnored,
+});
+
+const isSupportInboxPollStateBody = (
+  value: unknown
+): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const httpSupportInboxShadowPollState = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!isSupportInboxPollStateBody(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const parseCursor = (value: unknown): string | null | undefined => {
+    if (value === null) return null;
+    if (
+      typeof value !== "string" ||
+      !/^[A-Za-z0-9._~:-]{1,200}$/.test(value)
+    ) {
+      return undefined;
+    }
+    return value;
+  };
+  const newestSeenId = parseCursor(body.newestSeenId);
+  const pollCursor = parseCursor(body.pollCursor);
+  if (newestSeenId === undefined || pollCursor === undefined) {
+    return new Response(
+      JSON.stringify({ error: "Invalid support inbox poll cursor" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
+  try {
+    const result = await ctx.runMutation(
+      internal.supportInboxShadow.setSupportInboxPollState,
+      { newestSeenId, pollCursor }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch {
+    return new Response(
+      JSON.stringify({ error: "Support inbox poll state update failed" }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
+    );
+  }
+});
+
+http.route({
+  path: "/support-inbox/shadow/poll-state",
+  method: "POST",
+  handler: httpSupportInboxShadowPollState,
+});
+
+const httpRunSupportInboxUrgentAlerts = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/urgent/run",
+  method: "POST",
+  handler: httpRunSupportInboxUrgentAlerts,
+});
+
+const httpRunSupportInboxDigest = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  // Deliberately ignores any request body/now override so the 7-day shadow
+  // age gate always uses the deployment's real clock + persisted server state.
+  const result = await ctx.runAction(
+    internal.supportInboxShadow.runSupportInboxDigest,
+    {}
+  );
+  return new Response(JSON.stringify(result), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+http.route({
+  path: "/support-inbox/digest/run",
+  method: "POST",
+  handler: httpRunSupportInboxDigest,
+});
+
+const httpApplyClerkUserDeleted = httpAction(async (ctx, request) => {
+  if (!verifyAuth(request)) return unauthorizedResponse();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: "Invalid body" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const record = body as Record<string, unknown>;
+  const clerkUserId =
+    typeof record.clerkUserId === "string" ? record.clerkUserId.trim() : "";
+  if (!clerkUserId) {
+    return new Response(JSON.stringify({ error: "clerkUserId is required" }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  const eventId =
+    typeof record.eventId === "string" && record.eventId.trim()
+      ? record.eventId.trim().slice(0, 200)
+      : undefined;
+  const occurredAt =
+    typeof record.occurredAt === "number" &&
+    Number.isFinite(record.occurredAt)
+      ? record.occurredAt
+      : undefined;
+  const source =
+    typeof record.source === "string" && record.source.trim()
+      ? record.source.trim().slice(0, 64)
+      : undefined;
+
+  try {
+    const result = await ctx.runMutation(
+      internal.clerkDeletion.applyClerkUserDeleted,
+      { clerkUserId, eventId, occurredAt, source }
+    );
+    return new Response(JSON.stringify(result), {
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (err) {
+    console.error("[httpApplyClerkUserDeleted] failed:", err);
+    return new Response(
+      JSON.stringify({ error: "Clerk deletion processing failed" }),
+      {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  }
+});
+
+http.route({
+  path: "/internal/clerk-user-deleted",
+  method: "POST",
+  handler: httpApplyClerkUserDeleted,
+});
+
+const httpRecordClerkUserDeletedRevocation = httpAction(
+  async (ctx, request) => {
+    if (!verifyAuth(request)) return unauthorizedResponse();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return new Response(JSON.stringify({ error: "Invalid JSON body" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return new Response(JSON.stringify({ error: "Invalid body" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    const record = body as Record<string, unknown>;
+    const clerkUserId =
+      typeof record.clerkUserId === "string" ? record.clerkUserId.trim() : "";
+    if (!clerkUserId || typeof record.success !== "boolean") {
+      return new Response(
+        JSON.stringify({ error: "clerkUserId and success are required" }),
+        {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+    const toCount = (value: unknown): number | undefined =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? Math.floor(value)
+        : undefined;
+    const error =
+      typeof record.error === "string" && record.error
+        ? record.error.slice(0, 500)
+        : undefined;
+    try {
+      const receipt = await ctx.runMutation(
+        internal.clerkDeletion.recordClerkUserDeletedRevocation,
+        {
+          clerkUserId,
+          success: record.success,
+          sessionsRevoked: toCount(record.sessionsRevoked),
+          invitationsRevoked: toCount(record.invitationsRevoked),
+          error,
+        }
+      );
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          clerkRevocationStatus: receipt?.clerkRevocationStatus ?? null,
+          revokedSessionCount: receipt?.revokedSessionCount ?? 0,
+          revokedInvitationCount: receipt?.revokedInvitationCount ?? 0,
+        }),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    } catch (err) {
+      console.error("[httpRecordClerkUserDeletedRevocation] failed:", err);
+      return new Response(
+        JSON.stringify({ error: "Clerk deletion revocation update failed" }),
+        {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }
+      );
+    }
+  }
+);
+
+http.route({
+  path: "/internal/clerk-user-deleted/revocation-result",
+  method: "POST",
+  handler: httpRecordClerkUserDeletedRevocation,
 });
 
 export default http;

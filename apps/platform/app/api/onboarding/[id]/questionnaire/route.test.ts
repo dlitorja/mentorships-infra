@@ -30,6 +30,10 @@ import { reportError } from "@/lib/observability";
 import { ForbiddenError } from "@/lib/errors";
 import { ONBOARDING_QUESTIONNAIRE_VERSION } from "@/lib/workspace-constants";
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: async () => true,
+}));
+
 vi.mock("@clerk/nextjs/server", () => ({
   auth: vi.fn(),
 }));

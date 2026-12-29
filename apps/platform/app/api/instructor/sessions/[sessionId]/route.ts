@@ -9,6 +9,12 @@ import { requireRoleForApi } from "@/lib/auth-helpers";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { inngest } from "@/inngest/client";
 import { getGoogleCalendarClient } from "@/lib/google";
+import {
+  SESSION_CHANGE_CUTOFF_ERROR_CODE,
+  SESSION_CHANGE_CUTOFF_MESSAGE,
+  isSessionChangeCutoffBlockedResult,
+  isSessionChangeCutoffError,
+} from "@/lib/neetocal/session-change-cutoff";
 
 const updateSessionSchema = z.object({
   status: z.enum(["scheduled", "completed", "canceled", "no_show"]).optional(),
@@ -88,6 +94,12 @@ export async function PATCH(
       id: sessionId as Id<"sessions">,
       ...updateData,
     });
+    if (isSessionChangeCutoffBlockedResult(updatedSession)) {
+      return NextResponse.json(
+        { error: SESSION_CHANGE_CUTOFF_MESSAGE, code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+        { status: 409 }
+      );
+    }
 
     if (validatedData.status === "canceled") {
       try {
@@ -160,6 +172,12 @@ export async function PATCH(
 
     if (isUnauthorizedError(error)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (isSessionChangeCutoffError(error)) {
+      return NextResponse.json(
+        { error: SESSION_CHANGE_CUTOFF_MESSAGE, code: SESSION_CHANGE_CUTOFF_ERROR_CODE },
+        { status: 409 }
+      );
     }
 
     console.error("Error updating session:", error);

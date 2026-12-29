@@ -1,5 +1,6 @@
 import { mutation, query, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
+import { enforceContactAddRateLimits } from "./rateLimits";
 
 /**
  * Adds a new contact or returns existing contact if email already exists.
@@ -15,6 +16,10 @@ export const addContact = mutation({
   },
   handler: async (ctx, args) => {
     const normalizedEmail = args.email.toLowerCase().trim();
+
+    // Tech Queue #74 pilot: limit before the lookup so repeated probes cannot
+    // bypass the bucket via the existing-row early return.
+    await enforceContactAddRateLimits(ctx, normalizedEmail);
 
     const existing = await ctx.db
       .query("contacts")

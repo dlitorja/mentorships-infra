@@ -2638,6 +2638,10 @@ export const applyInventoryChange = internalMutation({
     ),
     source: v.optional(v.string()),
     purchaseId: v.optional(v.string()),
+    /** Legacy key(s) used before a dedupe-key format migration; checked atomically with purchaseId. */
+    legacyPurchaseIds: v.optional(v.array(v.string())),
+    /** Transaction/payment identity aliases stored with this row for cross-event dedupe. */
+    purchaseAliases: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     if (!Number.isInteger(args.quantity) || args.quantity <= 0) {
@@ -2646,21 +2650,82 @@ export const applyInventoryChange = internalMutation({
       );
     }
 
-    // Idempotency check: if a change log row with this purchaseId
-    // already exists, return its values without applying a second
-    // decrement. Without purchaseId (e.g. manual updates), the mutation
-    // is non-idempotent and applies the change directly.
-    if (args.purchaseId) {
+    // Idempotency check: if a change log row with this purchaseId, a
+    // bridged legacy key, or an intersecting transaction/payment alias
+    // already exists, return its values without applying a second decrement.
+    // Without purchaseId (e.g. manual updates), the mutation is
+    // non-idempotent and applies the change directly.
+    const purchaseAliases = Array.from(
+      new Set(
+        (args.purchaseAliases ?? [])
+          .map((value) => value.trim())
+          .filter((value) => value.length > 0),
+      ),
+    );
+    const candidatePurchaseIds = Array.from(
+      new Set([
+        ...(args.purchaseId ? [args.purchaseId] : []),
+        ...(args.legacyPurchaseIds ?? []),
+        ...purchaseAliases,
+      ]),
+    );
+    const ensurePurchaseAliases = async (
+      linkedPurchaseId: string,
+    ): Promise<void> => {
+      if (purchaseAliases.length === 0) return;
+      const createdAt = Date.now();
+      for (const alias of purchaseAliases) {
+        const existingAlias = await ctx.db
+          .query("kajabiPurchaseAliases")
+          .withIndex("by_alias", (q) => q.eq("alias", alias))
+          .first();
+        if (!existingAlias) {
+          await ctx.db.insert("kajabiPurchaseAliases", {
+            alias,
+            purchaseId: linkedPurchaseId,
+            instructorSlug: args.instructorSlug,
+            createdAt,
+          });
+        }
+      }
+    };
+    for (const candidatePurchaseId of candidatePurchaseIds) {
       const prior = await ctx.db
         .query("inventoryChangeLog")
-        .withIndex("by_purchaseId", (q) => q.eq("purchaseId", args.purchaseId))
+        .withIndex("by_purchaseId", (q) =>
+          q.eq("purchaseId", candidatePurchaseId),
+        )
         .first();
       if (prior) {
+        await ensurePurchaseAliases(prior.purchaseId ?? candidatePurchaseId);
         return {
           oldValue: prior.oldValue,
           newValue: prior.newValue,
           alreadyApplied: true,
         };
+      }
+    }
+    if (purchaseAliases.length > 0) {
+      for (const alias of candidatePurchaseIds) {
+        const aliasRow = await ctx.db
+          .query("kajabiPurchaseAliases")
+          .withIndex("by_alias", (q) => q.eq("alias", alias))
+          .first();
+        if (!aliasRow) continue;
+        const prior = await ctx.db
+          .query("inventoryChangeLog")
+          .withIndex("by_purchaseId", (q) =>
+            q.eq("purchaseId", aliasRow.purchaseId),
+          )
+          .first();
+        if (prior) {
+          await ensurePurchaseAliases(prior.purchaseId ?? aliasRow.purchaseId);
+          return {
+            oldValue: prior.oldValue,
+            newValue: prior.newValue,
+            alreadyApplied: true,
+          };
+        }
       }
     }
 
@@ -2696,16 +2761,20 @@ export const applyInventoryChange = internalMutation({
       [field]: newValue,
     });
 
+    const changedAt = Date.now();
     await ctx.db.insert("inventoryChangeLog", {
       instructorSlug: args.instructorSlug,
       mentorshipType: args.type,
       changeType: args.changeType,
       oldValue: currentValue,
       newValue,
-      changedAt: Date.now(),
+      changedAt,
       source: args.source,
       purchaseId: args.purchaseId,
     });
+    if (args.purchaseId && purchaseAliases.length > 0) {
+      await ensurePurchaseAliases(args.purchaseId);
+    }
 
     return { oldValue: currentValue, newValue, alreadyApplied: false };
   },

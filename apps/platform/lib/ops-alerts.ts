@@ -1,4 +1,5 @@
 import { convexServerCall } from "@/lib/convex-server-call";
+import { isDroppedLogKey, redactLogString } from "./log-redaction";
 
 /**
  * Operator alerts (W6).
@@ -38,20 +39,15 @@ export type OpsAlertResult = {
   reason?: string;
 };
 
-const SENSITIVE_KEY =
-  /(token|secret|password|authorization|cookie|api[-_]?key|credential)/i;
 const MAX_CONTEXT_CHARS = 1200;
 const MAX_CONTENT_CHARS = 1900;
-
-const EMAIL_IN_TEXT = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
 function redact(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
   if (typeof value === "string") {
     // Provider errors can echo the recipient. The domain is enough for
     // diagnosis; the mailbox is not.
-    const scrubbed = value.replace(EMAIL_IN_TEXT, "[email]");
-    return scrubbed.length > 300 ? `${scrubbed.slice(0, 300)}…` : scrubbed;
+    return redactLogString(value, 300);
   }
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (depth >= 4) return "[truncated]";
@@ -63,7 +59,7 @@ function redact(value: unknown, depth = 0): unknown {
     for (const [key, entry] of Object.entries(
       value as Record<string, unknown>
     )) {
-      if (SENSITIVE_KEY.test(key)) continue;
+      if (isDroppedLogKey(key)) continue;
       out[key] = redact(entry, depth + 1);
     }
     return out;
@@ -146,7 +142,7 @@ export function buildDiscordPayload(args: OpsAlertArgs): {
 } {
   const lines = [
     `${SEVERITY_PREFIX[args.severity]} · ${args.event}`,
-    args.message,
+    redactLogString(args.message, 1000),
   ];
   if (args.source) lines.push(`source: ${args.source}`);
   if (args.entityId) lines.push(`id: ${args.entityId}`);
@@ -169,6 +165,52 @@ export function resolveDedupeKey(args: OpsAlertArgs): string {
 
 export function isAlertWebhookConfigured(): boolean {
   return Boolean(process.env.ALERT_WEBHOOK_URL);
+}
+
+export type DigestAlertRecordResult = {
+  recorded: boolean;
+  deduped?: boolean;
+  inFlight?: boolean;
+  alertId?: string;
+  reason?: string;
+};
+
+/**
+ * Records a low-severity alert for the existing Tier 2 digest path without
+ * posting to Discord per occurrence. Delivery to Discord remains the digest
+ * job's responsibility; marking the row handled keeps Admin's undelivered
+ * count focused on broken immediate delivery.
+ */
+export async function recordOpsAlertForDigest(
+  args: OpsAlertArgs
+): Promise<DigestAlertRecordResult> {
+  const taggedArgs: OpsAlertArgs = {
+    ...args,
+    context: { ...deploymentTag(), ...args.context },
+  };
+  try {
+    const record = await convexServerCall<{
+      recorded: boolean;
+      deduped: boolean;
+      inFlight?: boolean;
+      alertId?: string;
+    }>("/ops-alerts/record", {
+      severity: "warning",
+      event: args.event,
+      dedupeKey: resolveDedupeKey(args),
+      message: redactLogString(taggedArgs.message, 1000),
+      source: taggedArgs.source,
+      entityId: taggedArgs.entityId,
+      context: sanitizeAlertContext(taggedArgs.context) ?? undefined,
+      dedupeWindowMs: args.dedupeWindowMs ?? 24 * 60 * 60 * 1000,
+    });
+    if (record.recorded && record.alertId) {
+      await markDelivered(record.alertId, true);
+    }
+    return record;
+  } catch {
+    return { recorded: false, deduped: false, reason: "record_failed" };
+  }
 }
 
 /**
@@ -216,7 +258,7 @@ export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> 
       severity: args.severity,
       event: args.event,
       dedupeKey: resolveDedupeKey(args),
-      message: taggedArgs.message.slice(0, 1000),
+      message: redactLogString(taggedArgs.message, 1000),
       source: taggedArgs.source,
       entityId: taggedArgs.entityId,
       context: sanitizeAlertContext(taggedArgs.context) ?? undefined,
@@ -237,7 +279,10 @@ export async function sendOpsAlert(args: OpsAlertArgs): Promise<OpsAlertResult> 
     // Degraded but not fatal: deliver anyway, without dedupe.
     console.error(
       `[ops-alert] could not record ${args.event} in Convex; delivering without dedupe`,
-      error instanceof Error ? error.message : String(error)
+      redactLogString(
+        error instanceof Error ? error.message : String(error),
+        300
+      )
     );
   }
 

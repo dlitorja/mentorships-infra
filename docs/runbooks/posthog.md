@@ -19,6 +19,10 @@ Both must be set for the `mentorships-infra-platform` project in **Production** 
 - **Error boundaries:** `app/global-error.tsx` plus the admin, instructors, and instructor route error boundaries call `captureClientException` so errors caught by Next are still reported with stack traces.
 - **Server:** `apps/platform/instrumentation.ts` implements Next's `onRequestError` and sends the error through `apps/platform/lib/posthog-server.ts` (`posthog-node`, flushed immediately for serverless).
 - Axiom logging remains independent; PostHog does not replace `reportError`/`reportInfo`.
+- Shared `requestId`, `releaseSha`, and `$app_version` correlation is attached
+  to PostHog events and Axiom logs; PostHog → Discord alert routing and
+  recurrence-check resolution are documented in
+  `docs/runbooks/posthog-axiom-alerts.md` (staging-only, default-off).
 
 ## Feature flag
 

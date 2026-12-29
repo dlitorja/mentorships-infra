@@ -14,6 +14,13 @@ export default defineSchema({
     deletedAt: v.optional(v.number()),
     deletedBy: v.optional(v.string()),
     hardDeletedAt: v.optional(v.number()),
+    // Central deleted-user authorization P0 fields (additive/widen).
+    // `authRevokedAt` blocks every auth/participant gate; `deletedFromClerkAt`
+    // records a Clerk `user.deleted` receipt outcome on the user row;
+    // `deletionSource` identifies the actor/path that deleted the account.
+    authRevokedAt: v.optional(v.number()),
+    deletedFromClerkAt: v.optional(v.number()),
+    deletionSource: v.optional(v.string()),
     // PR admin-onboarding #1: set when a Convex-only split is requested
     // (adminOnboardings.isSeparateStudentRecord = true). The Clerk account
     // stays single, but Convex distinguishes the split record so per-pair
@@ -83,6 +90,9 @@ export default defineSchema({
     // booking; these fields only record the vendor-side mirror.
     neetoTeamMemberId: v.optional(v.string()),
     neetoMeetingSid: v.optional(v.string()),
+    // Count from NeetoCal `available_calendars`: 0 means not connected, >0
+    // means connected. Store only the count (never Google tokens/calendar ids).
+    neetoAvailableCalendarCount: v.optional(v.number()),
     neetoCalendarProvider: v.optional(v.union(
       v.literal("google"),
       v.literal("outlook"),
@@ -250,9 +260,12 @@ export default defineSchema({
     .index("by_scheduledAt", ["scheduledAt"])
     .index("by_studentId_status_scheduledAt", ["studentId", "status", "scheduledAt"])
     .index("by_googleCalendarEventId", ["googleCalendarEventId"])
-    // Widen for the NeetoCal projection. Staged so the backfill does not
-    // block deploy; nothing queries it in the scaffold PR.
-    .index("by_neetoBookingSid", { fields: ["neetoBookingSid"], staged: true })
+    // Widen for the NeetoCal projection. Promoted from staged to a normal
+    // index for the N2-A webhook guardrail lookup (existing sessions only).
+    // The sessions table is tiny on staging; before any future production
+    // deploy, confirm the staged backfill is complete so this promotion is
+    // instant and non-blocking.
+    .index("by_neetoBookingSid", ["neetoBookingSid"])
     .index("by_instructorId_status_scheduledAt", ["instructorId", "status", "scheduledAt"])
     .index("by_videoRoomName", ["videoRoomName"])
     .index("by_instructorId_isAdhoc", ["instructorId", "isAdhoc"])
@@ -496,6 +509,10 @@ export default defineSchema({
   neetocalWebhookEvents: defineTable({
     providerEventId: v.optional(v.string()),
     bodyHash: v.string(),
+    // Canonical JSON SHA-256 (key-order/whitespace independent) for vendor
+    // retries whose body is semantically identical with a different JSON key
+    // order. Vendor has no per-event id; raw-body hash remains primary.
+    payloadFingerprint: v.optional(v.string()),
     type: v.string(),
     bookingSid: v.optional(v.string()),
     receivedAt: v.number(),
@@ -508,6 +525,28 @@ export default defineSchema({
     ),
     error: v.optional(v.string()),
     processedAt: v.optional(v.number()),
+    // N2-A quarantine/mapping guardrails (widen; all optional, no backfill).
+    // Reason codes are stable, sanitized policy labels — never raw vendor
+    // text, emails, payload fragments, or free-form error strings.
+    quarantineReasonCode: v.optional(v.union(
+      v.literal("missing_correlation"),
+      v.literal("unknown_booking_sid"),
+      v.literal("ambiguous_correlation"),
+      v.literal("conflicting_booking_time"),
+      v.literal("unmapped_host"),
+      v.literal("unmapped_link"),
+      v.literal("unexpected_payment_event"),
+      v.literal("unrecognized_shape"),
+      v.literal("stale_or_out_of_order_event"),
+      v.literal("vendor_error"),
+      v.literal("internal_error")
+    )),
+    // Existing-session mapping reference. Webhooks never create sessions; this
+    // points at a pre-existing sessions row (set by guardrails or admin manual
+    // mapping) and is never exposed publicly.
+    mappingSessionId: v.optional(v.id("sessions")),
+    mappedBy: v.optional(v.string()),
+    mappedAt: v.optional(v.number()),
     rawPayload: v.string(),
     // PII retention: the raw body is cleared by the purge cron after this
     // timestamp. The body hash remains for idempotency.
@@ -515,11 +554,18 @@ export default defineSchema({
     rawPayloadPurgedAt: v.optional(v.number()),
   })
     .index("by_bodyHash", ["bodyHash"])
+    .index("by_payloadFingerprint", ["payloadFingerprint"])
     .index("by_providerEventId", ["providerEventId"])
     .index("by_bookingSid", ["bookingSid"])
     .index("by_receivedAt", ["receivedAt"])
     .index("by_rawPayloadRetainUntil", ["rawPayloadRetainUntil"])
-    .index("by_status_receivedAt", ["status", "receivedAt"]),
+    .index("by_status_receivedAt", ["status", "receivedAt"])
+    .index("by_quarantineReasonCode_receivedAt", ["quarantineReasonCode", "receivedAt"])
+    .index("by_status_quarantineReasonCode_receivedAt", [
+      "status",
+      "quarantineReasonCode",
+      "receivedAt",
+    ]),
 
   products: defineTable({
     instructorId: v.optional(v.string()),
@@ -1438,6 +1484,16 @@ export default defineSchema({
     .index("by_legacyId", ["legacyId"])
     .index("by_purchaseId", ["purchaseId"]),
 
+  // Transaction/payment identity aliases for hardened Kajabi webhook dedupe.
+  // Maps any observed transaction or payment alias to the canonical inventory
+  // purchaseId in O(1) via by_alias, avoiding history scans.
+  kajabiPurchaseAliases: defineTable({
+    alias: v.string(),
+    purchaseId: v.string(),
+    instructorSlug: v.string(),
+    createdAt: v.number(),
+  }).index("by_alias", ["alias"]),
+
   /**
    * Time-boxed inventory reservation created with the order, so two buyers
    * cannot both pay for the last seat.
@@ -1493,6 +1549,9 @@ export default defineSchema({
     expiresAt: v.number(),
     status: v.union(v.literal("pending"), v.literal("accepted"), v.literal("expired"), v.literal("cancelled")),
     deletedAt: v.optional(v.number()),
+    // Deleted-user authorization P0: cancellation/revocation audit fields.
+    revokedAt: v.optional(v.number()),
+    revokeReason: v.optional(v.string()),
     legacyId: v.optional(v.string()),
   }).index("by_email", ["email"])
     .index("by_instructorId", ["instructorId"])
@@ -1710,6 +1769,41 @@ export default defineSchema({
     createdAt: v.optional(v.number()),
   }).index("by_clerkUserId", ["clerkUserId"]),
 
+  // Idempotency/audit receipts for Clerk `user.deleted` webhook processing.
+  // Keyed by deterministic `clerk-user-deleted:<clerkUserId>` so delivery
+  // retries and out-of-order events are no-ops after a completed receipt.
+  clerkDeletionReceipts: defineTable({
+    key: v.string(),
+    clerkUserId: v.string(),
+    source: v.optional(v.string()),
+    eventId: v.optional(v.string()),
+    occurredAt: v.optional(v.number()),
+    status: v.union(
+      v.literal("processing"),
+      v.literal("completed"),
+      v.literal("needs_operator_reconciliation"),
+      v.literal("failed")
+    ),
+    attempts: v.number(),
+    error: v.optional(v.string()),
+    processedAt: v.optional(v.number()),
+    auditLogId: v.optional(v.id("auditLogs")),
+    linkedUserCount: v.optional(v.number()),
+    deactivatedInstructorCount: v.optional(v.number()),
+    cancelledHdInvitationCount: v.optional(v.number()),
+    cancelledStudentInvitationCount: v.optional(v.number()),
+    clerkRevocationStatus: v.optional(
+      v.union(v.literal("pending"), v.literal("completed"), v.literal("failed"))
+    ),
+    revokedSessionCount: v.optional(v.number()),
+    revokedInvitationCount: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_clerkUserId", ["clerkUserId"])
+    .index("by_status", ["status"]),
+
   hdInvitations: defineTable({
     email: v.string(),
     role: v.union(v.literal("student"), v.literal("instructor"), v.literal("admin"), v.literal("video_editor")),
@@ -1719,6 +1813,9 @@ export default defineSchema({
     expiresAt: v.number(),
     createdAt: v.optional(v.number()),
     updatedAt: v.optional(v.number()),
+    // Deleted-user authorization P0: cancellation/revocation audit fields.
+    revokedAt: v.optional(v.number()),
+    revokeReason: v.optional(v.string()),
   }).index("by_status", ["status"])
     .index("by_role", ["role"])
     .index("by_email", ["email"])
@@ -2444,6 +2541,93 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — support-inbox alerting shadow singleton state.
+   * `shadowStartedAt` is persisted server-side on first enabled run and is
+   * never accepted from request bodies or backdated. `lastReceivedAt` /
+   * `lastEmailIdHash` form a monotonic watermark alongside immutable
+   * `supportInboxMessages.emailIdHash` dedupe.
+   */
+  supportInboxShadowState: defineTable({
+    key: v.string(),
+    shadowStartedAt: v.number(),
+    lastReceivedAt: v.number(),
+    lastEmailIdHash: v.string(),
+    lastDigestWindowEnd: v.optional(v.number()),
+    // Opaque Resend email-list pagination ids only (no sender/subject/body).
+    // `newestSeenId` is the fresh-scan stop boundary; `pollCursor` resumes
+    // older-mail scans past the 5-page/50-detail per-poll caps. Cleared when
+    // each scan reaches the end of the mailbox.
+    newestSeenId: v.optional(v.string()),
+    pollCursor: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_key", ["key"]),
+
+  /**
+   * Tech Queue #55 — minimal sanitized metadata per processed support message.
+   * No bodies, excerpts, HTML, attachments, links, or credentials are stored.
+   * Rows are deduped by `emailIdHash` and bounded by `retainUntil`.
+   */
+  supportInboxMessages: defineTable({
+    emailIdHash: v.string(),
+    groupKey: v.string(),
+    sender: v.string(),
+    subject: v.string(),
+    receivedAt: v.number(),
+    firstSeenAt: v.number(),
+    priority: v.union(
+      v.literal("P1"),
+      v.literal("P2"),
+      v.literal("P3"),
+      v.literal("P4")
+    ),
+    urgent: v.boolean(),
+    quarantined: v.boolean(),
+    signalCode: v.string(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_groupKey", ["groupKey"])
+    .index("by_receivedAt", ["receivedAt"])
+    .index("by_firstSeenAt", ["firstSeenAt"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — hashes of checked non-support messages so unrelated mail
+   * is not detail-fetched on every poll. Stores no sender/subject/body.
+   */
+  supportInboxIgnoredEmails: defineTable({
+    emailIdHash: v.string(),
+    firstSeenAt: v.number(),
+    retainUntil: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_emailIdHash", ["emailIdHash"])
+    .index("by_retainUntil", ["retainUntil"]),
+
+  /**
+   * Tech Queue #55 — atomic day-level claim/delivery ledger for gated daily
+   * Muse digest delivery (one row per UTC day; unique `key`).
+   */
+  supportInboxAlertRuns: defineTable({
+    key: v.string(),
+    kind: v.union(v.literal("muse_digest")),
+    status: v.union(
+      v.literal("claimed"),
+      v.literal("delivered"),
+      v.literal("undelivered")
+    ),
+    attempts: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    deliveredAt: v.optional(v.number()),
+    deliveryError: v.optional(v.string()),
+  })
+    .index("by_key", ["key"])
+    .index("by_createdAt", ["createdAt"]),
 
   /**
    * Operational alerts (W6). A row is written before the alert is delivered so

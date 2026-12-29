@@ -28,6 +28,10 @@ import {
   parseDateTimeLocalToUtcMillis,
 } from "@/lib/timezone";
 import { EmailPreviewTab } from "./email-preview-tab";
+import {
+  SESSION_CHANGE_CUTOFF_MESSAGE,
+  isSessionChangeCutoffPassed,
+} from "@/lib/neetocal/session-change-cutoff";
 
 export type SessionActionSession = {
   id: string;
@@ -77,6 +81,10 @@ function RescheduleSessionDialog({
   }, [open]);
 
   function handleReschedule() {
+    if (isSessionChangeCutoffPassed(session.scheduledAt, Date.now())) {
+      toast.error(SESSION_CHANGE_CUTOFF_MESSAGE);
+      return;
+    }
     const newScheduledAt = parseDateTimeLocalToUtcMillis(timeZone, newDateTime);
     if (newScheduledAt === null) {
       toast.error("Invalid date/time selected for the selected timezone");
@@ -126,7 +134,15 @@ function RescheduleSessionDialog({
         <Button variant="outline" onClick={() => onOpenChange(false)}>
           Cancel
         </Button>
-        <Button onClick={handleReschedule} disabled={isPending}>
+        <Button
+          onClick={handleReschedule}
+          disabled={isPending || isSessionChangeCutoffPassed(session.scheduledAt, Date.now())}
+          title={
+            isSessionChangeCutoffPassed(session.scheduledAt, Date.now())
+              ? SESSION_CHANGE_CUTOFF_MESSAGE
+              : undefined
+          }
+        >
           {isPending ? "Rescheduling..." : "Reschedule"}
         </Button>
       </DialogFooter>
@@ -179,6 +195,10 @@ function CancelSessionDialog({
   }, [open]);
 
   function handleCancel() {
+    if (isSessionChangeCutoffPassed(session.scheduledAt, Date.now())) {
+      toast.error(SESSION_CHANGE_CUTOFF_MESSAGE);
+      return;
+    }
     mutate(
       { sessionId: session.id, reason: reason.trim() || undefined },
       {
@@ -223,7 +243,16 @@ function CancelSessionDialog({
         <Button variant="outline" onClick={() => onOpenChange(false)}>
           Keep Session
         </Button>
-        <Button variant="destructive" onClick={handleCancel} disabled={isPending}>
+        <Button
+          variant="destructive"
+          onClick={handleCancel}
+          disabled={isPending || isSessionChangeCutoffPassed(session.scheduledAt, Date.now())}
+          title={
+            isSessionChangeCutoffPassed(session.scheduledAt, Date.now())
+              ? SESSION_CHANGE_CUTOFF_MESSAGE
+              : undefined
+          }
+        >
           {isPending ? "Canceling..." : "Cancel Session"}
         </Button>
       </DialogFooter>
@@ -360,6 +389,12 @@ export function SessionActions({
   const canReschedule = !allowedActions || allowedActions.includes("reschedule");
   const canCancel = !allowedActions || allowedActions.includes("cancel");
   const canNotes = !allowedActions || allowedActions.includes("notes");
+  // Display-only cutoff hint; server mutation/API remain authoritative and
+  // never trust client timestamps.
+  const isWithinCutoff = isSessionChangeCutoffPassed(
+    session.scheduledAt,
+    Date.now()
+  );
 
   return (
     <>
@@ -370,14 +405,16 @@ export function SessionActions({
             size="sm"
             onClick={() => setRescheduleOpen(true)}
             title={
-              isTimeZoneError
-                ? "Unable to load your timezone. Please refresh and try again."
-                : !hasValidTimeZone
-                  ? "Set your timezone in settings before rescheduling sessions."
-                  : "Reschedule"
+              isWithinCutoff
+                ? SESSION_CHANGE_CUTOFF_MESSAGE
+                : isTimeZoneError
+                  ? "Unable to load your timezone. Please refresh and try again."
+                  : !hasValidTimeZone
+                    ? "Set your timezone in settings before rescheduling sessions."
+                    : "Reschedule"
             }
             aria-label="Reschedule session"
-            disabled={!canLoadTimeZone}
+            disabled={!canLoadTimeZone || isWithinCutoff}
           >
             <Calendar className="h-4 w-4" />
           </Button>
@@ -387,8 +424,9 @@ export function SessionActions({
             variant="ghost"
             size="sm"
             onClick={() => setCancelOpen(true)}
-            title="Cancel"
+            title={isWithinCutoff ? SESSION_CHANGE_CUTOFF_MESSAGE : "Cancel"}
             aria-label="Cancel session"
+            disabled={isWithinCutoff}
           >
             <X className="h-4 w-4" />
           </Button>

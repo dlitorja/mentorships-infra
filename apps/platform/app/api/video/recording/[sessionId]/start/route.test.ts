@@ -4,6 +4,10 @@ import { POST } from "./route";
 import { patchDailyRoomProperties, DailyApiError } from "@/lib/daily";
 import { makeRequest } from "tests/unit/api-route-utils";
 
+vi.mock("@/lib/auth-helpers", () => ({
+  isActiveUser: async () => true,
+}));
+
 vi.mock("@clerk/nextjs/server", () => ({
   auth: vi.fn(),
 }));

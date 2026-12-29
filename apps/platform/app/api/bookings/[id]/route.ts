@@ -8,6 +8,7 @@ import { isUnauthorizedError, isForbiddenError } from "@/lib/errors";
 import { decryptInstructorRefreshToken } from "@/lib/crypto";
 import { fetchInstructorGoogleCredentials } from "@/lib/google-credentials";
 import { getGoogleCalendarClient } from "@/lib/google";
+import { shouldSendHuckleberryEmail } from "@/lib/neetocal/email-suppression";
 
 /**
  * DELETE /api/bookings/[id]
@@ -59,7 +60,10 @@ export async function DELETE(
         if (refreshToken) {
           const calendar = await getGoogleCalendarClient(refreshToken);
           const calendarId = booking.eventCalendarId || instructor.googleCalendarId || "primary";
-          await calendar.events.delete({ calendarId, eventId: booking.googleEventId, sendUpdates: "all" });
+          const sendUpdates = shouldSendHuckleberryEmail(booking.studentEmail)
+            ? "all"
+            : "none";
+          await calendar.events.delete({ calendarId, eventId: booking.googleEventId, sendUpdates });
         }
       } catch (err) {
         console.error("Failed to delete calendar event for booking:", booking._id, err);

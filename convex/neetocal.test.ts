@@ -9,8 +9,10 @@ const modules = import.meta.glob("./**/*.ts");
 function eventArgs(overrides: Partial<{
   providerEventId: string;
   bodyHash: string;
+  payloadFingerprint: string;
   type: string;
   bookingSid: string;
+  receivedAt: number;
 }> = {}) {
   return {
     providerEventId: "evt_1",
@@ -49,6 +51,79 @@ test("neetocal: dedupes by provider event id even when the body hash differs", a
   );
 
   expect(second).toMatchObject({ duplicate: true });
+});
+
+test("neetocal: dedupes reordered retry bodies by canonical payload fingerprint", async () => {
+  const t = convexTest(schema, modules);
+
+  const first = await t.mutation(
+    internal.neetocal.recordWebhookEvent,
+    eventArgs({
+      providerEventId: "evt_fp_a",
+      bodyHash: "raw_body_hash_a",
+      payloadFingerprint: "canonical_fp_1",
+    })
+  );
+  expect(first).toMatchObject({ duplicate: false, status: "received" });
+
+  const reorderedRetry = await t.mutation(
+    internal.neetocal.recordWebhookEvent,
+    eventArgs({
+      providerEventId: "evt_fp_b",
+      bodyHash: "raw_body_hash_b",
+      payloadFingerprint: "canonical_fp_1",
+    })
+  );
+  expect(reorderedRetry).toMatchObject({
+    duplicate: true,
+    id: first.id,
+    status: "received",
+  });
+
+  const differentPayload = await t.mutation(
+    internal.neetocal.recordWebhookEvent,
+    eventArgs({
+      providerEventId: "evt_fp_c",
+      bodyHash: "raw_body_hash_c",
+      payloadFingerprint: "canonical_fp_2",
+    })
+  );
+  expect(differentPayload).toMatchObject({ duplicate: false });
+  const rows = await t.run(async (ctx) =>
+    ctx.db.query("neetocalWebhookEvents").collect()
+  );
+  expect(rows).toHaveLength(2);
+  expect(rows[0]?.payloadFingerprint).toBe("canonical_fp_1");
+});
+
+test("neetocal: purge keeps canonical payload fingerprint dedupe after raw body is gone", async () => {
+  const t = convexTest(schema, modules);
+  const receivedAt = 1_700_000_000_000;
+  const first = await t.mutation(
+    internal.neetocal.recordWebhookEvent,
+    eventArgs({
+      providerEventId: "evt_purge_fp_a",
+      bodyHash: "raw_purge_fp_a",
+      payloadFingerprint: "canonical_fp_purge",
+      receivedAt,
+    })
+  );
+  const purge = await t.mutation(internal.neetocal.purgeExpiredRawPayloads, {
+    now: receivedAt + 31 * 24 * 60 * 60 * 1000,
+  });
+  expect(purge.purged).toBe(1);
+
+  const retry = await t.mutation(internal.neetocal.recordWebhookEvent, eventArgs({
+    providerEventId: "evt_purge_fp_b",
+    bodyHash: "raw_purge_fp_b",
+    payloadFingerprint: "canonical_fp_purge",
+    receivedAt,
+  }));
+  expect(retry).toMatchObject({
+    duplicate: true,
+    id: first.id,
+    status: "received",
+  });
 });
 
 test("neetocal: marks processed/quarantined and reports health", async () => {

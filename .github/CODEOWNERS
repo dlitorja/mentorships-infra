@@ -26,3 +26,7 @@
 # Merge policy and review-cost rules the gate implements.
 /AGENTS.md @dlitorja
 /docs/greptile-cost-policy.md @dlitorja
+
+# Tests/postinstall production-secret boundary (Step 148).
+/package.json @dlitorja
+/scripts/convex-codegen-or-skip.js @dlitorja

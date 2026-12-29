@@ -33,12 +33,13 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { getWorkspaceStorageB2Credentials } from "./b2WorkspaceCredentials";
+import { env } from "../_generated/server";
 
 const WORKSPACE_REGION = process.env.WORKSPACE_STORAGE_BUCKET_REGION || "us-east-005";
 const WORKSPACE_ENDPOINT =
   process.env.WORKSPACE_STORAGE_BUCKET_ENDPOINT ||
   `https://s3.${WORKSPACE_REGION}.backblazeb2.com`;
-const WORKSPACE_BUCKET = process.env.WORKSPACE_STORAGE_BUCKET_NAME || "mentorship-workspace-storage";
+const WORKSPACE_BUCKET = env.WORKSPACE_STORAGE_BUCKET_NAME || "mentorship-workspace-storage";
 
 const URL_EXPIRY_SECONDS = 3600;
 

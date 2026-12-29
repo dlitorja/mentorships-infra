@@ -1,9 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { POST } from "./route";
 import { makeRequest } from "tests/unit/api-route-utils";
 import { getAuthenticatedConvexClient } from "@/lib/convex";
 import { getGoogleCalendarClient } from "@/lib/google";
 import { tasks } from "@trigger.dev/sdk";
+import {
+  NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV,
+  NEETOCAL_EMAIL_SUPPRESSION_ENV,
+} from "@/lib/neetocal/email-suppression";
 
 vi.mock("@/lib/auth-helpers", () => ({
   requireAuth: vi.fn(() => "user_123"),
@@ -112,6 +116,8 @@ function makeBookingRequest(body: object = validBody) {
 describe("POST /api/bookings", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "");
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "");
     mockGetAuthenticatedConvexClient.mockResolvedValue(convexClient);
     mockGetGoogleCalendarClient.mockResolvedValue(calendarClient);
     convexClient.query.mockResolvedValue(instructor);
@@ -131,6 +137,10 @@ describe("POST /api/bookings", () => {
       data: { id: "google_event_1" },
     });
     mockTasksTrigger.mockResolvedValue({ ok: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("returns 401 when user is not authenticated", async () => {
@@ -225,11 +235,71 @@ describe("POST /api/bookings", () => {
     expect(mockTasksTrigger).not.toHaveBeenCalled();
   });
 
+  it("suppresses booking notification trigger and calendar invites when email fallback is enabled and recipients are not allowlisted", async () => {
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "true");
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "other@example.com");
+    const response = await POST(makeBookingRequest());
+    expect(response.status).toBe(200);
+    expect(mockTasksTrigger).not.toHaveBeenCalled();
+    expect(calendarClient.events.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendUpdates: "none",
+        requestBody: expect.not.objectContaining({
+          attendees: expect.anything(),
+        }),
+      })
+    );
+  });
+
+  it("triggers booking notifications only for allowlisted recipients when email fallback is enabled", async () => {
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "true");
+    vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "student@example.com");
+    const response = await POST(makeBookingRequest());
+    expect(response.status).toBe(200);
+    expect(mockTasksTrigger).toHaveBeenCalledWith(
+      "booking-notifications",
+      expect.objectContaining({
+        studentEmail: "student@example.com",
+        instructorEmail: null,
+      })
+    );
+    expect(calendarClient.events.insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sendUpdates: "all",
+        requestBody: expect.objectContaining({
+          attendees: [{ email: "student@example.com" }],
+        }),
+      })
+    );
+  });
+
   it("returns 502 when Google Calendar event creation fails", async () => {
     calendarClient.events.insert.mockResolvedValueOnce({ data: { id: null } });
     const response = await POST(makeBookingRequest());
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "Failed to create calendar event" });
+  });
+
+  it("returns 429 with Retry-After when createPending is rate limited", async () => {
+    const rateLimitError = Object.assign(new Error("Too Many Requests"), {
+      data: { code: "RATE_LIMITED", limit: "bookingCreateShort", retryAfter: 7 },
+    });
+    convexClient.mutation.mockImplementation((_api: unknown, args: unknown) => {
+      if (typeof args === "object" && args !== null && "instructorId" in args) {
+        return Promise.reject(rateLimitError);
+      }
+      return null;
+    });
+
+    const response = await POST(makeBookingRequest());
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("7");
+    expect(await response.json()).toEqual({
+      error: "Too Many Requests",
+      code: "RATE_LIMITED",
+      retryAfter: 7,
+    });
+    expect(calendarClient.events.insert).not.toHaveBeenCalled();
   });
 
   it("rolls back calendar event when confirm fails", async () => {

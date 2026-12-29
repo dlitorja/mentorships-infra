@@ -1,6 +1,7 @@
 import { task } from "@trigger.dev/sdk";
 import { sendEmail } from "../../packages/emails/src/send";
 import { buildBookingConfirmationEmail, buildInstructorNotificationEmail } from "../../packages/emails/src/booking";
+import { shouldSendHuckleberryEmail } from "../../apps/platform/lib/neetocal/email-suppression";
 
 type Payload = {
   studentEmail: string;
@@ -24,7 +25,7 @@ export const bookingNotifications = task({
   },
   run: async (payload: Payload) => {
     // Student email
-    if (payload.studentEmail) {
+    if (payload.studentEmail && shouldSendHuckleberryEmail(payload.studentEmail)) {
       const built = buildBookingConfirmationEmail(
         new Date(payload.scheduledAtUtc),
         payload.studentName,
@@ -35,7 +36,7 @@ export const bookingNotifications = task({
     }
 
     // Instructor email
-    if (payload.instructorEmail) {
+    if (payload.instructorEmail && shouldSendHuckleberryEmail(payload.instructorEmail)) {
       const built = buildInstructorNotificationEmail(
         new Date(payload.scheduledAtUtc),
         payload.instructorName || "Instructor",

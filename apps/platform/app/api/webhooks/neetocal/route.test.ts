@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { computeNeetoSignature } from "@/lib/neetocal/signature";
 import { __resetNeetoCalFlagCacheForTests } from "@/lib/neetocal/flags";
+import { computeNeetoCalPayloadFingerprint } from "@/lib/neetocal/webhookFingerprint";
 
 const mockConvexServerCall = vi.fn();
 
@@ -13,8 +14,13 @@ const { POST } = await import("./route");
 
 const SECRET = "whsec_test";
 const BODY = JSON.stringify({
-  event: "booking_confirmed",
-  data: { booking: { sid: "bk_123" } },
+  webhook: {
+    source: "neetoCal",
+    method: "create",
+    id: "booking-uuid-1",
+    sid: "sid_123",
+    hosts: ["instructor@example.test"],
+  },
 });
 
 function request(options: { signature?: string | null; body?: string } = {}) {
@@ -32,7 +38,26 @@ function request(options: { signature?: string | null; body?: string } = {}) {
   });
 }
 
-describe("POST /api/webhooks/neetocal (P1 scaffold)", () => {
+function processResult(
+  overrides: Partial<{
+    status: string;
+    processed: boolean;
+    quarantineReasonCode: string | null;
+  }> = {}
+) {
+  return {
+    updated: true,
+    id: "event_1",
+    status: "processed",
+    processed: true,
+    quarantineReasonCode: null,
+    error: null,
+    mappingSessionId: null,
+    ...overrides,
+  };
+}
+
+describe("POST /api/webhooks/neetocal (quarantine/mapping guardrails)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetNeetoCalFlagCacheForTests();
@@ -42,10 +67,14 @@ describe("POST /api/webhooks/neetocal (P1 scaffold)", () => {
     vi.stubEnv("NEETOCAL_WEBHOOK_SECRET", SECRET);
     vi.stubEnv("NEXT_PUBLIC_POSTHOG_KEY", "");
     vi.stubEnv("NEXT_PUBLIC_POSTHOG_HOST", "");
-    mockConvexServerCall.mockResolvedValue({
-      duplicate: false,
-      id: "event_1",
-      status: "received",
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        return processResult();
+      }
+      return { updated: true };
     });
   });
 
@@ -70,26 +99,36 @@ describe("POST /api/webhooks/neetocal (P1 scaffold)", () => {
     expect(mockConvexServerCall).not.toHaveBeenCalled();
   });
 
-  it("records a valid delivery and marks it processed", async () => {
+  it("records a valid wrapper delivery and runs the guardrail processor", async () => {
     const response = await POST(request());
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ ok: true, processed: true });
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      processed: true,
+      status: "processed",
+    });
 
     expect(mockConvexServerCall).toHaveBeenNthCalledWith(
       1,
       "/neetocal/webhook-events/record",
       expect.objectContaining({
-        type: "booking_confirmed",
-        bookingSid: "bk_123",
+        type: "create",
+        bookingSid: "sid_123",
         signatureValid: true,
         rawPayload: BODY,
       })
     );
+    const recordArgs = mockConvexServerCall.mock.calls[0][1] as Record<string, unknown>;
+    expect(recordArgs.providerEventId).toBeUndefined();
+    expect(recordArgs.payloadFingerprint).toBe(
+      computeNeetoCalPayloadFingerprint(JSON.parse(BODY))
+    );
     expect(mockConvexServerCall).toHaveBeenNthCalledWith(
       2,
-      "/neetocal/webhook-events/mark",
-      { id: "event_1", status: "processed" }
+      "/neetocal/webhook-events/process",
+      { id: "event_1" }
     );
+    expect(mockConvexServerCall).toHaveBeenCalledTimes(2);
   });
 
   it("classifies the captured NeetoCal webhook wrapper shape", async () => {
@@ -150,17 +189,220 @@ describe("POST /api/webhooks/neetocal (P1 scaffold)", () => {
     }
   });
 
-  it("acknowledges a duplicate without re-marking it", async () => {
+  it("never falls back to the shared booking UUID or root fields when wrapper sid is missing", async () => {
+    const body = JSON.stringify({
+      id: "root-event-id-ignored",
+      booking_id: "root-booking-id-ignored",
+      webhook: {
+        source: "neetoCal",
+        method: "create",
+        id: "booking-uuid-only",
+        hosts: ["instructor@example.test"],
+      },
+    });
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        return processResult({
+          status: "quarantined",
+          processed: false,
+          quarantineReasonCode: "missing_correlation",
+        });
+      }
+      return { updated: true };
+    });
+
+    const response = await POST(request({ body }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      processed: false,
+      status: "quarantined",
+      quarantineReasonCode: "missing_correlation",
+    });
+    const recordArgs = mockConvexServerCall.mock.calls[0][1] as Record<string, unknown>;
+    expect(recordArgs.bookingSid).toBeUndefined();
+    expect(recordArgs.providerEventId).toBeUndefined();
+  });
+
+  it("returns a sanitized quarantine result without raw payload or PII", async () => {
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        return processResult({
+          status: "quarantined",
+          processed: false,
+          quarantineReasonCode: "unknown_booking_sid",
+        });
+      }
+      return { updated: true };
+    });
+
+    const response = await POST(request());
+    expect(response.status).toBe(200);
+    const json = await response.json();
+    expect(json).toMatchObject({
+      ok: true,
+      processed: false,
+      status: "quarantined",
+      quarantineReasonCode: "unknown_booking_sid",
+    });
+    const serialized = JSON.stringify(json);
+    expect(serialized).not.toContain("sid_123");
+    expect(serialized).not.toContain("instructor@example.test");
+    expect(serialized).not.toContain("booking-uuid-1");
+    expect(serialized).not.toContain("rawPayload");
+  });
+
+  it("acknowledges a duplicate without running the processor", async () => {
     mockConvexServerCall.mockResolvedValueOnce({
       duplicate: true,
       id: "event_1",
-      status: "processed",
+      status: "quarantined",
     });
 
     const response = await POST(request());
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ duplicate: true, id: "event_1" });
     expect(mockConvexServerCall).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the same canonical payload fingerprint for reordered JSON retry bodies", async () => {
+    const reorderedBody = JSON.stringify({
+      webhook: {
+        hosts: ["instructor@example.test"],
+        sid: "sid_123",
+        id: "booking-uuid-1",
+        method: "create",
+        source: "neetoCal",
+      },
+    });
+    const first = await POST(request());
+    expect(first.status).toBe(200);
+    mockConvexServerCall.mockClear();
+    const second = await POST(request({ body: reorderedBody }));
+    expect(second.status).toBe(200);
+    const firstFingerprint = (
+      mockConvexServerCall.mock.calls[0][1] as Record<string, unknown>
+    ).payloadFingerprint;
+    expect(firstFingerprint).toBe(
+      computeNeetoCalPayloadFingerprint(JSON.parse(BODY))
+    );
+    expect(firstFingerprint).toBe(
+      computeNeetoCalPayloadFingerprint(JSON.parse(reorderedBody))
+    );
+  });
+
+  it("marks process failures failed with a sanitized reason and no raw error", async () => {
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        throw new Error("synthetic failure containing student@example.test");
+      }
+      if (path === "/neetocal/webhook-events/fail") {
+        return { updated: true };
+      }
+      throw new Error("unexpected path");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await POST(request());
+      expect(response.status).toBe(200);
+      const json = await response.json();
+      expect(json).toMatchObject({
+        ok: true,
+        processed: false,
+        status: "failed",
+        quarantineReasonCode: "internal_error",
+      });
+      expect(JSON.stringify(json)).not.toContain("student@example.test");
+      expect(mockConvexServerCall).toHaveBeenNthCalledWith(
+        3,
+        "/neetocal/webhook-events/fail",
+        { id: "event_1" }
+      );
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      expect(logged).not.toContain("student@example.test");
+      expect(logged).not.toContain("sid_123");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("does not claim failed when conditional fail leaves a committed row untouched", async () => {
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        throw new Error("response lost after commit");
+      }
+      if (path === "/neetocal/webhook-events/fail") {
+        return { updated: false };
+      }
+      throw new Error("unexpected path");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await POST(request());
+      expect(response.status).toBe(200);
+      const json = await response.json();
+      expect(json).toMatchObject({
+        ok: true,
+        processed: false,
+        status: "unconfirmed",
+      });
+      expect(json).not.toHaveProperty("quarantineReasonCode");
+      expect(mockConvexServerCall).toHaveBeenNthCalledWith(
+        3,
+        "/neetocal/webhook-events/fail",
+        { id: "event_1" }
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("rejects malformed process responses through zod and fails conditionally", async () => {
+    mockConvexServerCall.mockImplementation(async (path: unknown) => {
+      if (path === "/neetocal/webhook-events/record") {
+        return { duplicate: false, id: "event_1", status: "received" };
+      }
+      if (path === "/neetocal/webhook-events/process") {
+        return { unexpected: "shape" };
+      }
+      if (path === "/neetocal/webhook-events/fail") {
+        return { updated: true };
+      }
+      throw new Error("unexpected path");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const response = await POST(request());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        ok: true,
+        processed: false,
+        status: "failed",
+        quarantineReasonCode: "internal_error",
+      });
+      expect(mockConvexServerCall).toHaveBeenNthCalledWith(
+        3,
+        "/neetocal/webhook-events/fail",
+        { id: "event_1" }
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it("returns 5xx when the ledger write fails so the vendor retries", async () => {

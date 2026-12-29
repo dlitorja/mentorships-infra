@@ -10,6 +10,18 @@ const modules = import.meta.glob("./**/*.ts");
 
 async function seedWorkspacePair(t: ReturnType<typeof convexTest>) {
   return await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "user_student_sessions",
+      clerkId: "user_student_sessions",
+      email: "student@example.com",
+      role: "student",
+    });
+    await ctx.db.insert("users", {
+      userId: "user_instructor_sessions",
+      clerkId: "user_instructor_sessions",
+      email: "instructor@example.com",
+      role: "instructor",
+    });
     const instructorId = await ctx.db.insert("instructors", {
       userId: "user_instructor_sessions",
       email: "instructor@example.com",

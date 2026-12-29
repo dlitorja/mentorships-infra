@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  NEETOCAL_LINK_SETTING_DEFAULTS,
   mapBlockedRangesToOverrides,
   mapInstructorToAvailabilityPayload,
   mapSchedulingSettingsToLinkSettings,
@@ -79,30 +80,51 @@ describe("mapBlockedRangesToOverrides", () => {
 });
 
 describe("mapSchedulingSettingsToLinkSettings", () => {
-  it("maps buffer, lead time, and advance window", () => {
-    expect(
-      mapSchedulingSettingsToLinkSettings({
-        bufferMinutesBetweenSessions: 15,
-        minBookingLeadMinutes: 240,
-        maxBookingAdvanceDays: 60,
-      })
-    ).toEqual({
+  it("maps buffer, lead time, duration, and advance window with vendor defaults", () => {
+    expect(NEETOCAL_LINK_SETTING_DEFAULTS).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+      duration: 60,
       after_buffer_time: 15,
+      lead_time: 1440,
+      is_lead_time_in_business_days: false,
+      schedulable_range_type: "number_of_days_into_the_future",
+      number_of_schedulable_days_into_the_future: 30,
+    });
+    const payload = mapSchedulingSettingsToLinkSettings({
+      duration: 45,
+      bufferMinutesBetweenSessions: 20,
+      minBookingLeadMinutes: 240,
+      maxBookingAdvanceDays: 60,
+    });
+    expect(payload).toEqual({
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+      duration: 45,
+      after_buffer_time: 20,
       lead_time: 240,
       is_lead_time_in_business_days: false,
       schedulable_range_type: "number_of_days_into_the_future",
       number_of_schedulable_days_into_the_future: 60,
     });
+    // API docs (2026-12-22) support cutoff fields on PATCH /meetings/{sid};
+    // link settings include 720-minute cutoff fields by default.
+    expect(payload.cancellation_lead_time).toBe(720);
+    expect(payload.rescheduling_lead_time).toBe(720);
   });
 
-  it("omits unset or invalid values instead of guessing", () => {
+  it("uses vendor defaults for unset or invalid values", () => {
+    expect(mapSchedulingSettingsToLinkSettings({})).toEqual(
+      NEETOCAL_LINK_SETTING_DEFAULTS
+    );
     expect(
       mapSchedulingSettingsToLinkSettings({
+        duration: 0,
         bufferMinutesBetweenSessions: -1,
         minBookingLeadMinutes: null,
         maxBookingAdvanceDays: 0,
       })
-    ).toEqual({});
+    ).toEqual(NEETOCAL_LINK_SETTING_DEFAULTS);
   });
 });
 

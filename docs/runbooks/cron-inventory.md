@@ -1,6 +1,6 @@
 # Cron inventory
 
-Snapshot 2026-12-14. Baseline from the Inngest org (`dlitorja`, Hobby 50K cap):
+Snapshot 2026-12-14 (updated 2026-12-18). Baseline from the Inngest org (`dlitorja`, Hobby 50K cap):
 4,598 executions Dec 1–5 (9.2% of the monthly cap); ~95% came from two crons.
 The goal is to keep only what the platform needs.
 
@@ -9,6 +9,7 @@ The goal is to keep only what the platform needs.
 | Job | From | To | Why |
 | --- | --- | --- | --- |
 | `kajabi-inbox-sync` (Inngest) | every 5 min | every 30 min | The inbox path ends in an admin approve click, so 30-min latency is invisible. Saves ~7.2K executions/month. |
+| `kajabi-inbox-sync` (Inngest follow-up, 2026-12-18) | every 30 min | **hourly** + per-candidate work folded into the page step | Admin approval makes hourly latency invisible; page-step folding stops paying one Inngest step per historical purchase email on every poll. See Tech Queue #58. |
 | `ops-stuck-fulfilment` (Inngest) | every 10 min | **removed** — Convex replacement is live | Removes ~4.3K Inngest executions/month. The 24h shadow passed; the function and its registration are deleted. |
 | `unlinked-buyers-digest` (new, W5b) | daily (Convex) | gated `UNLINKED_BUYERS_DIGEST_ENABLED` | Count-only Discord nudge for buyers whose packs are still under `email:<address>`. The Admin panel is the list; no addresses go to Discord. |
 | `send-access-review-notices` (W1c) | 15 min (Convex) | sender config in **Convex** env | One notice per past-review pack. Inert without `RESEND_API_KEY` + `EMAIL_FROM_TRANSACTIONAL`/`EMAIL_FROM`; raises `email.access_review.config` once/day and `/api/health/email` reports the config (503 on drift). |
@@ -24,7 +25,7 @@ Check `convex/crons.ts`; the Convex scanner is `convex/opsAlerts.ts:runStuckFulf
 
 | Cron | Interval | Purpose | Recommendation |
 | --- | --- | --- | --- |
-| `kajabi-inbox-sync` | 30 min | Poll Resend for Kajabi purchase emails; admin approves. Reads `RESEND_RECEIVING_API_KEY` from the **Vercel** server env (the Inngest function runs there), not the Convex env; Resend has no read-only receiving scope, so it is a Full-access key. | Keep (slowed) |
+| `kajabi-inbox-sync` | hourly | Poll Resend for Kajabi purchase emails; admin approves. Pages of 100 each list and process their candidates in one step, so executions scale with pages rather than historical candidates. Reads `RESEND_RECEIVING_API_KEY` from the **Vercel** server env (the Inngest function runs there), not the Convex env; Resend has no read-only receiving scope, so it is a Full-access key. | Keep (slowed + page-step folded) |
 | `onboarding-follow-ups` | hourly at :15 | 48h/5d student nudges, 7d admin check-in, 3d instructor review | Keep |
 | `onboarding-questionnaire-reminders` | hourly | Reminder for an unsubmitted questionnaire, including students with no submission row | Keep |
 | `admin-onboarding-stale-digest` | daily 09:00 | Stale invite digest | Keep |

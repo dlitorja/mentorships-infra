@@ -77,6 +77,157 @@ describe("recording-health digest content builders", () => {
     );
   });
 
+  it("surfaces every failure and failure group without hiding results when ffmpeg reasons are verbose", () => {
+    const noisyFfmpegReason =
+      "video analysis failed: ffmpeg failed: [info] Input #0, mov,mp4,m4a,3gp,3g2,mj2, from '/tmp/recording-health-synthetic/recording.mp4': [info] Metadata: [info] major_brand: iso6 [info] Duration: 00:57:44.47, start: 0.000000, bitrate: 4682 kb/s [info] Stream #0:0: Video: h264, yuv420p, 1920x1080, 30 fps";
+    const results = [
+      ...Array.from({ length: 10 }, (_, index) => ({
+        sessionIdRef: `sha256:${(0xa000 + index).toString(16).padStart(16, "0")}`,
+        recordingKeyHash: `sha256:${(0xb000 + index).toString(16).padStart(64, "0")}`,
+        status: "fail" as const,
+        checks: [
+          {
+            id: "video_black",
+            outcome: "fail" as const,
+            reason: noisyFfmpegReason,
+          },
+          {
+            id: "video_frozen",
+            outcome: "fail" as const,
+            reason: noisyFfmpegReason,
+          },
+        ],
+      })),
+      ...Array.from({ length: 3 }, (_, index) => ({
+        sessionIdRef: `sha256:${(0xc000 + index).toString(16).padStart(16, "0")}`,
+        recordingKeyHash: `sha256:${(0xd000 + index).toString(16).padStart(64, "0")}`,
+        status: "fail" as const,
+        checks: [
+          {
+            id: "audio_silence",
+            outcome: "fail" as const,
+            reason: "max volume -91 dB is at/below -60 dB (silent audio)",
+          },
+        ],
+      })),
+      ...Array.from({ length: 2 }, (_, index) => ({
+        sessionIdRef: `sha256:${(0xe000 + index).toString(16).padStart(16, "0")}`,
+        recordingKeyHash: `sha256:${(0xf000 + index).toString(16).padStart(64, "0")}`,
+        status: "fail" as const,
+        checks: [
+          {
+            id: "task_execution",
+            outcome: "fail" as const,
+            reason: "Cannot read properties of undefined (reading '_LoggerAPI')",
+          },
+        ],
+      })),
+    ];
+
+    const content = buildRecordingHealthDigestMessage({
+      day: "2026-12-29",
+      windowStart: NOW - 24 * HOUR,
+      windowEnd: NOW,
+      shadowStartedAt: NOW,
+      shadowComplete: false,
+      discordHardFailuresAllowed: false,
+      deployment: DEPLOYMENT,
+      results,
+    });
+
+    expect(content.length).toBeLessThanOrEqual(
+      RECORDING_HEALTH_DIGEST_MAX_CHARS
+    );
+    expect(content).toContain("Results: 15 total · 0 pass · 0 warn · 15 fail");
+    expect(content).toContain("video_black+video_frozen ×10");
+    expect(content).toContain("audio_silence ×3");
+    expect(content).toContain("task_execution ×2");
+    expect(content).toContain("Hard failures (15):");
+    expect(content).not.toContain("more failure result(s) not listed");
+    for (const result of results) {
+      expect(content).toContain(result.sessionIdRef);
+    }
+  });
+
+  it("keeps truthful omission counts when failure group summaries alone exceed the limit", () => {
+    const results = Array.from({ length: 30 }, (_, index) => ({
+      sessionIdRef: `sha256:${(0x1000 + index).toString(16).padStart(16, "0")}`,
+      recordingKeyHash: `sha256:${(0x2000 + index).toString(16).padStart(64, "0")}`,
+      status: "fail" as const,
+      checks: [
+        {
+          id: `unique_check_${String(index).padStart(2, "0")}`,
+          outcome: "fail" as const,
+          reason: `synthetic multi-check failure ${index} ${"detail ".repeat(12)}`,
+        },
+        {
+          id: "video_black",
+          outcome: "fail" as const,
+          reason: `synthetic video failure ${index} ${"ffmpeg-info ".repeat(12)}`,
+        },
+      ],
+    }));
+
+    const content = buildRecordingHealthDigestMessage({
+      day: "2026-12-29",
+      windowStart: NOW - 24 * HOUR,
+      windowEnd: NOW,
+      shadowStartedAt: NOW - HOUR,
+      shadowComplete: false,
+      discordHardFailuresAllowed: false,
+      deployment: DEPLOYMENT,
+      results,
+    });
+
+    expect(content.length).toBeLessThanOrEqual(
+      RECORDING_HEALTH_DIGEST_MAX_CHARS
+    );
+    expect(content).toContain("Results: 30 total · 0 pass · 0 warn · 30 fail");
+    expect(content).toMatch(
+      /\+[1-9][0-9]* more failure (group|result)\(s\) not listed/
+    );
+    expect(content).toContain("no recordings hidden/removed");
+    expect(content).toContain("synthetic.example");
+    expect(content).not.toMatch(/…$/);
+  });
+
+  it("keeps warning group names and omission counts when warning-only summaries exceed the limit", () => {
+    const results = Array.from({ length: 30 }, (_, index) => ({
+      sessionIdRef: `sha256:${(0x3000 + index).toString(16).padStart(16, "0")}`,
+      recordingKeyHash: `sha256:${(0x4000 + index).toString(16).padStart(64, "0")}`,
+      status: "warn" as const,
+      checks: [
+        {
+          id: `warning_check_${String(index).padStart(2, "0")}`,
+          outcome: "warn" as const,
+          reason: `synthetic warning detail ${index} ${"noise ".repeat(20)}`,
+        },
+      ],
+    }));
+
+    const content = buildRecordingHealthDigestMessage({
+      day: "2026-12-29",
+      windowStart: NOW - 24 * HOUR,
+      windowEnd: NOW,
+      shadowStartedAt: NOW - HOUR,
+      shadowComplete: false,
+      discordHardFailuresAllowed: false,
+      deployment: DEPLOYMENT,
+      results,
+    });
+
+    expect(content.length).toBeLessThanOrEqual(
+      RECORDING_HEALTH_DIGEST_MAX_CHARS
+    );
+    expect(content).toContain("Results: 30 total · 0 pass · 30 warn · 0 fail");
+    expect(content).toContain("warning_check_00");
+    expect(content).toMatch(
+      /\+[1-9][0-9]* more warning (group|result)\(s\) not listed/
+    );
+    expect(content).toContain("no recordings hidden/removed");
+    expect(content).not.toMatch(/…$/);
+  });
+
   it("labels completed shadow and truncates safely at 1900 chars", () => {
     const results = Array.from({ length: 80 }, (_, index) => ({
       sessionIdRef: `sha256:${String(index).padStart(16, "0")}`,
@@ -316,6 +467,32 @@ describe("recording-health sanitizer and failure signatures", () => {
         },
       ],
     };
+    const videoTimeout = {
+      checks: [
+        {
+          id: "video_black",
+          outcome: "fail" as const,
+          reason:
+            "video analysis failed: /usr/bin/ffmpeg timed out after 2400000ms",
+        },
+        {
+          id: "video_frozen",
+          outcome: "fail" as const,
+          reason:
+            "video analysis failed: /usr/bin/ffmpeg timed out after 2400000ms",
+        },
+      ],
+    };
+    const corruptVideo = {
+      checks: [
+        {
+          id: "video_black",
+          outcome: "fail" as const,
+          reason:
+            "video analysis failed: ffmpeg failed: [error] Error while decoding stream #0:0: Invalid data found when processing input",
+        },
+      ],
+    };
     expect(isRecordingHealthInfrastructureFailure(infra)).toBe(true);
     expect(triggerIsInfrastructureFailure(infra)).toBe(true);
     expect(isRecordingHealthInfrastructureFailure(content)).toBe(false);
@@ -324,6 +501,10 @@ describe("recording-health sanitizer and failure signatures", () => {
     expect(triggerIsInfrastructureFailure(corruptMedia)).toBe(false);
     expect(isRecordingHealthInfrastructureFailure(toolTimeout)).toBe(true);
     expect(triggerIsInfrastructureFailure(toolTimeout)).toBe(true);
+    expect(isRecordingHealthInfrastructureFailure(videoTimeout)).toBe(true);
+    expect(triggerIsInfrastructureFailure(videoTimeout)).toBe(true);
+    expect(isRecordingHealthInfrastructureFailure(corruptVideo)).toBe(false);
+    expect(triggerIsInfrastructureFailure(corruptVideo)).toBe(false);
     expect(
       failureSignatureForRecordingHealth({
         checks: [

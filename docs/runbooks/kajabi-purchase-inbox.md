@@ -8,7 +8,7 @@
 
 1. `support@huckleberry.art` is a recipient on each Kajabi offer.
 2. The Google Group forwards `support@` to the Resend Inbox receiving address.
-3. `kajabi-inbox-sync` polls Resend every 5 minutes (and on the **Sync now**
+3. `kajabi-inbox-sync` polls Resend hourly (and on the **Sync now**
    button), parses confirmations, and inserts a `pending` row in
    `kajabiPurchaseInbox`.
 4. An admin reviews `/admin/kajabi-purchases`, adjusts instructor, sessions,

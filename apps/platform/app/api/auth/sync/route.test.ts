@@ -180,3 +180,33 @@ describe("GET /api/auth/sync", () => {
     expect(convexMutationMock.mock.calls[0]?.[1]?.timeZone).toBeUndefined();
   });
 });
+
+describe("GET /api/auth/sync — deleted accounts", () => {
+  beforeEach(() => {
+    authMock.mockReset();
+    getTokenMock.mockReset();
+    clerkClientMock.mockReset();
+    getUserMock.mockReset();
+    updateUserMetadataMock.mockReset();
+    convexMutationMock.mockReset();
+    setAuthMock.mockReset();
+    authMock.mockResolvedValue({ userId: "user_deleted", getToken: getTokenMock });
+    getTokenMock.mockResolvedValue("convex-token");
+    clerkClientMock.mockResolvedValue({
+      users: { getUser: getUserMock, updateUserMetadata: updateUserMetadataMock },
+    });
+    setAuthMock.mockReturnValue(undefined);
+    getUserMock.mockResolvedValue(clerkUser({ role: "student" }));
+  });
+
+  it("returns 403 when syncUser refuses a deleted account instead of resurrecting it", async () => {
+    convexMutationMock.mockRejectedValue(
+      new Error("Account has been deleted and cannot be restored by sync")
+    );
+
+    const res = await GET();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatch(/deleted or inactive/i);
+    expect(updateUserMetadataMock).not.toHaveBeenCalled();
+  });
+});

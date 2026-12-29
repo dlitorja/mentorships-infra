@@ -1,4 +1,4 @@
-import { internalAction, internalMutation } from "./_generated/server";
+import { internalAction, internalMutation, env } from "./_generated/server";
 import type { ActionCtx, MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -262,11 +262,11 @@ async function alertMissingEmailConfig(
 export const sendAccessReviewNotices = internalAction({
   args: { now: v.optional(v.number()) },
   handler: async (ctx, args): Promise<SendResult> => {
-    const apiKey = process.env.RESEND_API_KEY;
+    const apiKey = env.RESEND_API_KEY;
     // `||`, not `??`: an empty preferred row must fall through to EMAIL_FROM,
     // matching the health route and the web sender resolution.
     const from =
-      process.env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM || null;
+      env.EMAIL_FROM_TRANSACTIONAL || process.env.EMAIL_FROM || null;
     if (!apiKey || !from) {
       await alertMissingEmailConfig(ctx, {
         resendConfigured: Boolean(apiKey),

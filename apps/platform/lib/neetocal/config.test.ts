@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getNeetoCalConfig, isNeetoCalSyncEnvEnabled } from "./config";
+import {
+  getNeetoCalConfig,
+  getNeetoCalTemplateCutoffConfig,
+  isNeetoCalSyncEnvEnabled,
+} from "./config";
 
 describe("NeetoCal config template id", () => {
   beforeEach(() => {
@@ -27,6 +31,16 @@ describe("NeetoCal config template id", () => {
 
   it("returns null when neither name is set", () => {
     expect(getNeetoCalConfig().templateId).toBeNull();
+    expect(getNeetoCalTemplateCutoffConfig()).toBeNull();
+  });
+
+  it("maps the configured template id to 12h template cutoff fields", () => {
+    vi.stubEnv("NEETOCAL_TEMPLATE", "template_alias");
+    expect(getNeetoCalTemplateCutoffConfig()).toEqual({
+      template_id: "template_alias",
+      cancellation_lead_time: 720,
+      rescheduling_lead_time: 720,
+    });
   });
 
   it("keeps the P1 outbound sync kill switch off unless explicitly true", () => {

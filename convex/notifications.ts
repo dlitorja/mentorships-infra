@@ -222,7 +222,7 @@ async function sendDmInternal(args: { discordUserId: string; content: string }):
 }
 
 function getResendClient(): { apiKey: string } | null {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = env.RESEND_API_KEY;
   if (!apiKey) return null;
   return { apiKey };
 }

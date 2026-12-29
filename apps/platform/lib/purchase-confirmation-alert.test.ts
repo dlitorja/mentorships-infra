@@ -43,6 +43,21 @@ describe("purchaseConfirmationFailureContext", () => {
     expect(safe).not.toContain("buyer@example.com");
   });
 
+  it("omits email-bearing purchaseId strings from sanitized alert context", () => {
+    const context = purchaseConfirmationFailureContext({
+      orderId: "orders_3",
+      provider: "stripe",
+      email: "buyer@example.com",
+      errorReason:
+        "purchaseId kajabi:purchase.created:off_test:tx_test:buyer@example.com failed",
+    });
+    const safe = sanitizeAlertContext(context);
+    expect(safe).not.toBeNull();
+    expect(safe).not.toContain("buyer@example.com");
+    expect(safe).toContain("[email]");
+    expect(safe).toContain("orders_3");
+  });
+
   it("preserves the PayPal provider and a skip reason", () => {
     const context = purchaseConfirmationFailureContext({
       orderId: "orders_2",

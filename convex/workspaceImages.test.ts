@@ -15,6 +15,12 @@ test("getWorkspaceImagesPaginated filters by uploader role", async () => {
   let studentImageId: string;
 
   await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: instructorUserId,
+      clerkId: instructorUserId,
+      email: "instructor@example.com",
+      role: "instructor",
+    });
     const instructor = await ctx.db.insert("instructors", {
       userId: instructorUserId,
       name: "Instructor",
