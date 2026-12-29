@@ -27,9 +27,7 @@ Live app projects (`mentorships-infra-platform`, `mentorships-infra-marketing`, 
   overrides project-level Ignored Build Step settings.
 
 The older `scripts/ignored-build-step.sh` script remains available for folder-based
-project-level builds:
-
-Configure per-project in Vercel → Settings → Build & Deployment → Ignored Build Step.
+project-level builds. Configure per-project in Vercel → Settings → Build & Deployment → Ignored Build Step.
 
 Use the `scripts/ignored-build-step.sh` script to skip builds when no relevant files changed:
 
