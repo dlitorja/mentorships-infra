@@ -442,12 +442,15 @@ export const supportInboxShadowPoll = inngest.createFunction(
         existingNewestSeenId
       );
       accumulatePage(pageSummary);
-      if (page === 0 && pageSummary.firstId) {
-        nextNewestSeenId = pageSummary.firstId;
-      }
       if (pageSummary.pageCapHit) {
+        // Do not advance the newest boundary past a page that was not fully
+        // processed. (With the current 25-row page / 50-detail caps page 0
+        // cannot hit the detail cap, but keep this invariant future-proof.)
         detailCapHit = true;
         break;
+      }
+      if (page === 0 && pageSummary.firstId) {
+        nextNewestSeenId = pageSummary.firstId;
       }
       if (pageSummary.boundaryReached) {
         freshComplete = true;
