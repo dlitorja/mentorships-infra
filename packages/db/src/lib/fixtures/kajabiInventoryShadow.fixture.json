@@ -1,0 +1,428 @@
+{
+  "fixture": {
+    "fixtureOnly": true,
+    "description": "Read-only Tech Queue #59 shadow fixture. Stored limits, platform spots and purchase events are SYNTHETIC samples; offer tokens/URLs come from repo SQL/docs and ADNkiMXF -> 2149759054 is the documented runbook crosswalk. Not live data.",
+    "sources": [
+      "docs/post-merge/huc-46-public-offer-inventory.md (15-row instructor_inventory cohort; lily-ghost documented stale)",
+      "packages/db/KAJABI_OFFER_MAPPINGS.sql (legacy public offer tokens)",
+      "apps/marketing/lib/instructors.ts (public checkout URL tokens)",
+      "docs/runbooks/email-first-kajabi-onboarding.md (documented offer 2149759054 for public offer ADNkiMXF)",
+      "packages/db/MARKETING_INVENTORY_SQL.sql (legacy placeholder mappings)"
+    ]
+  },
+  "instructors": [
+    {
+      "slug": "amanda-kiefer",
+      "storedLimit": 3,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/caWkx6z7/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "andrea-sipl",
+      "storedLimit": 2,
+      "platformSpots": 1,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/Z46Axcmq/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "ash-kirk",
+      "storedLimit": 4,
+      "platformSpots": 3,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/kNfA7gtX/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "cameron-nissen",
+      "storedLimit": 1,
+      "platformSpots": 1,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/xGKxSVJL/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "jeszika-le-vye",
+      "storedLimit": 2,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/2jdobcAD", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "jordan-jardine",
+      "storedLimit": 5,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/qbekGLEo/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "keven-mallqui",
+      "storedLimit": 4,
+      "platformSpots": 3,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/SZrKzyoT/checkout", "billingModel": "subscription" }
+      ]
+    },
+    {
+      "slug": "kim-myatt",
+      "storedLimit": 2,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/gfsm2Lxz", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "kimea-zizzari",
+      "storedLimit": 3,
+      "platformSpots": 1,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/nTDoD9XK/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "lily-ghost",
+      "storedLimit": 2,
+      "platformSpots": null,
+      "platformVisible": false
+    },
+    {
+      "slug": "malina-dowling",
+      "storedLimit": 2,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/rEA23xnk/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "neil-gray",
+      "storedLimit": 4,
+      "platformSpots": 1,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/ADNkiMXF/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "nino-vecia",
+      "storedLimit": 2,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/shmUAkoC/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "oliver-titley",
+      "storedLimit": 3,
+      "platformSpots": 2,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/iSLmoxMk/checkout", "billingModel": "one_time" }
+      ]
+    },
+    {
+      "slug": "rakasa",
+      "storedLimit": 5,
+      "platformSpots": 4,
+      "platformVisible": true,
+      "publicOfferLinks": [
+        { "mentorshipType": "one-on-one", "url": "https://home.huckleberry.art/offers/GgkFAbpC/checkout", "billingModel": "one_time" },
+        { "mentorshipType": "group", "url": "https://huckleberryart.kajabi.com/offers/REPLACE_ME?instructor=rakasa&type=group", "billingModel": "unknown" }
+      ]
+    }
+  ],
+  "crosswalks": [
+    {
+      "kajabiOfferId": "9000000001",
+      "publicOfferToken": "caWkx6z7",
+      "instructorSlug": "amanda-kiefer",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000002",
+      "publicOfferToken": "Z46Axcmq",
+      "instructorSlug": "andrea-sipl",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000003",
+      "publicOfferToken": "kNfA7gtX",
+      "instructorSlug": "ash-kirk",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000006",
+      "publicOfferToken": "qbekGLEo",
+      "instructorSlug": "jordan-jardine",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000007",
+      "publicOfferToken": "SZrKzyoT",
+      "instructorSlug": "keven-mallqui",
+      "mentorshipType": "one-on-one",
+      "billingModel": "subscription",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000008",
+      "publicOfferToken": "gfsm2Lxz",
+      "instructorSlug": "kim-myatt",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000009",
+      "publicOfferToken": "nTDoD9XK",
+      "instructorSlug": "kimea-zizzari",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000011",
+      "publicOfferToken": "rEA23xnk",
+      "instructorSlug": "malina-dowling",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "2149759054",
+      "publicOfferToken": "ADNkiMXF",
+      "instructorSlug": "neil-gray",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "documented",
+      "notes": "Documented in docs/runbooks/email-first-kajabi-onboarding.md as missing from kajabiOfferMappings."
+    },
+    {
+      "kajabiOfferId": "9000000013",
+      "publicOfferToken": "shmUAkoC",
+      "instructorSlug": "nino-vecia",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000014",
+      "publicOfferToken": "iSLmoxMk",
+      "instructorSlug": "oliver-titley",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000015",
+      "publicOfferToken": "AszD8huP",
+      "instructorSlug": "oliver-titley",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    },
+    {
+      "kajabiOfferId": "9000000016",
+      "publicOfferToken": "GgkFAbpC",
+      "instructorSlug": "rakasa",
+      "mentorshipType": "one-on-one",
+      "billingModel": "one_time",
+      "verification": "synthetic_fixture"
+    }
+  ],
+  "mappings": [
+    {
+      "rawOfferId": "caWkx6z7",
+      "instructorSlug": "amanda-kiefer",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/caWkx6z7/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "Z46Axcmq",
+      "instructorSlug": "andrea-sipl",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/Z46Axcmq/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "kNfA7gtX",
+      "instructorSlug": "ash-kirk",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/kNfA7gtX/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "ashlegacy1on1",
+      "instructorSlug": "ash-kirk",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/ashlegacy1on1/checkout",
+      "status": "legacy",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "xGKxSVJL",
+      "instructorSlug": "cameron-nissen",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/xGKxSVJL/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "qbekGLEo",
+      "instructorSlug": "jordan-jardine",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/qbekGLEo/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "jordan-1on1",
+      "instructorSlug": "jordan-jardine",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://huckleberryart.kajabi.com/offers/jordan-1on1",
+      "status": "legacy",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "SZrKzyoT",
+      "instructorSlug": "keven-mallqui",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/SZrKzyoT/checkout",
+      "status": "active",
+      "billingModel": "subscription",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "gfsm2Lxz",
+      "instructorSlug": "kim-myatt",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/gfsm2Lxz",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "nTDoD9XK",
+      "instructorSlug": "kimea-zizzari",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/nTDoD9XK/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "rEA23xnk",
+      "instructorSlug": "malina-dowling",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/rEA23xnk/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "ADNkiMXF",
+      "instructorSlug": "neil-gray",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/ADNkiMXF/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "NTLKLf3F",
+      "instructorSlug": "neil-gray",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/NTLKLf3F/checkout",
+      "status": "legacy",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "shmUAkoC",
+      "instructorSlug": "nino-vecia",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/shmUAkoC/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "AszD8huP",
+      "instructorSlug": "oliver-titley",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/AszD8huP/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "iSLmoxMk",
+      "instructorSlug": "oliver-titley",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/iSLmoxMk/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "GgkFAbpC",
+      "instructorSlug": "rakasa",
+      "mentorshipType": "one-on-one",
+      "kajabiOfferUrl": "https://home.huckleberry.art/offers/GgkFAbpC/checkout",
+      "status": "active",
+      "source": "legacy_sql"
+    },
+    {
+      "rawOfferId": "rakasa-group",
+      "instructorSlug": "rakasa",
+      "mentorshipType": "group",
+      "kajabiOfferUrl": "https://huckleberryart.kajabi.com/offers/REPLACE_ME?instructor=rakasa&type=group",
+      "status": "legacy",
+      "source": "legacy_sql"
+    }
+  ],
+  "purchases": [
+    { "transactionId": "fx-amanda-1", "offerRef": "caWkx6z7", "status": "paid", "quantity": 1, "eventType": "payment.succeeded" },
+    { "transactionId": "fx-andrea-1", "offerRef": "Z46Axcmq", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-ash-1", "offerRef": "kNfA7gtX", "status": "paid", "quantity": 1, "eventType": "payment.succeeded" },
+    { "transactionId": "fx-ash-unmatched", "offerRef": "unknown-ash-offer", "status": "paid", "quantity": 1, "eventType": "payment.succeeded" },
+    { "transactionId": "fx-cameron-1", "offerRef": "xGKxSVJL", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-jordan-1", "offerRef": "qbekGLEo", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-jordan-1", "offerRef": "qbekGLEo", "status": "paid", "quantity": 1, "eventType": "payment.succeeded" },
+    { "transactionId": "fx-jordan-2", "offerRef": "qbekGLEo", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-keven-1", "offerRef": "SZrKzyoT", "status": "paid", "quantity": 1, "eventType": "purchase.created", "subscriptionId": "sub_fx_keven_1", "isRenewal": false },
+    { "transactionId": "fx-keven-2", "offerRef": "SZrKzyoT", "status": "paid", "quantity": 1, "eventType": "payment.succeeded", "subscriptionId": "sub_fx_keven_1", "isRenewal": true },
+    { "transactionId": "fx-keven-3", "offerRef": "SZrKzyoT", "status": "paid", "quantity": 1, "eventType": "payment.succeeded", "subscriptionId": "sub_fx_keven_1", "isRenewal": true },
+    { "transactionId": "fx-kim-1", "offerRef": "gfsm2Lxz", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-kim-1", "offerRef": "gfsm2Lxz", "status": "refunded", "quantity": 1, "eventType": "refund.created" },
+    { "transactionId": "fx-kimea-1", "offerRef": "nTDoD9XK", "status": "paid", "quantity": 2, "eventType": "order.created" },
+    { "transactionId": "fx-malina-pending", "offerRef": "rEA23xnk", "status": "pending", "quantity": 1, "eventType": "order.created" },
+    { "transactionId": "fx-malina-failed", "offerRef": "rEA23xnk", "status": "failed", "quantity": 1, "eventType": "payment.failed" },
+    { "transactionId": "fx-malina-orphan-refund", "offerRef": "rEA23xnk", "status": "refunded", "quantity": 1, "eventType": "refund.created" },
+    { "transactionId": "fx-neil-1", "offerRef": "2149759054", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-neil-2", "offerRef": "ADNkiMXF", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-neil-3", "offerRef": "NTLKLf3F", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-nino-1", "offerRef": "shmUAkoC", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-nino-1", "offerRef": "shmUAkoC", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-oliver-1", "offerRef": "iSLmoxMk", "status": "paid", "quantity": 1, "eventType": "purchase.created" },
+    { "transactionId": "fx-rakasa-1", "offerRef": "GgkFAbpC", "status": "paid", "quantity": 1, "eventType": "purchase.created" }
+  ]
+}

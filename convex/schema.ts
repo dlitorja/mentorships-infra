@@ -1484,6 +1484,16 @@ export default defineSchema({
     .index("by_legacyId", ["legacyId"])
     .index("by_purchaseId", ["purchaseId"]),
 
+  // Transaction/payment identity aliases for hardened Kajabi webhook dedupe.
+  // Maps any observed transaction or payment alias to the canonical inventory
+  // purchaseId in O(1) via by_alias, avoiding history scans.
+  kajabiPurchaseAliases: defineTable({
+    alias: v.string(),
+    purchaseId: v.string(),
+    instructorSlug: v.string(),
+    createdAt: v.number(),
+  }).index("by_alias", ["alias"]),
+
   /**
    * Time-boxed inventory reservation created with the order, so two buyers
    * cannot both pay for the last seat.

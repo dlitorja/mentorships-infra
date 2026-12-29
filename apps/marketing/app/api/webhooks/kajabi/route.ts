@@ -5,6 +5,15 @@ import { z } from "zod";
 import { convexServerCall } from "@/lib/convex-server-call";
 import { reportError } from "@/lib/observability";
 import { getIp } from "@/lib/ratelimit";
+import {
+  buildHardenedKajabiPurchaseIdentity,
+  buildLegacyKajabiInventoryPurchaseIds,
+  getKajabiWebhookStagingConfig,
+  preflightKajabiWebhookStaging,
+  readProvidedKajabiWebhookSecret,
+  resolveKajabiWebhookDisposition,
+  type KajabiWebhookStagingConfig,
+} from "@/lib/kajabi-webhook-staging";
 
 const kajabiPayloadSchema = z.object({
   event: z.string(),
@@ -28,7 +37,6 @@ const kajabiPayloadSchema = z.object({
   }).optional(),
 });
 
-type KajabiPayload = z.infer<typeof kajabiPayloadSchema>;
 
 /** Recursively serializes `value` to JSON with object keys sorted
  * alphabetically at every depth. Produces a canonical form so
@@ -132,8 +140,42 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // If Kajabi support later confirms HMAC signing is available,
   // replace both controls with signature verification (see HUC-44,
   // which was canceled for the original premise).
+  const stagingConfig: KajabiWebhookStagingConfig =
+    getKajabiWebhookStagingConfig();
   try {
     const payload = await request.text();
+
+    if (stagingConfig.mode !== "off") {
+      const providedSecret = readProvidedKajabiWebhookSecret({
+        headerSecret: request.headers.get("x-kajabi-webhook-secret"),
+        querySecret: new URL(request.url).searchParams.get("secret"),
+      });
+      const preflight = preflightKajabiWebhookStaging({
+        config: stagingConfig,
+        rawBody: payload,
+        providedSecret,
+        signatureHeader: request.headers.get(stagingConfig.hmacHeader),
+        ip: getIp(request),
+        userAgent: request.headers.get("user-agent") ?? "",
+      });
+      if (!preflight.allowed) {
+        await reportError({
+          source: "webhooks/kajabi",
+          error: new Error("Kajabi webhook staging preflight rejected"),
+          message: `Kajabi webhook staging preflight rejected (${preflight.status})`,
+          level: "warn",
+          context: {
+            status: preflight.status,
+            flags: preflight.flags,
+            ip: getIp(request),
+          },
+        });
+        return NextResponse.json(
+          { error: preflight.reason },
+          { status: preflight.status },
+        );
+      }
+    }
 
     let parsedJson: unknown;
     try {
@@ -160,6 +202,29 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const event = parseResult.data;
+    if (stagingConfig.mode !== "off") {
+      const disposition = resolveKajabiWebhookDisposition({
+        mode: stagingConfig.mode,
+        eventName: event.event,
+      });
+      if (disposition.action === "shadow_only") {
+        return NextResponse.json(
+          {
+            received: true,
+            shadowOnly: true,
+            eventClass: disposition.eventClass,
+            message: `Shadow-only staging event ${event.event} accepted without writes`,
+          },
+          { status: 202 },
+        );
+      }
+      if (disposition.action === "ignored") {
+        return NextResponse.json({
+          received: true,
+          message: `Event type ${event.event} not processed`,
+        });
+      }
+    }
     const relevantEvents = ["purchase.created", "payment.succeeded", "order.created"];
 
     if (!relevantEvents.includes(event.event)) {
@@ -236,8 +301,33 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // distinct events produce distinct purchaseIds AND equivalent
     // JSON redeliveries (with whitespace/ordering differences) get
     // the same hash and dedupe correctly.
+    const canonicalPayload = canonicalJsonStringify(parsedJson);
     let purchaseId: string;
-    if (transactionId.length > 0) {
+    let purchaseAliases: string[] = [];
+    let legacyInventoryPurchaseIds: string[] = [];
+    if (stagingConfig.mode !== "off") {
+      // Hardened staging/enforce path: dedupe on transaction/payment identity
+      // independent of the event name so purchase.created + payment.succeeded
+      // for one payment cannot double-decrement inventory.
+      const hardenedIdentity = buildHardenedKajabiPurchaseIdentity({
+        eventName: event.event,
+        offerId,
+        transactionId: transactionId.length > 0 ? transactionId : null,
+        paymentTransactionId: event.payment_transaction?.id ?? null,
+        canonicalPayload,
+      });
+      purchaseId = hardenedIdentity.purchaseId;
+      purchaseAliases = hardenedIdentity.aliases;
+      // Bridge legacy event-name/email-bearing inventory keys atomically so
+      // switching off -> enforce cannot double-apply an existing purchase.
+      legacyInventoryPurchaseIds = buildLegacyKajabiInventoryPurchaseIds({
+        eventName: event.event,
+        offerId,
+        transactionId: transactionId.length > 0 ? transactionId : null,
+        memberEmail,
+        canonicalPayload,
+      }).filter((legacyId) => legacyId !== purchaseId);
+    } else if (transactionId.length > 0) {
       purchaseId = [
         "kajabi",
         event.event,
@@ -248,9 +338,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         .filter((part) => part !== "")
         .join(":");
     } else {
-      const canonical = canonicalJsonStringify(parsedJson);
       const hash = createHash("sha256");
-      hash.update(canonical);
+      hash.update(canonicalPayload);
       purchaseId = `kajabi:${event.event}:${offerId}:hash:${hash.digest("hex").slice(0, 32)}`;
     }
 
@@ -303,6 +392,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         changeType: "kajabi_purchase",
         source: purchaseId,
         purchaseId,
+        ...(purchaseAliases.length > 0
+          ? { purchaseAliases }
+          : {}),
+        ...(legacyInventoryPurchaseIds.length > 0
+          ? { legacyPurchaseIds: legacyInventoryPurchaseIds }
+          : {}),
       });
       alreadyApplied = result.alreadyApplied === true;
       newInventory = result.newValue ?? null;
