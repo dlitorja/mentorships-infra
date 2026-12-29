@@ -65,6 +65,25 @@ const ReceivedEmailDetailSchema = z.object({
   headers: z.unknown().optional(),
 });
 
+const SupportInboxShadowEnsureResponseSchema = z.object({
+  created: z.boolean(),
+  shadowStartedAt: z.number(),
+  lastReceivedAt: z.number(),
+  lastEmailIdHash: z.string(),
+  newestSeenId: z.string().nullable().optional(),
+  pollCursor: z.string().nullable().optional(),
+});
+
+const SupportInboxFilterUnseenResponseSchema = z.object({
+  unseen: z.array(z.string()),
+});
+
+const SupportInboxPollStateResponseSchema = z.object({
+  updated: z.boolean(),
+  newestSeenId: z.string().nullable(),
+  pollCursor: z.string().nullable(),
+});
+
 type SupportInboxIngestMessage = {
   emailIdHash: string;
   groupKey: string;
@@ -261,21 +280,14 @@ export const supportInboxShadowPoll = inngest.createFunction(
 
     const ensured = await step.run("ensure-shadow-state", async () => {
       // No clock/shadow override is sent; Convex persists server-side once.
-      return await convexServerCall<{
-        created: boolean;
-        shadowStartedAt: number;
-        newestSeenId?: string | null;
-        pollCursor?: string | null;
-      }>("/support-inbox/shadow/ensure", {});
+      const response = await convexServerCall<unknown>(
+        "/support-inbox/shadow/ensure",
+        {}
+      );
+      return SupportInboxShadowEnsureResponseSchema.parse(response);
     });
-    const existingNewestSeenId =
-      typeof ensured?.newestSeenId === "string" && ensured.newestSeenId
-        ? ensured.newestSeenId
-        : null;
-    const existingPollCursor =
-      typeof ensured?.pollCursor === "string" && ensured.pollCursor
-        ? ensured.pollCursor
-        : null;
+    const existingNewestSeenId = ensured.newestSeenId ?? null;
+    const existingPollCursor = ensured.pollCursor ?? null;
 
     const metadata: SupportInboxIngestMessage[] = [];
     let listed = 0;
@@ -337,11 +349,13 @@ export const supportInboxShadowPoll = inngest.createFunction(
         }
         const unseen = new Set<string>();
         if (hashes.length > 0) {
-          const filtered = await convexServerCall<{ unseen: string[] }>(
-            "/support-inbox/shadow/filter-unseen",
-            { emailIdHashes: Array.from(new Set(hashes)) }
+          const filtered = SupportInboxFilterUnseenResponseSchema.parse(
+            await convexServerCall<unknown>(
+              "/support-inbox/shadow/filter-unseen",
+              { emailIdHashes: Array.from(new Set(hashes)) }
+            )
           );
-          for (const hash of filtered.unseen ?? []) unseen.add(hash);
+          for (const hash of filtered.unseen) unseen.add(hash);
         }
 
         for (const summary of candidateRows) {
@@ -556,14 +570,14 @@ export const supportInboxShadowPoll = inngest.createFunction(
       nextPollCursor !== existingPollCursor
     ) {
       await step.run("save-poll-state", async () => {
-        return await convexServerCall<{
-          updated: boolean;
-          newestSeenId: string | null;
-          pollCursor: string | null;
-        }>("/support-inbox/shadow/poll-state", {
-          newestSeenId: nextNewestSeenId,
-          pollCursor: nextPollCursor,
-        });
+        const response = await convexServerCall<unknown>(
+          "/support-inbox/shadow/poll-state",
+          {
+            newestSeenId: nextNewestSeenId,
+            pollCursor: nextPollCursor,
+          }
+        );
+        return SupportInboxPollStateResponseSchema.parse(response);
       });
     }
 

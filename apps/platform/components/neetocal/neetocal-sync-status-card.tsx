@@ -35,7 +35,11 @@ function badgeVariant(
   }
 }
 
-function ReadinessIcon({ status }: { status: NeetoCalReadinessStatus }) {
+function ReadinessIcon({
+  status,
+}: {
+  status: NeetoCalReadinessStatus;
+}): React.JSX.Element {
   if (status === "pass") {
     return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />;
   }

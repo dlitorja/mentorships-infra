@@ -38,6 +38,12 @@ const convexClient = {
   mutation: vi.fn(),
 };
 
+type QueryArgs = {
+  id?: string;
+  userId?: string;
+  sessionId?: string;
+};
+
 const mockGetAuthenticatedConvexClient = vi.mocked(getAuthenticatedConvexClient);
 const mockTasksTrigger = vi.mocked(tasks.trigger);
 
@@ -74,7 +80,7 @@ describe("POST /api/sessions/[sessionId]/cancel", () => {
     vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ENV, "");
     vi.stubEnv(NEETOCAL_EMAIL_SUPPRESSION_ALLOWLIST_ENV, "");
     mockGetAuthenticatedConvexClient.mockResolvedValue(convexClient);
-    convexClient.query.mockImplementation((api: any, args: any) => {
+    convexClient.query.mockImplementation((_api: unknown, args: QueryArgs) => {
       if (args.id === "session_1") return session;
       if (args.userId === "user_123") return instructor;
       if (args.userId === "student_1") return studentUser;
@@ -98,7 +104,7 @@ describe("POST /api/sessions/[sessionId]/cancel", () => {
   });
 
   it("returns 403 when instructor does not own the session", async () => {
-    convexClient.query.mockImplementation((api: any, args: any) => {
+    convexClient.query.mockImplementation((_api: unknown, args: QueryArgs) => {
       if (args.id === "session_1") return { ...session, instructorId: "other_instructor" };
       if (args.userId === "user_123") return instructor;
       return studentUser;
