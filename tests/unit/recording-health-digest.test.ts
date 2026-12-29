@@ -149,6 +149,48 @@ describe("recording-health digest content builders", () => {
     }
   });
 
+  it("keeps truthful omission counts when failure group summaries alone exceed the limit", () => {
+    const results = Array.from({ length: 30 }, (_, index) => ({
+      sessionIdRef: `sha256:${(0x1000 + index).toString(16).padStart(16, "0")}`,
+      recordingKeyHash: `sha256:${(0x2000 + index).toString(16).padStart(64, "0")}`,
+      status: "fail" as const,
+      checks: [
+        {
+          id: `unique_check_${String(index).padStart(2, "0")}`,
+          outcome: "fail" as const,
+          reason: `synthetic multi-check failure ${index} ${"detail ".repeat(12)}`,
+        },
+        {
+          id: "video_black",
+          outcome: "fail" as const,
+          reason: `synthetic video failure ${index} ${"ffmpeg-info ".repeat(12)}`,
+        },
+      ],
+    }));
+
+    const content = buildRecordingHealthDigestMessage({
+      day: "2026-12-29",
+      windowStart: NOW - 24 * HOUR,
+      windowEnd: NOW,
+      shadowStartedAt: NOW - HOUR,
+      shadowComplete: false,
+      discordHardFailuresAllowed: false,
+      deployment: DEPLOYMENT,
+      results,
+    });
+
+    expect(content.length).toBeLessThanOrEqual(
+      RECORDING_HEALTH_DIGEST_MAX_CHARS
+    );
+    expect(content).toContain("Results: 30 total · 0 pass · 0 warn · 30 fail");
+    expect(content).toMatch(
+      /\+[1-9][0-9]* more failure (group|result)\(s\) not listed/
+    );
+    expect(content).toContain("no recordings hidden/removed");
+    expect(content).toContain("synthetic.example");
+    expect(content).not.toMatch(/…$/);
+  });
+
   it("labels completed shadow and truncates safely at 1900 chars", () => {
     const results = Array.from({ length: 80 }, (_, index) => ({
       sessionIdRef: `sha256:${String(index).padStart(16, "0")}`,

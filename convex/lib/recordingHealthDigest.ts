@@ -159,7 +159,10 @@ type DigestOutcomeGroup = {
   signature: string;
   count: number;
   summary: string;
+  shortSummary: string;
 };
+
+type DigestGroupLineMode = "full" | "short" | "count-only";
 
 function formatGroupSummary(
   checks: StoredRecordingHealthCheck[],
@@ -208,6 +211,7 @@ function groupOutcomeResults(
       signature,
       count: group.count,
       summary: formatGroupSummary(group.checks, 80),
+      shortSummary: formatGroupSummary(group.checks, 36),
     }))
     .sort(
       (a, b) =>
@@ -215,13 +219,21 @@ function groupOutcomeResults(
     );
 }
 
-function formatGroupLine(group: DigestOutcomeGroup): string {
+function formatGroupLine(
+  group: DigestOutcomeGroup,
+  mode: DigestGroupLineMode
+): string {
+  const signature = sanitizeRecordingHealthText(group.signature, 120);
+  if (mode === "count-only") {
+    return `- ${signature}${group.count > 1 ? ` ×${group.count}` : ""}`;
+  }
   const countLabel = group.count > 1 ? ` ×${group.count} (e.g.)` : "";
+  const source = mode === "short" ? group.shortSummary : group.summary;
   const duplicatePrefix = `${group.signature}: `;
-  const summary = group.summary.startsWith(duplicatePrefix)
-    ? group.summary.slice(duplicatePrefix.length)
-    : group.summary;
-  return `- ${group.signature}${countLabel}: ${summary}`;
+  const summary = source.startsWith(duplicatePrefix)
+    ? source.slice(duplicatePrefix.length)
+    : source;
+  return `- ${signature}${countLabel}: ${summary}`;
 }
 
 /**
@@ -298,98 +310,221 @@ export function buildRecordingHealthDigestMessage(
       )} ${keyHash} · ${signature}${outcome === "warn" ? " [digest-only]" : ""}`;
     });
 
-  const failureGroupLines = failureGroups.map(formatGroupLine);
-  const warningGroupLines = warningGroups.map(formatGroupLine);
   const failureDetailHeader = `Hard failures (${counts.fail}):`;
   const warningDetailHeader = `Warnings (digest-only) (${counts.warn}):`;
 
-  const assemble = (
-    compact: boolean,
-    failureLines: string[],
-    omittedFailures: number,
-    warningDetails: "all" | "summary-only"
-  ): string => {
+  const assemble = (options: {
+    compactResultLines: boolean;
+    failureGroupMode: DigestGroupLineMode;
+    omittedFailureGroups: number;
+    failureLines: string[];
+    omittedFailures: number;
+    warningGroupMode: DigestGroupLineMode;
+    omittedWarningGroups: number;
+    warningDetails: "all" | "summary-only";
+  }): string => {
     const lines: string[] = [...headerLines];
     if (failureGroups.length > 0) {
-      lines.push("Failure groups:", ...failureGroupLines);
+      const shownGroups = failureGroups.slice(
+        0,
+        failureGroups.length - options.omittedFailureGroups
+      );
+      lines.push(
+        "Failure groups:",
+        ...shownGroups.map((group): string =>
+          formatGroupLine(group, options.failureGroupMode)
+        )
+      );
+      if (options.omittedFailureGroups > 0) {
+        const omittedGroupResults = failureGroups
+          .slice(failureGroups.length - options.omittedFailureGroups)
+          .reduce((total, group): number => total + group.count, 0);
+        lines.push(
+          `- +${options.omittedFailureGroups} more failure group(s) not listed (${omittedGroupResults} failed result(s)); total ${counts.fail} failure(s) across ${failureGroups.length} group(s)`
+        );
+      }
     }
     lines.push(failureDetailHeader);
-    if (failureLines.length === 0) {
+    if (options.failureLines.length === 0) {
       lines.push("- none");
     } else {
-      lines.push(...failureLines);
+      lines.push(...options.failureLines);
     }
-    if (omittedFailures > 0) {
+    if (options.omittedFailures > 0) {
       lines.push(
-        `- +${omittedFailures} more failure result(s) not listed; failure groups above contain all signatures/counts`
+        `- +${options.omittedFailures} more failure result(s) not listed; total failure count is ${counts.fail} (full rows remain in recordingHealthResults)`
       );
     }
     if (warningGroups.length > 0) {
-      lines.push("Warning groups (digest-only):", ...warningGroupLines);
+      const shownWarningGroups = warningGroups.slice(
+        0,
+        warningGroups.length - options.omittedWarningGroups
+      );
+      lines.push(
+        "Warning groups (digest-only):",
+        ...shownWarningGroups.map((group): string =>
+          formatGroupLine(group, options.warningGroupMode)
+        )
+      );
+      if (options.omittedWarningGroups > 0) {
+        const omittedWarningResults = warningGroups
+          .slice(warningGroups.length - options.omittedWarningGroups)
+          .reduce((total, group): number => total + group.count, 0);
+        lines.push(
+          `- +${options.omittedWarningGroups} more warning group(s) not listed (${omittedWarningResults} warning result(s)); total ${counts.warn} warning(s) across ${warningGroups.length} group(s)`
+        );
+      }
     }
     lines.push(warningDetailHeader);
     if (warningResults.length === 0) {
       lines.push("- none");
-    } else if (warningDetails === "summary-only") {
-      lines.push("- see warning groups above");
+    } else if (options.warningDetails === "summary-only") {
+      lines.push(
+        `- see warning groups/counts above (${counts.warn} total); full rows remain in recordingHealthResults`
+      );
     } else {
-      lines.push(...buildResultLines(warningResults, "warn", compact));
+      lines.push(
+        ...buildResultLines(
+          warningResults,
+          "warn",
+          options.compactResultLines
+        )
+      );
     }
     lines.push(...footerLines);
     return lines.join("\n");
   };
 
-  const allFailureLinesFull = buildResultLines(
-    failureResults,
-    "fail",
-    false
-  );
-  const full = assemble(false, allFailureLinesFull, 0, "all");
-  if (full.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) return full;
-
+  const maxChars = RECORDING_HEALTH_DIGEST_MAX_CHARS;
+  const allFailureLinesFull = buildResultLines(failureResults, "fail", false);
   const allFailureLinesCompact = buildResultLines(
     failureResults,
     "fail",
     true
   );
-  const compact = assemble(true, allFailureLinesCompact, 0, "all");
-  if (compact.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) return compact;
-
-  const compactSummaryOnly = assemble(
-    true,
-    allFailureLinesCompact,
-    0,
-    "summary-only"
-  );
-  if (compactSummaryOnly.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) {
-    return compactSummaryOnly;
+  const attempts: Array<() => string> = [
+    () =>
+      assemble({
+        compactResultLines: false,
+        failureGroupMode: "full",
+        omittedFailureGroups: 0,
+        failureLines: allFailureLinesFull,
+        omittedFailures: 0,
+        warningGroupMode: "full",
+        omittedWarningGroups: 0,
+        warningDetails: "all",
+      }),
+    () =>
+      assemble({
+        compactResultLines: true,
+        failureGroupMode: "full",
+        omittedFailureGroups: 0,
+        failureLines: allFailureLinesCompact,
+        omittedFailures: 0,
+        warningGroupMode: "full",
+        omittedWarningGroups: 0,
+        warningDetails: "all",
+      }),
+    () =>
+      assemble({
+        compactResultLines: true,
+        failureGroupMode: "full",
+        omittedFailureGroups: 0,
+        failureLines: allFailureLinesCompact,
+        omittedFailures: 0,
+        warningGroupMode: "full",
+        omittedWarningGroups: 0,
+        warningDetails: "summary-only",
+      }),
+    () =>
+      assemble({
+        compactResultLines: true,
+        failureGroupMode: "short",
+        omittedFailureGroups: 0,
+        failureLines: allFailureLinesCompact,
+        omittedFailures: 0,
+        warningGroupMode: "short",
+        omittedWarningGroups: 0,
+        warningDetails: "summary-only",
+      }),
+  ];
+  for (const attempt of attempts) {
+    const candidate = attempt();
+    if (candidate.length <= maxChars) return candidate;
   }
 
-  const keptFailureLines: string[] = [];
-  for (let index = 0; index < allFailureLinesCompact.length; index += 1) {
-    const candidate = [...keptFailureLines, allFailureLinesCompact[index]];
-    const reportedOmitted = allFailureLinesCompact.length - candidate.length;
-    if (
-      assemble(true, candidate, reportedOmitted, "summary-only").length >
-      RECORDING_HEALTH_DIGEST_MAX_CHARS
+  // Shorter group examples still do not fit: drop per-recording lines while
+  // always reserving room for the explicit omitted-failure count.
+  for (
+    let kept = allFailureLinesCompact.length - 1;
+    kept >= 0;
+    kept -= 1
+  ) {
+    const candidate = assemble({
+      compactResultLines: true,
+      failureGroupMode: "short",
+      omittedFailureGroups: 0,
+      failureLines: allFailureLinesCompact.slice(0, kept),
+      omittedFailures: allFailureLinesCompact.length - kept,
+      warningGroupMode: "short",
+      omittedWarningGroups: 0,
+      warningDetails: "summary-only",
+    });
+    if (candidate.length <= maxChars) return candidate;
+  }
+
+  for (const failureGroupMode of [
+    "short",
+    "count-only",
+  ] as const satisfies readonly DigestGroupLineMode[]) {
+    const withCountOnly = assemble({
+      compactResultLines: true,
+      failureGroupMode,
+      omittedFailureGroups: 0,
+      failureLines: [],
+      omittedFailures: allFailureLinesCompact.length,
+      warningGroupMode: "short",
+      omittedWarningGroups: 0,
+      warningDetails: "summary-only",
+    });
+    if (withCountOnly.length <= maxChars) return withCountOnly;
+  }
+
+  // Group summaries alone exceed the limit: omit trailing group lines with a
+  // truthful count and keep the header totals/footer intact.
+  for (
+    let omittedFailureGroups = 1;
+    omittedFailureGroups <= failureGroups.length;
+    omittedFailureGroups += 1
+  ) {
+    for (
+      let omittedWarningGroups = 0;
+      omittedWarningGroups <= warningGroups.length;
+      omittedWarningGroups += 1
     ) {
-      break;
+      const candidate = assemble({
+        compactResultLines: true,
+        failureGroupMode: "count-only",
+        omittedFailureGroups,
+        failureLines: [],
+        omittedFailures: allFailureLinesCompact.length,
+        warningGroupMode: "count-only",
+        omittedWarningGroups,
+        warningDetails: "summary-only",
+      });
+      if (candidate.length <= maxChars) return candidate;
     }
-    keptFailureLines.push(allFailureLinesCompact[index]);
   }
-  const compactBounded = assemble(
-    true,
-    keptFailureLines,
-    allFailureLinesCompact.length - keptFailureLines.length,
-    "summary-only"
-  );
-  if (compactBounded.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) {
-    return compactBounded;
-  }
-  return `${compactBounded.slice(
-    0,
-    RECORDING_HEALTH_DIGEST_MAX_CHARS - 1
-  )}…`;
+  return assemble({
+    compactResultLines: true,
+    failureGroupMode: "count-only",
+    omittedFailureGroups: failureGroups.length,
+    failureLines: [],
+    omittedFailures: allFailureLinesCompact.length,
+    warningGroupMode: "count-only",
+    omittedWarningGroups: warningGroups.length,
+    warningDetails: "summary-only",
+  });
 }
 
 export function buildRecordingHealthHardFailureMessage(input: {
