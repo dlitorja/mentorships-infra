@@ -2800,3 +2800,52 @@ describe("public availability asOf cutoff", () => {
     ).toBe(false);
   });
 });
+
+describe("capacity adjustment oversold checks", () => {
+  it("uses adjusted remaining spots rather than raw sold vs storedLimit", (): void => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        events: [
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-plus-2",
+            capacityAdjustmentId: "adj-plus-2",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: 2,
+            adjustmentKind: "hold_release",
+            occurredAt: "2026-12-11T00:00:00Z",
+          },
+          ...[1, 2, 3, 4, 5].map((n) => ({
+            kind: "purchase" as const,
+            eventId: `adj-p-${n}`,
+            offerRef: "tokenAAA",
+            transactionId: `tx-adj-${n}`,
+            quantity: 1,
+            occurredAt: `2026-12-12T0${n}:00:00Z`,
+          })),
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "adj-p-3")).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_decrement",
+      soldAfter: 3,
+      remainingAfter: 1,
+    });
+    expect(outcomeFor(result, "adj-p-3").flags).not.toContain(
+      "oversold_beyond_limit",
+    );
+    expect(outcomeFor(result, "adj-p-4")).toMatchObject({
+      remainingAfter: 0,
+    });
+    expect(outcomeFor(result, "adj-p-5")).toMatchObject({
+      simulatedPlatformAction: "would_reject_insufficient",
+      soldAfter: 5,
+      remainingAfter: -1,
+    });
+    expect(outcomeFor(result, "adj-p-5").flags).toContain(
+      "oversold_beyond_limit",
+    );
+  });
+});

@@ -77,13 +77,20 @@ test("applyInventoryChange dedupes transaction and payment aliases stored togeth
 
   const state = await t.run(async (ctx) => {
     const logs = await ctx.db.query("inventoryChangeLog").collect();
+    const aliases = await ctx.db.query("kajabiPurchaseAliases").collect();
     const instructor = await ctx.db
       .query("instructors")
       .withIndex("by_slug", (q) => q.eq("slug", "instructor-a"))
       .first();
-    return { logs, inventory: instructor?.oneOnOneInventory };
+    return { logs, aliases, inventory: instructor?.oneOnOneInventory };
   });
   expect(state.logs).toHaveLength(2);
+  expect(state.aliases.map((row) => row.alias).sort()).toEqual([
+    "kajabi:pay:offer:pay-1",
+    "kajabi:pay:offer:pay-2",
+    "kajabi:txn:offer:tx-1",
+    "kajabi:txn:offer:tx-2",
+  ]);
   expect(state.inventory).toBe(3);
 });
 

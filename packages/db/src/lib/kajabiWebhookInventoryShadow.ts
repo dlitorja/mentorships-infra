@@ -1165,10 +1165,7 @@ function applyOversoldFlags(
   outcome: OutcomeFlagProbe,
 ): void {
   const remaining = remainingFor(state);
-  if (
-    state.storedLimit !== null &&
-    (state.sold > state.storedLimit || (remaining !== null && remaining < 0))
-  ) {
+  if (state.storedLimit !== null && remaining !== null && remaining < 0) {
     addStateFlag(state, "oversold_beyond_limit");
     outcome.flags.push("oversold_beyond_limit");
     outcome.flags.push("webhook_would_reject_insufficient_inventory");
@@ -2124,10 +2121,7 @@ function applySoldCorrection(
   }
   state.sold = newSold;
   const flags = ["manual_sold_correction"];
-  if (
-    state.storedLimit !== null &&
-    (state.sold > state.storedLimit || (remainingFor(state) ?? 0) < 0)
-  ) {
+  if (state.storedLimit !== null && (remainingFor(state) ?? 0) < 0) {
     flags.push("oversold_beyond_limit");
     addStateFlag(state, "oversold_beyond_limit");
   }

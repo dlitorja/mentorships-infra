@@ -257,8 +257,10 @@ export function targetKey(
 }
 
 function splitTargetKey(key: string): { slug: string; type: MentorshipType } {
-  const [slug, type] = key.split(TARGET_SEPARATOR);
-  return { slug, type: type as MentorshipType };
+  const [slug, rawType] = key.split(TARGET_SEPARATOR);
+  const type: MentorshipType =
+    rawType === "group" ? "group" : "one-on-one";
+  return { slug, type };
 }
 
 export function extractPublicOfferToken(input: string): string | null {
@@ -770,21 +772,20 @@ export function resolveOfferMappings(
           c.publicOfferToken === token,
       );
       if (existing) continue;
+      const billingModel =
+        link.billingModel ?? crosswalk?.billingModel ?? "unknown";
+      const linkFlags = new Set<MappingFlag>(["checkout_url_only_mapping"]);
+      if (billingModel === "unknown") linkFlags.add("billing_model_unknown");
       addCandidate({
         canonicalOfferId: crosswalk?.kajabiOfferId.trim() ?? null,
         publicOfferToken: token,
         publicOfferTokens: new Set([token]),
         instructorSlug: instructor.slug,
         mentorshipType: link.mentorshipType,
-        billingModel: link.billingModel ?? crosswalk?.billingModel ?? "unknown",
+        billingModel,
         confidence: "low",
         sources: new Set<MappingSource>(["checkout_url_only"]),
-        flags: new Set<MappingFlag>([
-          "checkout_url_only_mapping",
-          ...((link.billingModel ?? crosswalk?.billingModel ?? "unknown") === "unknown"
-            ? (["billing_model_unknown"] as MappingFlag[])
-            : []),
-        ]),
+        flags: linkFlags,
         legacyOnly: crosswalk === undefined,
       });
     }
@@ -1453,17 +1454,22 @@ export function compareKajabiInventoryShadow(
       groupRelevantSlugs.add(instructor.slug);
     }
   }
-  const groupOffers = snapshot.instructors
-    .filter((instructor) => groupRelevantSlugs.has(instructor.slug))
-    .map((instructor) => {
-      const groupMap = mappingFlagsForTarget(resolution, instructor.slug, "group");
-      return {
-        slug: instructor.slug,
-        mentorshipType: "group" as MentorshipType,
-        resolved: groupMap.primary !== null && !groupMap.primary.legacyOnly,
-        flags: flagsToArray(groupMap.flags),
-      };
-    });
+  const groupOffers: ShadowReport["propertyEdgeCases"]["groupOffers"] =
+    snapshot.instructors
+      .filter((instructor) => groupRelevantSlugs.has(instructor.slug))
+      .map((instructor) => {
+        const groupMap = mappingFlagsForTarget(
+          resolution,
+          instructor.slug,
+          "group",
+        );
+        return {
+          slug: instructor.slug,
+          mentorshipType: "group",
+          resolved: groupMap.primary !== null && !groupMap.primary.legacyOnly,
+          flags: flagsToArray(groupMap.flags),
+        };
+      });
 
   const globalFlags: ShadowReport["globalFlags"] = [
     ...resolution.globalFlags.map((f) => ({

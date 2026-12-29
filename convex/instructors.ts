@@ -2669,6 +2669,26 @@ export const applyInventoryChange = internalMutation({
         ...purchaseAliases,
       ]),
     );
+    const ensurePurchaseAliases = async (
+      linkedPurchaseId: string,
+    ): Promise<void> => {
+      if (purchaseAliases.length === 0) return;
+      const createdAt = Date.now();
+      for (const alias of purchaseAliases) {
+        const existingAlias = await ctx.db
+          .query("kajabiPurchaseAliases")
+          .withIndex("by_alias", (q) => q.eq("alias", alias))
+          .first();
+        if (!existingAlias) {
+          await ctx.db.insert("kajabiPurchaseAliases", {
+            alias,
+            purchaseId: linkedPurchaseId,
+            instructorSlug: args.instructorSlug,
+            createdAt,
+          });
+        }
+      }
+    };
     for (const candidatePurchaseId of candidatePurchaseIds) {
       const prior = await ctx.db
         .query("inventoryChangeLog")
@@ -2677,6 +2697,7 @@ export const applyInventoryChange = internalMutation({
         )
         .first();
       if (prior) {
+        await ensurePurchaseAliases(prior.purchaseId ?? candidatePurchaseId);
         return {
           oldValue: prior.oldValue,
           newValue: prior.newValue,
@@ -2685,36 +2706,25 @@ export const applyInventoryChange = internalMutation({
       }
     }
     if (purchaseAliases.length > 0) {
-      const candidateAliasSet = new Set(candidatePurchaseIds);
-      const aliasMarker = "|kajabiAliases=";
-      const priorRows = await ctx.db
-        .query("inventoryChangeLog")
-        .withIndex("by_instructorSlug", (q) =>
-          q.eq("instructorSlug", args.instructorSlug),
-        )
-        .collect();
-      for (const prior of priorRows) {
-        const markerIndex = prior.source?.indexOf(aliasMarker) ?? -1;
-        if (markerIndex < 0 || !prior.source) continue;
-        try {
-          const parsed: unknown = JSON.parse(
-            prior.source.slice(markerIndex + aliasMarker.length),
-          );
-          if (
-            Array.isArray(parsed) &&
-            parsed.some(
-              (alias) =>
-                typeof alias === "string" && candidateAliasSet.has(alias),
-            )
-          ) {
-            return {
-              oldValue: prior.oldValue,
-              newValue: prior.newValue,
-              alreadyApplied: true,
-            };
-          }
-        } catch {
-          // Ignore malformed legacy source values; they cannot match aliases.
+      for (const alias of candidatePurchaseIds) {
+        const aliasRow = await ctx.db
+          .query("kajabiPurchaseAliases")
+          .withIndex("by_alias", (q) => q.eq("alias", alias))
+          .first();
+        if (!aliasRow) continue;
+        const prior = await ctx.db
+          .query("inventoryChangeLog")
+          .withIndex("by_purchaseId", (q) =>
+            q.eq("purchaseId", aliasRow.purchaseId),
+          )
+          .first();
+        if (prior) {
+          await ensurePurchaseAliases(prior.purchaseId ?? aliasRow.purchaseId);
+          return {
+            oldValue: prior.oldValue,
+            newValue: prior.newValue,
+            alreadyApplied: true,
+          };
         }
       }
     }
@@ -2751,20 +2761,20 @@ export const applyInventoryChange = internalMutation({
       [field]: newValue,
     });
 
-    const storedSource =
-      purchaseAliases.length > 0
-        ? `${args.source ?? args.purchaseId ?? ""}|kajabiAliases=${JSON.stringify(purchaseAliases)}`
-        : args.source;
+    const changedAt = Date.now();
     await ctx.db.insert("inventoryChangeLog", {
       instructorSlug: args.instructorSlug,
       mentorshipType: args.type,
       changeType: args.changeType,
       oldValue: currentValue,
       newValue,
-      changedAt: Date.now(),
-      source: storedSource,
+      changedAt,
+      source: args.source,
       purchaseId: args.purchaseId,
     });
+    if (args.purchaseId && purchaseAliases.length > 0) {
+      await ensurePurchaseAliases(args.purchaseId);
+    }
 
     return { oldValue: currentValue, newValue, alreadyApplied: false };
   },

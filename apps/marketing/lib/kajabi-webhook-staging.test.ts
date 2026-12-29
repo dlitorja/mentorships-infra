@@ -21,8 +21,8 @@ function hmacHeader(body: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 
-describe("Kajabi webhook staging hardening config", () => {
-  it("defaults to off so existing route/tests stay unchanged", () => {
+describe("Kajabi webhook staging hardening config", (): void => {
+  it("defaults to off so existing route/tests stay unchanged", (): void => {
     const config = getKajabiWebhookStagingConfig({});
     expect(config).toMatchObject({
       mode: "off",
@@ -35,7 +35,7 @@ describe("Kajabi webhook staging hardening config", () => {
     });
   });
 
-  it("parses shadow/enforce config and rejects invalid mode values", () => {
+  it("parses shadow/enforce config and rejects invalid mode values", (): void => {
     const config = getKajabiWebhookStagingConfig({
       KAJABI_WEBHOOK_HARDENING_MODE: "enforce",
       KAJABI_WEBHOOK_SECRET: SECRET,
@@ -73,7 +73,7 @@ describe("Kajabi webhook staging hardening config", () => {
     });
   });
 
-  it("matches exact IPs and IPv4 CIDR ranges", () => {
+  it("matches exact IPs and IPv4 CIDR ranges", (): void => {
     expect(isKajabiSourceAllowed("203.0.113.10", ["203.0.113.10"])).toBe(true);
     expect(isKajabiSourceAllowed("203.0.113.11", ["203.0.113.10"])).toBe(false);
     expect(isKajabiSourceAllowed("198.51.100.42", ["198.51.100.0/24"])).toBe(true);
@@ -82,7 +82,7 @@ describe("Kajabi webhook staging hardening config", () => {
     expect(isKajabiSourceAllowed("2001:db8::2", ["2001:db8::1"])).toBe(false);
   });
 
-  it("validates shared secrets and HMAC signatures with timing-safe checks", () => {
+  it("validates shared secrets and HMAC signatures with timing-safe checks", (): void => {
     expect(isKajabiSharedSecretValid(SECRET, SECRET)).toBe(true);
     expect(isKajabiSharedSecretValid("wrong-secret", SECRET)).toBe(false);
     expect(isKajabiSharedSecretValid(SECRET, "short")).toBe(false);
@@ -125,7 +125,7 @@ describe("Kajabi webhook staging hardening config", () => {
   });
 });
 
-describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
+describe("Kajabi webhook staging preflight and lifecycle disposition", (): void => {
   const baseConfig = getKajabiWebhookStagingConfig({
     KAJABI_WEBHOOK_HARDENING_MODE: "enforce",
     KAJABI_WEBHOOK_SECRET: SECRET,
@@ -142,7 +142,7 @@ describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
     userAgent: "Kajabi/1.0",
   };
 
-  it("allows an authenticated, allowlisted, signed request in enforce mode", () => {
+  it("allows an authenticated, allowlisted, signed request in enforce mode", (): void => {
     expect(preflightKajabiWebhookStaging(validInput)).toEqual({
       allowed: true,
       shadowOnly: false,
@@ -159,7 +159,7 @@ describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
     ).toMatchObject({ allowed: true, shadowOnly: true });
   });
 
-  it("fails closed on missing config, source, secret, or signature", () => {
+  it("fails closed on missing config, source, secret, or signature", (): void => {
     const noAllowlist = getKajabiWebhookStagingConfig({
       KAJABI_WEBHOOK_HARDENING_MODE: "enforce",
       KAJABI_WEBHOOK_SECRET: SECRET,
@@ -207,7 +207,7 @@ describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
     });
   });
 
-  it("fails closed when vendor HMAC is absent unless risk acceptance is explicit", () => {
+  it("fails closed when vendor HMAC is absent unless risk acceptance is explicit", (): void => {
     const noHmac = getKajabiWebhookStagingConfig({
       KAJABI_WEBHOOK_HARDENING_MODE: "enforce",
       KAJABI_WEBHOOK_SECRET: SECRET,
@@ -243,7 +243,7 @@ describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
     });
   });
 
-  it("classifies purchase vs refund/cancel/subscription/manual lifecycle events", () => {
+  it("classifies purchase vs refund/cancel/subscription/manual lifecycle events", (): void => {
     expect(classifyKajabiWebhookEvent("purchase.created")).toBe("purchase");
     expect(classifyKajabiWebhookEvent("payment.succeeded")).toBe("purchase");
     expect(classifyKajabiWebhookEvent("order.created")).toBe("purchase");
@@ -281,7 +281,7 @@ describe("Kajabi webhook staging preflight and lifecycle disposition", () => {
     ).toBe("legacy");
   });
 
-  it("builds transaction/payment dedupe identities independent of event name", () => {
+  it("builds transaction/payment dedupe identities independent of event name", (): void => {
     const first = buildHardenedKajabiPurchaseIdentity({
       eventName: "purchase.created",
       offerId: "9000000901",
