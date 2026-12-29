@@ -286,8 +286,12 @@ export const supportInboxShadowPoll = inngest.createFunction(
       );
       return SupportInboxShadowEnsureResponseSchema.parse(response);
     });
-    const existingNewestSeenId = ensured.newestSeenId ?? null;
-    const existingPollCursor = ensured.pollCursor ?? null;
+    const existingNewestSeenId = ensured.newestSeenId
+      ? ensured.newestSeenId
+      : null;
+    const existingPollCursor = ensured.pollCursor
+      ? ensured.pollCursor
+      : null;
 
     const metadata: SupportInboxIngestMessage[] = [];
     let listed = 0;
