@@ -766,6 +766,81 @@ describe("support inbox shadow poll", () => {
     });
   });
 
+  it("rejects a malformed ensure response before fetching mail", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    const { fetchMock } = mockResendPages([SYNTHETIC_RESEND_MAILS]);
+    convexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/support-inbox/shadow/ensure") {
+        return { created: "not-a-boolean" };
+      }
+      throw new Error(`unexpected convex path ${path}`);
+    });
+    await expect(runPoll({ step: inlineStep() })).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      convexServerCall.mock.calls.some(
+        (call) => call[0] === "/support-inbox/shadow/ingest"
+      )
+    ).toBe(false);
+  });
+
+  it("rejects a malformed filter-unseen response before ingesting or saving cursors", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    mockResendPages([SYNTHETIC_RESEND_MAILS]);
+    convexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/support-inbox/shadow/ensure") {
+        return {
+          created: false,
+          shadowStartedAt: 1,
+          lastReceivedAt: 0,
+          lastEmailIdHash: "",
+          newestSeenId: null,
+          pollCursor: null,
+        };
+      }
+      if (path === "/support-inbox/shadow/filter-unseen") {
+        return { unseen: "not-an-array" };
+      }
+      throw new Error(`unexpected convex path ${path}`);
+    });
+    await expect(runPoll({ step: inlineStep() })).rejects.toThrow();
+    const paths = convexServerCall.mock.calls.map((call) => call[0]);
+    expect(paths).not.toContain("/support-inbox/shadow/ingest");
+    expect(paths).not.toContain("/support-inbox/shadow/poll-state");
+    expect(paths).not.toContain("/support-inbox/urgent/run");
+  });
+
+  it("rejects a malformed poll-state response", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    mockResendPages([SYNTHETIC_RESEND_MAILS]);
+    convexServerCall.mockImplementation(async (path: string) => {
+      if (path === "/support-inbox/shadow/ensure") {
+        return {
+          created: false,
+          shadowStartedAt: 1,
+          lastReceivedAt: 0,
+          lastEmailIdHash: "",
+          newestSeenId: null,
+          pollCursor: null,
+        };
+      }
+      if (path === "/support-inbox/shadow/filter-unseen") {
+        return { unseen: [] };
+      }
+      if (path === "/support-inbox/shadow/ingest") {
+        return { inserted: 0, duplicates: 0 };
+      }
+      if (path === "/support-inbox/shadow/poll-state") {
+        return { updated: "not-a-boolean" };
+      }
+      throw new Error(`unexpected convex path ${path}`);
+    });
+    await expect(runPoll({ step: inlineStep() })).rejects.toThrow();
+    const paths = convexServerCall.mock.calls.map((call) => call[0]);
+    expect(paths).toContain("/support-inbox/shadow/poll-state");
+    expect(paths).not.toContain("/support-inbox/urgent/run");
+  });
+
   it("rejects an invalid Resend response shape without retrying or ingesting", async () => {
     process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
     configureConvex();
