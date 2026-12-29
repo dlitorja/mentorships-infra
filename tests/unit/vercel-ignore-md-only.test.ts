@@ -1,4 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import {
+  execFileSync,
+  spawnSync,
+  type SpawnSyncReturns,
+} from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -29,13 +33,13 @@ function git(cwd: string, args: string[]): string {
   }).trim();
 }
 
-function write(root: string, relativePath: string, contents: string) {
+function write(root: string, relativePath: string, contents: string): void {
   const fullPath = join(root, relativePath);
   mkdirSync(join(fullPath, ".."), { recursive: true });
   writeFileSync(fullPath, contents);
 }
 
-function createRepo() {
+function createRepo(): { root: string; rootDir: string; baseSha: string } {
   const root = mkdtempSync(join(tmpdir(), "vercel-ignore-md-"));
   workDirs.push(root);
   const rootDir = join(root, "apps", "platform");
@@ -50,7 +54,11 @@ function createRepo() {
   return { root, rootDir, baseSha: git(root, ["rev-parse", "HEAD"]) };
 }
 
-function commitFiles(root: string, changes: Record<string, string | null>, message: string) {
+function commitFiles(
+  root: string,
+  changes: Record<string, string | null>,
+  message: string,
+): string {
   for (const [relativePath, contents] of Object.entries(changes)) {
     const fullPath = join(root, relativePath);
     if (contents === null) {
@@ -64,7 +72,10 @@ function commitFiles(root: string, changes: Record<string, string | null>, messa
   return git(root, ["rev-parse", "HEAD"]);
 }
 
-function runIgnore(rootDir: string, env: Record<string, string | undefined>) {
+function runIgnore(
+  rootDir: string,
+  env: Record<string, string | undefined>,
+): SpawnSyncReturns<string> {
   return spawnSync("bash", [SCRIPT], {
     cwd: rootDir,
     encoding: "utf8",
@@ -76,7 +87,9 @@ function runIgnore(rootDir: string, env: Record<string, string | undefined>) {
   });
 }
 
-function previewEnv(overrides: Record<string, string | undefined> = {}) {
+function previewEnv(
+  overrides: Record<string, string | undefined> = {},
+): Record<string, string | undefined> {
   return {
     VERCEL_ENV: "preview",
     VERCEL_TARGET_ENV: "preview",
@@ -154,6 +167,16 @@ describe("vercel ignoreCommand Markdown-only preview skip", () => {
         VERCEL_GIT_COMMIT_SHA: headSha,
       }),
       previewEnv({
+        VERCEL_GIT_COMMIT_REF: "main",
+        VERCEL_GIT_PREVIOUS_SHA: baseSha,
+        VERCEL_GIT_COMMIT_SHA: headSha,
+      }),
+      previewEnv({
+        VERCEL_GIT_COMMIT_REF: "staging",
+        VERCEL_GIT_PREVIOUS_SHA: baseSha,
+        VERCEL_GIT_COMMIT_SHA: headSha,
+      }),
+      previewEnv({
         VERCEL_GIT_COMMIT_REF: "staging",
         VERCEL_TARGET_ENV: "staging",
         VERCEL_GIT_PREVIOUS_SHA: baseSha,
@@ -162,6 +185,12 @@ describe("vercel ignoreCommand Markdown-only preview skip", () => {
       previewEnv({
         VERCEL_GIT_COMMIT_REF: "feature",
         VERCEL_TARGET_ENV: "staging",
+        VERCEL_GIT_PREVIOUS_SHA: baseSha,
+        VERCEL_GIT_COMMIT_SHA: headSha,
+      }),
+      previewEnv({
+        VERCEL_ENV: "development",
+        VERCEL_TARGET_ENV: "development",
         VERCEL_GIT_PREVIOUS_SHA: baseSha,
         VERCEL_GIT_COMMIT_SHA: headSha,
       }),
