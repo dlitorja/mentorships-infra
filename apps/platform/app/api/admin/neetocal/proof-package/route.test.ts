@@ -272,4 +272,33 @@ describe("GET /api/admin/neetocal/proof-package", () => {
     const logged = JSON.stringify(consoleErrorSpy.mock.calls);
     expect(logged).not.toContain("secret-like-detail");
   });
+
+  it("preserves Convex-approved synthetic mapping IDs through the serializer", async () => {
+    const dynamicSessionId = "synthetic-session-dynamic";
+    const projection = makeProjection();
+    (projection.ledger as { rows: Array<Record<string, unknown>> }).rows[0].mappingSessionId =
+      dynamicSessionId;
+    (projection.invariants as { syntheticSessions: Array<Record<string, unknown>> }).syntheticSessions = [
+      {
+        id: dynamicSessionId,
+        status: "scheduled",
+        scheduledAtUtc: "2026-12-28T15:00:00.000Z",
+        neetoBookingSid: "8wqtujz",
+      },
+    ];
+    query.mockResolvedValue(projection);
+
+    const res = await route.GET();
+    const body = (await res.json()) as {
+      artifact: {
+        ledger: {
+          rows: Array<{ rowId: string; mappingSessionId: string | null }>;
+        };
+      };
+    };
+    const row = body.artifact.ledger.rows.find(
+      (entry) => entry.rowId === "row_1"
+    );
+    expect(row?.mappingSessionId).toBe(dynamicSessionId);
+  });
 });
