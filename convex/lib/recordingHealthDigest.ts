@@ -134,21 +134,94 @@ export function isRecordingHealthInfrastructureFailure(result: {
   return result.checks.some(isInfrastructureFailureCheck);
 }
 
-function formatCheckSummary(
+function warningSignatureForRecordingHealth(result: {
+  checks: StoredRecordingHealthCheck[];
+}): string {
+  const warningIds = Array.from(
+    new Set(
+      result.checks
+        .filter((check) => check.outcome === "warn")
+        .map((check) => sanitizeRecordingHealthCheckId(check.id))
+    )
+  ).sort();
+  return warningIds.length > 0 ? warningIds.join("+") : "unknown";
+}
+
+function compactRecordingKeyHash(value: string): string {
+  const match = /^sha256:([a-f0-9]{64})$/.exec(value);
+  if (match) {
+    return `sha256:${match[1].slice(0, 12)}…${match[1].slice(-4)}`;
+  }
+  return sanitizeRecordingHealthText(value, 24);
+}
+
+type DigestOutcomeGroup = {
+  signature: string;
+  count: number;
+  summary: string;
+};
+
+function formatGroupSummary(
   checks: StoredRecordingHealthCheck[],
-  outcome: StoredHealthCheckOutcome,
   maxReasonChars: number
 ): string {
-  return checks
-    .filter((check) => check.outcome === outcome)
-    .map(
-      (check) =>
-        `${sanitizeRecordingHealthCheckId(check.id)}: ${sanitizeRecordingHealthText(
-          check.reason,
-          maxReasonChars
-        )}`
-    )
+  const reasonsByIds = new Map<string, string[]>();
+  for (const check of checks) {
+    const id = sanitizeRecordingHealthCheckId(check.id);
+    const reason = sanitizeRecordingHealthText(check.reason, maxReasonChars);
+    const ids = reasonsByIds.get(reason) ?? [];
+    if (!ids.includes(id)) ids.push(id);
+    reasonsByIds.set(reason, ids);
+  }
+  return Array.from(reasonsByIds.entries())
+    .map(([reason, ids]): string => `${ids.sort().join("+")}: ${reason}`)
     .join("; ");
+}
+
+function groupOutcomeResults(
+  results: RecordingHealthDigestResult[],
+  outcome: StoredHealthCheckOutcome
+): DigestOutcomeGroup[] {
+  const groups = new Map<
+    string,
+    { count: number; checks: StoredRecordingHealthCheck[] }
+  >();
+  for (const result of results) {
+    if (result.status !== outcome) continue;
+    const outcomeChecks = result.checks.filter(
+      (check) => check.outcome === outcome
+    );
+    if (outcomeChecks.length === 0) continue;
+    const signature =
+      outcome === "fail"
+        ? failureSignatureForRecordingHealth(result)
+        : warningSignatureForRecordingHealth(result);
+    const existing = groups.get(signature);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      groups.set(signature, { count: 1, checks: outcomeChecks });
+    }
+  }
+  return Array.from(groups.entries())
+    .map(([signature, group]): DigestOutcomeGroup => ({
+      signature,
+      count: group.count,
+      summary: formatGroupSummary(group.checks, 80),
+    }))
+    .sort(
+      (a, b) =>
+        b.count - a.count || a.signature.localeCompare(b.signature)
+    );
+}
+
+function formatGroupLine(group: DigestOutcomeGroup): string {
+  const countLabel = group.count > 1 ? ` ×${group.count} (e.g.)` : "";
+  const duplicatePrefix = `${group.signature}: `;
+  const summary = group.summary.startsWith(duplicatePrefix)
+    ? group.summary.slice(duplicatePrefix.length)
+    : group.summary;
+  return `- ${group.signature}${countLabel}: ${summary}`;
 }
 
 /**
@@ -156,6 +229,8 @@ function formatCheckSummary(
  * (including the known Step74 silent-audio candidate when checked) so nothing
  * is hidden/suppressed during the 7-day digest-only shadow or afterward.
  * During the shadow, hard failures are explicitly labeled as held from Discord.
+ * Failure/warning groups surface every signature and count even when the
+ * compact per-result list is bounded by Discord's message limit.
  */
 export function buildRecordingHealthDigestMessage(
   input: RecordingHealthDigestInput
@@ -174,7 +249,7 @@ export function buildRecordingHealthDigestMessage(
         input.windowEnd < input.shadowStartedAt + RECORDING_HEALTH_SHADOW_MS
           ? "in progress"
           : "incomplete"
-      }); Discord hard failures held`;
+      }); hard failures held from Discord during shadow`;
 
   const headerLines = [
     `📋 RECORDING HEALTH DIGEST · ${input.day} · ops-only`,
@@ -195,79 +270,126 @@ export function buildRecordingHealthDigestMessage(
     )} · ${sanitizeRecordingHealthText(input.deployment.host, 120)}`,
   ];
 
-  const failureLines: string[] = [];
-  const warnLines: string[] = [];
-  for (const result of input.results) {
-    if (result.status === "fail") {
-      const failureSummary = formatCheckSummary(result.checks, "fail", 160);
-      failureLines.push(
-        `- ${sanitizeRecordingHealthText(
-          result.sessionIdRef,
-          40
-        )} ${sanitizeRecordingHealthText(
-          result.recordingKeyHash,
-          80
-        )} · ${failureSummary || "failed"}${
-          input.shadowComplete ? "" : " [held from Discord during shadow]"
-        }`
-      );
-    } else if (result.status === "warn") {
-      const warnSummary = formatCheckSummary(result.checks, "warn", 160);
-      warnLines.push(
-        `- ${sanitizeRecordingHealthText(
-          result.sessionIdRef,
-          40
-        )} ${sanitizeRecordingHealthText(
-          result.recordingKeyHash,
-          80
-        )} · ${warnSummary || "warn"} [digest-only]`
+  const failureGroups = groupOutcomeResults(input.results, "fail");
+  const warningGroups = groupOutcomeResults(input.results, "warn");
+  const failureResults = input.results.filter(
+    (result) => result.status === "fail"
+  );
+  const warningResults = input.results.filter(
+    (result) => result.status === "warn"
+  );
+
+  const buildResultLines = (
+    results: RecordingHealthDigestResult[],
+    outcome: "fail" | "warn",
+    compact: boolean
+  ): string[] =>
+    results.map((result): string => {
+      const signature =
+        outcome === "fail"
+          ? failureSignatureForRecordingHealth(result)
+          : warningSignatureForRecordingHealth(result);
+      const keyHash = compact
+        ? compactRecordingKeyHash(result.recordingKeyHash)
+        : sanitizeRecordingHealthText(result.recordingKeyHash, 80);
+      return `- ${sanitizeRecordingHealthText(
+        result.sessionIdRef,
+        40
+      )} ${keyHash} · ${signature}${outcome === "warn" ? " [digest-only]" : ""}`;
+    });
+
+  const failureGroupLines = failureGroups.map(formatGroupLine);
+  const warningGroupLines = warningGroups.map(formatGroupLine);
+  const failureDetailHeader = `Hard failures (${counts.fail}):`;
+  const warningDetailHeader = `Warnings (digest-only) (${counts.warn}):`;
+
+  const assemble = (
+    compact: boolean,
+    failureLines: string[],
+    omittedFailures: number,
+    warningDetails: "all" | "summary-only"
+  ): string => {
+    const lines: string[] = [...headerLines];
+    if (failureGroups.length > 0) {
+      lines.push("Failure groups:", ...failureGroupLines);
+    }
+    lines.push(failureDetailHeader);
+    if (failureLines.length === 0) {
+      lines.push("- none");
+    } else {
+      lines.push(...failureLines);
+    }
+    if (omittedFailures > 0) {
+      lines.push(
+        `- +${omittedFailures} more failure result(s) not listed; failure groups above contain all signatures/counts`
       );
     }
-  }
-
-  const hardFailureHeader =
-    counts.fail > 0
-      ? `Hard failures (${counts.fail}):`
-      : "Hard failures (0): none";
-  const warningHeader =
-    counts.warn > 0
-      ? `Warnings (digest-only) (${counts.warn}):`
-      : "Warnings (digest-only) (0): none";
-
-  const compose = (bodyLines: string[], omitted: number): string => {
-    const lines = [...headerLines, ...bodyLines];
-    if (omitted > 0) lines.push(`- +${omitted} more result(s)`);
+    if (warningGroups.length > 0) {
+      lines.push("Warning groups (digest-only):", ...warningGroupLines);
+    }
+    lines.push(warningDetailHeader);
+    if (warningResults.length === 0) {
+      lines.push("- none");
+    } else if (warningDetails === "summary-only") {
+      lines.push("- see warning groups above");
+    } else {
+      lines.push(...buildResultLines(warningResults, "warn", compact));
+    }
     lines.push(...footerLines);
     return lines.join("\n");
   };
 
-  const bodyLines: string[] = [hardFailureHeader];
-  if (failureLines.length === 0) bodyLines.push("- none");
-  let omitted = 0;
-  for (const line of failureLines) {
-    const candidate = [...bodyLines, line];
-    if (compose(candidate, omitted).length > RECORDING_HEALTH_DIGEST_MAX_CHARS) {
-      omitted += 1;
-      continue;
-    }
-    bodyLines.push(line);
-  }
-  bodyLines.push(warningHeader);
-  if (warnLines.length === 0) bodyLines.push("- none");
-  for (const line of warnLines) {
-    const candidate = [...bodyLines, line];
-    if (compose(candidate, omitted).length > RECORDING_HEALTH_DIGEST_MAX_CHARS) {
-      omitted += 1;
-      continue;
-    }
-    bodyLines.push(line);
+  const allFailureLinesFull = buildResultLines(
+    failureResults,
+    "fail",
+    false
+  );
+  const full = assemble(false, allFailureLinesFull, 0, "all");
+  if (full.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) return full;
+
+  const allFailureLinesCompact = buildResultLines(
+    failureResults,
+    "fail",
+    true
+  );
+  const compact = assemble(true, allFailureLinesCompact, 0, "all");
+  if (compact.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) return compact;
+
+  const compactSummaryOnly = assemble(
+    true,
+    allFailureLinesCompact,
+    0,
+    "summary-only"
+  );
+  if (compactSummaryOnly.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) {
+    return compactSummaryOnly;
   }
 
-  let content = compose(bodyLines, omitted);
-  if (content.length > RECORDING_HEALTH_DIGEST_MAX_CHARS) {
-    content = `${content.slice(0, RECORDING_HEALTH_DIGEST_MAX_CHARS - 1)}…`;
+  const keptFailureLines: string[] = [];
+  for (let index = 0; index < allFailureLinesCompact.length; index += 1) {
+    const candidate = [...keptFailureLines, allFailureLinesCompact[index]];
+    const reportedOmitted = allFailureLinesCompact.length - candidate.length;
+    if (
+      assemble(true, candidate, reportedOmitted, "summary-only").length >
+      RECORDING_HEALTH_DIGEST_MAX_CHARS
+    ) {
+      break;
+    }
+    keptFailureLines.push(allFailureLinesCompact[index]);
   }
-  return content;
+  const compactBounded = assemble(
+    true,
+    keptFailureLines,
+    allFailureLinesCompact.length - keptFailureLines.length,
+    "summary-only"
+  );
+  if (compactBounded.length <= RECORDING_HEALTH_DIGEST_MAX_CHARS) {
+    return compactBounded;
+  }
+  return `${compactBounded.slice(
+    0,
+    RECORDING_HEALTH_DIGEST_MAX_CHARS - 1
+  )}…`;
 }
 
 export function buildRecordingHealthHardFailureMessage(input: {

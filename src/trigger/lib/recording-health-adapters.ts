@@ -39,13 +39,18 @@ const BINARY_MAX_BUFFER = 10 * 1024 * 1024;
 export const RECORDING_HEALTH_MEDIA_TIMEOUTS = {
   downloadBaseMs: 30_000,
   downloadMinBytesPerSecond: 128 * 1024,
+  downloadMaxMs: 5 * 60_000,
   binaryBaseMs: 60_000,
   binaryPerMediaSecondMs: 1_000,
-  // Worst-case sequential budget (download + probe + 3 decode samples +
-  // audio + video) is 3 * 15m + 4 * 1m = 49m, inside the task's 60m
-  // maxDuration. This keeps adapter timeouts able to fire before the task
-  // platform timeout so the runner can return normal check results/alerts.
-  maxMs: 15 * 60_000,
+  audioMaxMs: 5 * 60_000,
+  // Long recordings (>50 min) can take ~0.35x media duration to decode through
+  // blackdetect/freezedetect on a small worker, so 15m was too low. The
+  // worst-case sequential budget is download 5m + probe 1m + 3 decode samples
+  // (3m) + audio 5m + video 40m = 54m, inside the task's 60m maxDuration.
+  videoMaxMs: 40 * 60_000,
+  // Kept as the largest single-command cap for callers that only need an
+  // upper bound; phase-specific functions below are used by the adapters.
+  maxMs: 40 * 60_000,
 } as const;
 
 export function getDownloadTimeoutMs(expectedSize?: number): number {
@@ -62,12 +67,15 @@ export function getDownloadTimeoutMs(expectedSize?: number): number {
       1000
   );
   return Math.min(
-    RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs,
+    RECORDING_HEALTH_MEDIA_TIMEOUTS.downloadMaxMs,
     Math.max(base, scaled)
   );
 }
 
-export function getMediaBinaryTimeoutMs(durationSeconds?: number): number {
+export function getMediaBinaryTimeoutMs(
+  durationSeconds?: number,
+  maxMs: number = RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs
+): number {
   const base = RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryBaseMs;
   if (
     durationSeconds === undefined ||
@@ -79,9 +87,24 @@ export function getMediaBinaryTimeoutMs(durationSeconds?: number): number {
   const scaled = Math.ceil(
     durationSeconds * RECORDING_HEALTH_MEDIA_TIMEOUTS.binaryPerMediaSecondMs
   );
-  return Math.min(
-    RECORDING_HEALTH_MEDIA_TIMEOUTS.maxMs,
-    Math.max(base, scaled)
+  const cap =
+    Number.isFinite(maxMs) && maxMs > 0
+      ? maxMs
+      : RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs;
+  return Math.min(cap, Math.max(base, scaled));
+}
+
+export function getAudioAnalysisTimeoutMs(durationSeconds?: number): number {
+  return getMediaBinaryTimeoutMs(
+    durationSeconds,
+    RECORDING_HEALTH_MEDIA_TIMEOUTS.audioMaxMs
+  );
+}
+
+export function getVideoAnalysisTimeoutMs(durationSeconds?: number): number {
+  return getMediaBinaryTimeoutMs(
+    durationSeconds,
+    RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs
   );
 }
 
@@ -91,20 +114,21 @@ export type BinaryAdapterOptions = {
 
 function resolveBinaryTimeoutMs(
   override: number | undefined,
-  durationSeconds?: number
+  durationSeconds?: number,
+  maxMs: number = RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs
 ): number {
   return override !== undefined && Number.isFinite(override) && override > 0
     ? override
-    : getMediaBinaryTimeoutMs(durationSeconds);
+    : getMediaBinaryTimeoutMs(durationSeconds, maxMs);
 }
 
 function isBinaryTimeoutError(error: unknown): boolean {
   if (!isRecord(error)) return false;
   if (error.name === "TimeoutError" || error.code === "ETIMEDOUT") return true;
-  return (
-    error.killed === true &&
-    (error.signal === "SIGTERM" || error.signal === "SIGKILL")
-  );
+  // Node's execFile timeout sets `killed: true`. FFmpeg traps SIGTERM and
+  // exits with code 255, so `signal` is null even though this was a timeout.
+  if (error.killed === true) return true;
+  return error.signal === "SIGTERM" || error.signal === "SIGKILL";
 }
 
 function isFetchTimeoutError(error: unknown): boolean {
@@ -174,7 +198,9 @@ async function runBinary(
         ? error.message
         : "";
     const errorLine = findFfmpegErrorLine(stderr);
-    const detail = errorLine ?? (stderr.trim() || message || "unknown error");
+    const detail =
+      errorLine ??
+      (summarizeStderrTail(stderr) || message || "unknown error");
     throw new BinaryRunError(
       `${file} failed: ${detail.slice(0, 500)}`,
       stderr,
@@ -193,6 +219,16 @@ function findFfmpegErrorLine(stderr: string): string | null {
     if (errorLevelPattern.test(rawLine)) return rawLine.trim();
   }
   return null;
+}
+
+function summarizeStderrTail(stderr: string): string {
+  const lines = stderr
+    .split(/\r?\n/)
+    .map((line): string => line.trim())
+    .filter((line): boolean => line.length > 0);
+  if (lines.length === 0) return "";
+  const tail = lines.slice(-3).join(" | ");
+  return tail.length > 500 ? tail.slice(-500) : tail;
 }
 
 function analysisDecodeError(
@@ -673,7 +709,11 @@ export function createAudioAnalysisAdapter(
           "null",
           "-",
         ],
-        resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
+        resolveBinaryTimeoutMs(
+          options.timeoutMs,
+          durationSeconds,
+          RECORDING_HEALTH_MEDIA_TIMEOUTS.audioMaxMs
+        )
       );
       const error = analysisDecodeError("audio", stderr);
       if (error) throw error;
@@ -717,7 +757,11 @@ export function createVideoAnalysisAdapter(
           "null",
           "-",
         ],
-        resolveBinaryTimeoutMs(options.timeoutMs, durationSeconds)
+        resolveBinaryTimeoutMs(
+          options.timeoutMs,
+          durationSeconds,
+          RECORDING_HEALTH_MEDIA_TIMEOUTS.videoMaxMs
+        )
       );
       const error = analysisDecodeError("video", stderr);
       if (error) throw error;
