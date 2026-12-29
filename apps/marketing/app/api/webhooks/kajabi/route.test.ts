@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { makeRequest } from "../../../../../../tests/unit/api-route-utils";
 
 vi.mock("@/lib/inngest", () => ({
@@ -626,6 +626,124 @@ describe("Kajabi webhook route", () => {
       expect(response.status).toBe(500);
       const body = await response.json();
       expect(body.error).toBe("Offer mapping lookup failed");
+    });
+  });
+
+  describe("feature-gated staging hardening", () => {
+    const stagingEnv = {
+      KAJABI_WEBHOOK_HARDENING_MODE: "shadow",
+      KAJABI_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      KAJABI_WEBHOOK_ALLOWED_IPS: "203.0.113.10",
+      KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED: "1",
+    } as const;
+
+    beforeEach(() => {
+      Object.assign(process.env, stagingEnv);
+    });
+
+    afterEach(() => {
+      delete process.env.KAJABI_WEBHOOK_HARDENING_MODE;
+      delete process.env.KAJABI_WEBHOOK_ALLOWED_IPS;
+      delete process.env.KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED;
+      delete process.env.KAJABI_WEBHOOK_HMAC_SECRET;
+    });
+
+    it("requires the shared secret and source allowlist before shadow processing", async () => {
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const missingSecret = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const denied = await POST(missingSecret);
+      expect(denied.status).toBe(401);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+
+      const wrongSource = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "198.51.100.7",
+        },
+      });
+      const sourceDenied = await POST(wrongSource);
+      expect(sourceDenied.status).toBe(403);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("accepts payment events as shadow-only with no Convex writes or onboarding", async () => {
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        received: true,
+        shadowOnly: true,
+        eventClass: "purchase",
+      });
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("accepts refund/cancel/subscription lifecycle events as shadow-only", async () => {
+      process.env.KAJABI_WEBHOOK_HARDENING_MODE = "enforce";
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      for (const eventName of [
+        "refund.created",
+        "purchase.canceled",
+        "subscription.renewed",
+      ]) {
+        const request = makeRequest({
+          method: "POST",
+          url: URL,
+          body: makeKajabiPayload({ event: eventName }),
+          headers: {
+            "user-agent": "Kajabi-Webhook/1.0",
+            "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+            "x-vercel-forwarded-for": "203.0.113.10",
+          },
+        });
+        const response = await POST(request);
+        expect(response.status).toBe(202);
+        expect(await response.json()).toMatchObject({
+          received: true,
+          shadowOnly: true,
+        });
+      }
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
+    });
+
+    it("fails closed when vendor HMAC is not configured and risk acceptance is absent", async () => {
+      delete process.env.KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED;
+      const { POST } = await import("@/app/api/webhooks/kajabi/route");
+      const request = makeRequest({
+        method: "POST",
+        url: URL,
+        body: makeKajabiPayload(),
+        headers: {
+          "user-agent": "Kajabi-Webhook/1.0",
+          "x-kajabi-webhook-secret": WEBHOOK_SECRET,
+          "x-vercel-forwarded-for": "203.0.113.10",
+        },
+      });
+      const response = await POST(request);
+      expect(response.status).toBe(503);
+      expect(vi.mocked(convexServerCall)).not.toHaveBeenCalled();
     });
   });
 });

@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import {
   classifyOfferId,
   extractPublicOfferToken,
+  isIsoUtcTimestamp,
   mappingFlagsForTarget,
   pickResolvedOffer,
   resolveOfferMappings,
@@ -47,6 +48,12 @@ export type StoredLimitSnapshot = {
   /** ISO timestamp; the latest snapshot at/before evaluation wins. */
   effectiveAt: string;
   canonicalOfferId?: string;
+  /** Snapshot version/actor/approval metadata (required for audited manual capacity changes). */
+  version?: string;
+  actorRef?: string;
+  approvalRef?: string;
+  approvedBy?: string;
+  approvedAt?: string;
   note?: string;
 };
 
@@ -59,6 +66,9 @@ export type StoredLimitResolution = {
       effectiveAt: string | null;
       canonicalOfferId: string | null;
       confidence: MappingConfidence;
+      version: string | null;
+      actorRef: string | null;
+      approvalRef: string | null;
     }
   >;
   flags: Array<{ target: string; flag: string; detail: string }>;
@@ -141,12 +151,44 @@ export type SoldCorrectionShadowEvent = {
   receivedAt?: string;
 };
 
+export type CapacityAdjustmentKind =
+  | "platform_native_checkout"
+  | "platform_hold"
+  | "hold_release"
+  | "seat_release"
+  | "manual_edit"
+  | "manual_adjustment";
+
+export type CapacityAdjustmentShadowEvent = {
+  kind: "capacity_adjustment";
+  eventId: string;
+  adjustmentId?: string;
+  capacityAdjustmentId?: string;
+  instructorSlug: string;
+  mentorshipType: MentorshipType;
+  /**
+   * Signed integer added to expected remaining spots:
+   * expectedRemaining = storedLimit - netEligiblePurchases + capacityAdjustment.
+   * Positive releases capacity (hold/seat release); negative consumes capacity
+   * (platform-native checkout/hold/manual reduction).
+   */
+  delta: number;
+  adjustmentKind: CapacityAdjustmentKind;
+  actorRef?: string;
+  reason?: string;
+  approvalRef?: string;
+  evidenceRef?: string;
+  occurredAt?: string;
+  receivedAt?: string;
+};
+
 export type WebhookShadowEvent =
   | PurchaseShadowEvent
   | RefundShadowEvent
   | CancelShadowEvent
   | LimitSetShadowEvent
-  | SoldCorrectionShadowEvent;
+  | SoldCorrectionShadowEvent
+  | CapacityAdjustmentShadowEvent;
 
 export type SimulatedPlatformAction =
   | "would_decrement"
@@ -158,6 +200,7 @@ export type SimulatedPlatformAction =
   | "would_skip_flagged"
   | "would_update_limit_state"
   | "would_update_sold_state"
+  | "would_update_adjustment_state"
   | "would_reject_invalid";
 
 export type ShadowOutcomeStatus =
@@ -227,6 +270,11 @@ export type ShadowTargetState = {
   mappingFlags: string[];
   storedLimit: number | null;
   storedLimitSource: StoredLimitSource | null;
+  storedLimitEffectiveAt: string | null;
+  storedLimitVersion: string | null;
+  storedLimitActorRef: string | null;
+  storedLimitApprovalRef: string | null;
+  capacityAdjustment: number;
   sold: number;
   remaining: number | null;
   platformSpots: number | null;
@@ -497,6 +545,10 @@ type InternalTargetState = {
   storedLimit: number | null;
   storedLimitSource: StoredLimitSource | null;
   storedLimitEffectiveAt: string | null;
+  storedLimitVersion: string | null;
+  storedLimitActorRef: string | null;
+  storedLimitApprovalRef: string | null;
+  capacityAdjustment: number;
   sold: number;
   platformSpots: number | null;
   platformVisible: boolean;
@@ -516,6 +568,7 @@ type InternalLedgerContext = {
   cancelIds: Map<string, string>;
   adjustmentIds: Map<string, string>;
   correctionIds: Map<string, string>;
+  capacityAdjustmentIds: Map<string, string>;
   purchasesByKey: Map<string, TrackedPurchase>;
   purchaseAliasIndex: Map<string, string>;
   subscriptions: Map<string, TrackedSubscription>;
@@ -566,8 +619,15 @@ function normalizeRef(raw: string): string {
   return token ?? trimmed;
 }
 
-function remainingFor(state: Pick<InternalTargetState, "storedLimit" | "sold">): number | null {
-  return state.storedLimit === null ? null : state.storedLimit - state.sold;
+function remainingFor(
+  state: Pick<
+    InternalTargetState,
+    "storedLimit" | "sold" | "capacityAdjustment"
+  >,
+): number | null {
+  return state.storedLimit === null
+    ? null
+    : state.storedLimit - state.sold + state.capacityAdjustment;
 }
 
 function eventEffectiveTime(
@@ -615,15 +675,51 @@ export function resolveStoredLimits(
       });
       continue;
     }
-    const time = Date.parse(snapshot.effectiveAt);
-    if (!Number.isFinite(time)) {
+    if (!isIsoUtcTimestamp(snapshot.effectiveAt)) {
       flags.push({
         target,
         flag: "stored_limit_invalid_effective_at",
-        detail: `Ignored snapshot with unparseable effectiveAt ${snapshot.effectiveAt}.`,
+        detail: `Ignored snapshot with non-ISO effectiveAt ${snapshot.effectiveAt}.`,
       });
       continue;
     }
+    if (snapshot.approvedAt !== undefined && !isIsoUtcTimestamp(snapshot.approvedAt)) {
+      flags.push({
+        target,
+        flag: "stored_limit_invalid_metadata",
+        detail: `Ignored snapshot with invalid approval timestamp ${snapshot.approvedAt}.`,
+      });
+      continue;
+    }
+    const malformedMetadata = [
+      ["version", snapshot.version],
+      ["actorRef", snapshot.actorRef],
+      ["approvalRef", snapshot.approvalRef],
+      ["approvedBy", snapshot.approvedBy],
+    ].filter(
+      ([, value]) => value !== undefined && value.trim().length === 0,
+    );
+    if (malformedMetadata.length > 0) {
+      flags.push({
+        target,
+        flag: "stored_limit_invalid_metadata",
+        detail: `Ignored snapshot with empty metadata field(s): ${malformedMetadata
+          .map(([field]) => field)
+          .join(", ")}.`,
+      });
+      continue;
+    }
+    if (
+      snapshot.canonicalOfferId !== undefined &&
+      classifyOfferId(snapshot.canonicalOfferId) !== "numeric_id"
+    ) {
+      flags.push({
+        target,
+        flag: "stored_limit_invalid_canonical_offer_id",
+        detail: `Limit snapshot canonicalOfferId ${snapshot.canonicalOfferId} must be a numeric Kajabi offer.id.`,
+      });
+    }
+    const time = Date.parse(snapshot.effectiveAt);
     if (hasAsOf && time > asOfMs) {
       flags.push({
         target,
@@ -645,6 +741,9 @@ export function resolveStoredLimits(
       effectiveAt: string | null;
       canonicalOfferId: string | null;
       confidence: MappingConfidence;
+      version: string | null;
+      actorRef: string | null;
+      approvalRef: string | null;
     }
   >();
 
@@ -665,6 +764,9 @@ export function resolveStoredLimits(
           effectiveAt: null,
           canonicalOfferId: null,
           confidence: "low",
+          version: null,
+          actorRef: null,
+          approvalRef: null,
         });
       } else {
         flags.push({
@@ -698,6 +800,9 @@ export function resolveStoredLimits(
         effectiveAt: latest[0].effectiveAt,
         canonicalOfferId: null,
         confidence: "low",
+        version: latest[0].version?.trim() ?? null,
+        actorRef: latest[0].actorRef?.trim() ?? null,
+        approvalRef: latest[0].approvalRef?.trim() ?? null,
       });
       continue;
     }
@@ -715,15 +820,18 @@ export function resolveStoredLimits(
       chosen.mentorshipType,
     );
     const primaryCanonical = mapping.primary?.canonicalOfferId ?? null;
-    if (
-      chosen.canonicalOfferId &&
+    const canonicalInvalid =
+      chosen.canonicalOfferId !== undefined &&
+      classifyOfferId(chosen.canonicalOfferId) !== "numeric_id";
+    const canonicalMismatch =
+      chosen.canonicalOfferId !== undefined &&
       primaryCanonical !== null &&
-      chosen.canonicalOfferId.trim() !== primaryCanonical
-    ) {
+      chosen.canonicalOfferId.trim() !== primaryCanonical;
+    if (canonicalMismatch) {
       flags.push({
         target,
         flag: "stored_limit_offer_mismatch",
-        detail: `Limit snapshot canonicalOfferId ${chosen.canonicalOfferId} does not match mapping canonical ${primaryCanonical}.`,
+        detail: `Limit snapshot canonicalOfferId ${chosen.canonicalOfferId} does not match mapping canonical ${primaryCanonical}; capability fails closed.`,
       });
     }
     if (mapping.primary === null) {
@@ -739,12 +847,18 @@ export function resolveStoredLimits(
         : chosen.source === "fixture_synthetic"
           ? "medium"
           : "low";
+    const usableLimit =
+      canonicalInvalid || canonicalMismatch ? null : chosen.storedLimit;
     resolved.set(target, {
-      storedLimit: chosen.storedLimit,
+      storedLimit: usableLimit,
       source: chosen.source,
       effectiveAt: chosen.effectiveAt,
-      canonicalOfferId: chosen.canonicalOfferId?.trim() ?? null,
+      canonicalOfferId:
+        canonicalInvalid ? null : (chosen.canonicalOfferId?.trim() ?? null),
       confidence: sourceConfidence,
+      version: chosen.version?.trim() ?? null,
+      actorRef: chosen.actorRef?.trim() ?? null,
+      approvalRef: chosen.approvalRef?.trim() ?? null,
     });
   }
 
@@ -818,6 +932,14 @@ function eventSemanticFingerprint(event: WebhookShadowEvent): string {
       core.target = targetKey(event.instructorSlug, event.mentorshipType);
       core.soldDelta = event.soldDelta;
       break;
+    case "capacity_adjustment":
+      core.adjustmentId =
+        event.capacityAdjustmentId ?? event.adjustmentId ?? null;
+      core.target = targetKey(event.instructorSlug, event.mentorshipType);
+      core.delta = event.delta;
+      core.adjustmentKind = event.adjustmentKind;
+      core.approvalRef = event.approvalRef ?? null;
+      break;
   }
   return sha256Hex(stableStringify(core));
 }
@@ -865,7 +987,9 @@ function outcomeBase(
   const source: ShadowEventSource =
     "source" in event && event.source
       ? event.source
-      : event.kind === "limit_set" || event.kind === "sold_correction"
+      : event.kind === "limit_set" ||
+          event.kind === "sold_correction" ||
+          event.kind === "capacity_adjustment"
         ? "manual_admin"
         : "kajabi_webhook";
   return {
@@ -940,6 +1064,10 @@ function buildInitialStates(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitVersion: limitEntry?.version ?? null,
+      storedLimitActorRef: limitEntry?.actorRef ?? null,
+      storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
+      capacityAdjustment: 0,
       sold: 0,
       platformSpots: platform?.platformSpots ?? null,
       platformVisible: platform?.platformVisible ?? false,
@@ -1820,6 +1948,10 @@ function applyLimitSet(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitVersion: limitEntry?.version ?? null,
+      storedLimitActorRef: limitEntry?.actorRef ?? null,
+      storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
+      capacityAdjustment: 0,
       sold: 0,
       platformSpots: null,
       platformVisible: false,
@@ -1938,6 +2070,10 @@ function applySoldCorrection(
       storedLimit: limitEntry?.storedLimit ?? null,
       storedLimitSource: limitEntry?.source ?? null,
       storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitVersion: limitEntry?.version ?? null,
+      storedLimitActorRef: limitEntry?.actorRef ?? null,
+      storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
+      capacityAdjustment: 0,
       sold: 0,
       platformSpots: null,
       platformVisible: false,
@@ -1993,6 +2129,124 @@ function applySoldCorrection(
   };
 }
 
+const CAPACITY_ADJUSTMENT_KINDS = new Set<CapacityAdjustmentKind>([
+  "platform_native_checkout",
+  "platform_hold",
+  "hold_release",
+  "seat_release",
+  "manual_edit",
+  "manual_adjustment",
+]);
+
+function applyCapacityAdjustment(
+  ctx: InternalLedgerContext,
+  event: CapacityAdjustmentShadowEvent,
+): WebhookShadowEventOutcome {
+  const target = targetKey(event.instructorSlug, event.mentorshipType);
+  let state = ctx.states.get(target);
+  if (!state) {
+    const mapping = mappingFlagsForTarget(
+      ctx.resolution,
+      event.instructorSlug,
+      event.mentorshipType,
+    );
+    const limitEntry = ctx.limits.byTarget.get(target);
+    state = {
+      target,
+      instructorSlug: event.instructorSlug,
+      mentorshipType: event.mentorshipType,
+      canonicalOfferId: mapping.primary?.canonicalOfferId ?? null,
+      publicOfferToken: mapping.primary?.publicOfferToken ?? null,
+      mappingConfidence:
+        mapping.primary === null ? "none" : mapping.primary.confidence,
+      mappingFlags: new Set(mapping.flags),
+      storedLimit: limitEntry?.storedLimit ?? null,
+      storedLimitSource: limitEntry?.source ?? null,
+      storedLimitEffectiveAt: limitEntry?.effectiveAt ?? null,
+      storedLimitVersion: limitEntry?.version ?? null,
+      storedLimitActorRef: limitEntry?.actorRef ?? null,
+      storedLimitApprovalRef: limitEntry?.approvalRef ?? null,
+      capacityAdjustment: 0,
+      sold: 0,
+      platformSpots: null,
+      platformVisible: false,
+      flags: new Set(),
+    };
+    ctx.states.set(target, state);
+  }
+  const evidenceRefs = event.evidenceRef ? [event.evidenceRef] : [];
+  if (
+    !Number.isInteger(event.delta) ||
+    event.delta === 0 ||
+    !CAPACITY_ADJUSTMENT_KINDS.has(event.adjustmentKind)
+  ) {
+    return outcomeBase(event, state, {
+      status: "rejected_invalid",
+      simulatedPlatformAction: "would_reject_invalid",
+      flags: ["invalid_capacity_adjustment"],
+      actorRef: event.actorRef,
+      reason: event.reason,
+      evidenceRefs,
+    });
+  }
+  const isManual =
+    event.adjustmentKind === "manual_edit" ||
+    event.adjustmentKind === "manual_adjustment";
+  if (isManual && (!event.actorRef?.trim() || !event.reason?.trim())) {
+    return outcomeBase(event, state, {
+      status: "rejected_invalid",
+      simulatedPlatformAction: "would_reject_invalid",
+      flags: ["manual_capacity_adjustment_requires_actor_and_reason"],
+      actorRef: event.actorRef,
+      reason: event.reason,
+      evidenceRefs,
+    });
+  }
+  const eventEffectiveAt = eventEffectiveTime(event);
+  const eventEffectiveMs = eventEffectiveAt
+    ? Date.parse(eventEffectiveAt)
+    : NaN;
+  const snapshotEffectiveMs = state.storedLimitEffectiveAt
+    ? Date.parse(state.storedLimitEffectiveAt)
+    : NaN;
+  if (
+    Number.isFinite(eventEffectiveMs) &&
+    Number.isFinite(snapshotEffectiveMs) &&
+    eventEffectiveMs < snapshotEffectiveMs
+  ) {
+    return outcomeBase(event, state, {
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+      flags: ["stale_capacity_adjustment_ignored"],
+      actorRef: event.actorRef,
+      reason: event.reason,
+      evidenceRefs,
+    });
+  }
+  const soldBefore = state.sold;
+  const remainingBefore = remainingFor(state);
+  state.capacityAdjustment += event.delta;
+  const flags = ["capacity_adjustment_applied"];
+  if (remainingFor(state) !== null && (remainingFor(state) ?? 0) < 0) {
+    flags.push("oversold_beyond_limit");
+    addStateFlag(state, "oversold_beyond_limit");
+  }
+  return {
+    ...outcomeBase(event, state, {
+      status: "applied",
+      simulatedPlatformAction: "would_update_adjustment_state",
+      soldAfter: state.sold,
+      remainingAfter: remainingFor(state),
+      flags,
+      actorRef: event.actorRef,
+      reason: event.reason,
+      evidenceRefs,
+    }),
+    soldBefore,
+    remainingBefore,
+  };
+}
+
 function processEvent(
   ctx: InternalLedgerContext,
   event: WebhookShadowEvent,
@@ -2001,7 +2255,9 @@ function processEvent(
   const priorEvent = ctx.processedEventIds.get(event.eventId);
   if (priorEvent !== undefined) {
     const state =
-      event.kind === "limit_set" || event.kind === "sold_correction"
+      event.kind === "limit_set" ||
+      event.kind === "sold_correction" ||
+      event.kind === "capacity_adjustment"
         ? ctx.states.get(
             targetKey(event.instructorSlug, event.mentorshipType),
           ) ?? null
@@ -2083,6 +2339,36 @@ function processEvent(
       });
     }
     return applyLimitSet(ctx, event);
+  }
+  if (event.kind === "capacity_adjustment") {
+    const capacityId = event.capacityAdjustmentId ?? event.adjustmentId;
+    const idem = checkIdempotencyMap(
+      ctx.capacityAdjustmentIds,
+      capacityId,
+      fingerprint,
+    );
+    if (idem.kind !== "new") {
+      const state =
+        ctx.states.get(targetKey(event.instructorSlug, event.mentorshipType)) ??
+        null;
+      return outcomeBase(event, state, {
+        status:
+          idem.kind === "duplicate" ? "duplicate_ignored" : "conflict_ignored",
+        simulatedPlatformAction:
+          idem.kind === "duplicate"
+            ? "would_skip_duplicate"
+            : "would_skip_flagged",
+        flags: [
+          idem.kind === "duplicate"
+            ? "duplicate_capacity_adjustment_id_ignored"
+            : "capacity_adjustment_id_payload_conflict",
+        ],
+        actorRef: event.actorRef,
+        reason: event.reason,
+        evidenceRefs: event.evidenceRef ? [event.evidenceRef] : [],
+      });
+    }
+    return applyCapacityAdjustment(ctx, event);
   }
   const idem = checkIdempotencyMap(
     ctx.correctionIds,
@@ -2876,6 +3162,11 @@ function buildPublicStates(ctx: InternalLedgerContext): ShadowTargetState[] {
         mappingFlags: sortedFlags(state.mappingFlags),
         storedLimit: state.storedLimit,
         storedLimitSource: state.storedLimitSource,
+        storedLimitEffectiveAt: state.storedLimitEffectiveAt,
+        storedLimitVersion: state.storedLimitVersion,
+        storedLimitActorRef: state.storedLimitActorRef,
+        storedLimitApprovalRef: state.storedLimitApprovalRef,
+        capacityAdjustment: state.capacityAdjustment,
         sold: state.sold,
         remaining,
         platformSpots: state.platformSpots,
@@ -2913,6 +3204,7 @@ export function runWebhookInventoryShadow(
     cancelIds: new Map(),
     adjustmentIds: new Map(),
     correctionIds: new Map(),
+    capacityAdjustmentIds: new Map(),
     purchasesByKey: new Map(),
     purchaseAliasIndex: new Map(),
     subscriptions: new Map(),

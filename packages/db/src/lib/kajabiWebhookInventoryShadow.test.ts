@@ -2381,3 +2381,281 @@ describe("asOf event filtering", () => {
     ).toBe(true);
   });
 });
+
+describe("stored-limit A snapshot metadata and capacity adjustments", () => {
+  it("validates strict ISO effectiveAt and approval metadata, and surfaces version/actor/approval", () => {
+    const base = makeInput({});
+    const resolution = resolveOfferMappings(base);
+    const resolved = resolveStoredLimits(
+      base.instructors,
+      [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          storedLimit: 4,
+          source: "manual_config_snapshot",
+          effectiveAt: "2026-12-10T00:00:00Z",
+          canonicalOfferId: "9000000901",
+          version: "snapshot-v2",
+          actorRef: "admin:operator-1",
+          approvalRef: "approval-42",
+          approvedBy: "approver:operator-2",
+          approvedAt: "2026-12-09T23:00:00Z",
+        },
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "group",
+          storedLimit: 2,
+          source: "fixture_synthetic",
+          effectiveAt: "2026-12-10",
+        },
+        {
+          instructorSlug: "ghost-instructor",
+          mentorshipType: "one-on-one",
+          storedLimit: 2,
+          source: "manual_config_snapshot",
+          effectiveAt: "2026-12-10T00:00:00Z",
+          approvedAt: "not-a-date",
+        },
+      ],
+      resolution,
+    );
+    expect(
+      resolved.byTarget.get(targetKey("instructor-a", "one-on-one")),
+    ).toMatchObject({
+      storedLimit: 4,
+      version: "snapshot-v2",
+      actorRef: "admin:operator-1",
+      approvalRef: "approval-42",
+      effectiveAt: "2026-12-10T00:00:00Z",
+    });
+    expect(resolved.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: "instructor-a|group",
+          flag: "stored_limit_invalid_effective_at",
+        }),
+        expect.objectContaining({
+          target: "ghost-instructor|one-on-one",
+          flag: "stored_limit_invalid_metadata",
+        }),
+      ]),
+    );
+  });
+
+  it("fails closed on canonical offer mismatch or non-numeric canonicalOfferId", () => {
+    const base = makeInput({});
+    const resolution = resolveOfferMappings(base);
+    const resolved = resolveStoredLimits(
+      base.instructors,
+      [
+        {
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          storedLimit: 3,
+          source: "manual_config_snapshot",
+          effectiveAt: "2026-12-10T00:00:00Z",
+          canonicalOfferId: "wrong-id",
+        },
+      ],
+      resolution,
+    );
+    const entry = resolved.byTarget.get(targetKey("instructor-a", "one-on-one"));
+    expect(entry?.storedLimit).toBeNull();
+    expect(resolved.flags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "stored_limit_invalid_canonical_offer_id" }),
+        expect.objectContaining({ flag: "stored_limit_offer_mismatch" }),
+      ]),
+    );
+    expect(resolved.resolvedCount).toBe(0);
+    expect(resolved.missingCount).toBe(1);
+  });
+
+  it("applies effective-dated capacity adjustments for holds, releases and manual edits idempotently", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        events: [
+          {
+            kind: "purchase",
+            eventId: "adj-purchase",
+            offerRef: "tokenAAA",
+            transactionId: "tx-adj-1",
+            quantity: 1,
+            occurredAt: "2026-12-11T00:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-hold",
+            capacityAdjustmentId: "cap-1",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -1,
+            adjustmentKind: "platform_hold",
+            occurredAt: "2026-12-11T01:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-hold-dup",
+            capacityAdjustmentId: "cap-1",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -1,
+            adjustmentKind: "platform_hold",
+            occurredAt: "2026-12-11T01:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-hold-conflict",
+            capacityAdjustmentId: "cap-1",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -2,
+            adjustmentKind: "platform_hold",
+            occurredAt: "2026-12-11T01:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-manual",
+            capacityAdjustmentId: "cap-2",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: 2,
+            adjustmentKind: "manual_edit",
+            actorRef: "admin:test",
+            reason: "fixture capacity correction",
+            approvalRef: "fixture-approval",
+            occurredAt: "2026-12-12T00:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-seat-release",
+            capacityAdjustmentId: "cap-3",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: 1,
+            adjustmentKind: "seat_release",
+            occurredAt: "2026-12-13T00:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-stale",
+            capacityAdjustmentId: "cap-stale",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -1,
+            adjustmentKind: "platform_hold",
+            occurredAt: "2026-12-01T00:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-zero",
+            capacityAdjustmentId: "cap-zero",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: 0,
+            adjustmentKind: "platform_hold",
+            occurredAt: "2026-12-13T01:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-manual-no-actor",
+            capacityAdjustmentId: "cap-no-actor",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -1,
+            adjustmentKind: "manual_adjustment",
+            reason: "missing actor",
+            occurredAt: "2026-12-13T02:00:00Z",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "adj-hold")).toMatchObject({
+      status: "applied",
+      simulatedPlatformAction: "would_update_adjustment_state",
+      soldAfter: 1,
+      remainingAfter: 0,
+    });
+    expect(outcomeFor(result, "adj-hold-dup")).toMatchObject({
+      status: "duplicate_ignored",
+      simulatedPlatformAction: "would_skip_duplicate",
+    });
+    expect(outcomeFor(result, "adj-hold-dup").flags).toContain(
+      "duplicate_capacity_adjustment_id_ignored",
+    );
+    expect(outcomeFor(result, "adj-hold-conflict").status).toBe(
+      "conflict_ignored",
+    );
+    expect(outcomeFor(result, "adj-hold-conflict").flags).toContain(
+      "capacity_adjustment_id_payload_conflict",
+    );
+    expect(outcomeFor(result, "adj-manual").remainingAfter).toBe(2);
+    expect(outcomeFor(result, "adj-seat-release").remainingAfter).toBe(3);
+    expect(outcomeFor(result, "adj-stale")).toMatchObject({
+      status: "flagged_no_change",
+      simulatedPlatformAction: "would_skip_flagged",
+    });
+    expect(outcomeFor(result, "adj-stale").flags).toContain(
+      "stale_capacity_adjustment_ignored",
+    );
+    expect(outcomeFor(result, "adj-zero").status).toBe("rejected_invalid");
+    expect(outcomeFor(result, "adj-zero").flags).toContain(
+      "invalid_capacity_adjustment",
+    );
+    expect(outcomeFor(result, "adj-manual-no-actor").status).toBe(
+      "rejected_invalid",
+    );
+    expect(outcomeFor(result, "adj-manual-no-actor").flags).toContain(
+      "manual_capacity_adjustment_requires_actor_and_reason",
+    );
+    const target = targetFor(result, "instructor-a");
+    expect(target).toMatchObject({
+      storedLimit: 2,
+      sold: 1,
+      capacityAdjustment: 2,
+      remaining: 3,
+    });
+  });
+
+  it("filters future capacity adjustments by asOf and flags oversold when adjustments consume capacity", () => {
+    const result = runWebhookInventoryShadow(
+      makeInput({
+        asOf: "2026-12-15T00:00:00Z",
+        events: [
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-available",
+            capacityAdjustmentId: "cap-available",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: -3,
+            adjustmentKind: "platform_native_checkout",
+            occurredAt: "2026-12-12T00:00:00Z",
+          },
+          {
+            kind: "capacity_adjustment",
+            eventId: "adj-future",
+            capacityAdjustmentId: "cap-future",
+            instructorSlug: "instructor-a",
+            mentorshipType: "one-on-one",
+            delta: 1,
+            adjustmentKind: "hold_release",
+            occurredAt: "2026-12-20T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    expect(outcomeFor(result, "adj-available").status).toBe("applied");
+    expect(outcomeFor(result, "adj-available").flags).toContain(
+      "oversold_beyond_limit",
+    );
+    expect(
+      result.ledger.outcomes.some((outcome) => outcome.eventId === "adj-future"),
+    ).toBe(false);
+    expect(targetFor(result, "instructor-a")).toMatchObject({
+      capacityAdjustment: -3,
+      remaining: -1,
+    });
+  });
+});

@@ -168,3 +168,25 @@ Prior PR review findings fixed in commit `7e47753`:
 ## Exact next decision for Dee
 
 **Dee decision needed:** confirm whether the current Kajabi plan exposes webhook delivery (and provide approved read-only access/fixture export for a real 15-instructor shadow run) and approve the stored-limit source (manual capacity snapshot vs explicit capacity field). If confirmed, authorize a separate reviewed implementation PR to add transaction/payment identity idempotency + refund/cancel/subscription/manual limit+crosswalk handling to the production webhook path — still shadow/alert-only first, no API add-on, no writes until shadow passes review.
+
+## Step 169 update (2026-12-29): approved stored-limit A + webhook A staging design
+
+Dee approved effective-dated capacity snapshots + adjustment semantics and webhook fail-closed staging design. This PR remains shadow/alert-only and staging-only; no production schema, secret, endpoint, or vendor provisioning was performed.
+
+### Stored-limit A (implemented in shadow engine)
+
+- `StoredLimitSnapshot` validates strict ISO `effectiveAt` (timezone required), non-negative integer `storedLimit`, non-empty optional `version`/`actorRef`/`approvalRef`/`approvedBy` metadata, strict ISO `approvedAt` when present, and numeric `canonicalOfferId` when present (invalid/mismatched canonical fails closed to `storedLimit: null` with flags). Resolution surfaces `version`, `actorRef`, `approvalRef`, `effectiveAt`, and `source` on target state.
+- Existing semantics preserved: latest snapshot at/before `asOf` wins, superseded snapshots flagged, same-timestamp conflicts unusable, future snapshots ignored against `asOf`, missing mapping/limit flagged.
+- New `capacity_adjustment` event kind adds the approved adjustment term:
+  `expectedRemaining = storedLimit - netEligiblePurchases + capacityAdjustment`.
+  Supported kinds: `platform_native_checkout`, `platform_hold`, `hold_release`, `seat_release`, `manual_edit`, `manual_adjustment`. Signed integer non-zero deltas apply idempotently via `capacityAdjustmentId`/`adjustmentId` (duplicate/conflict handled like other manual ids); manual kinds require `actorRef` + `reason`; adjustments dated before the selected snapshot `effectiveAt` are flagged stale/no-op; future adjustments are filtered by `asOf`; negative remaining flags oversold.
+- **External/owner blocker:** actual capacity source values, `version`/actor/approval owners, and the production widen-migration/backfill/dry-run/rollback plan require Dee/platform/ops approval. No production schema change or backfill was made; fixture limits remain synthetic.
+
+### Webhook A (feature-gated staging guard, default off)
+
+- Added `apps/marketing/lib/kajabi-webhook-staging.ts` and feature flag `KAJABI_WEBHOOK_HARDENING_MODE` (`off` default / `shadow` / `enforce`). Default `off` preserves existing route/onboarding/tests.
+- When enabled, all write paths require: shared secret (`KAJABI_WEBHOOK_SECRET`, >=16 chars, header `x-kajabi-webhook-secret` or query `secret`), source IP/CIDR allowlist (`KAJABI_WEBHOOK_ALLOWED_IPS`), Kajabi User-Agent, and vendor HMAC verification (`KAJABI_WEBHOOK_HMAC_SECRET` + signature header, default `x-kajabi-signature`). Missing HMAC config fails closed with 503 unless explicit risk acceptance `KAJABI_WEBHOOK_HMAC_UNAVAILABLE_ACKNOWLEDGED=1` is set; missing/wrong secret returns 401; source rejection 403.
+- `shadow` mode returns 202 shadow-only with zero Convex inventory/onboarding writes. In `enforce` mode purchase events remain on the existing path but use transaction/payment-based identity independent of event name (`kajabi:txn:` / `kajabi:pay:`) for transaction-level dedupe; refund/cancel/subscription/manual lifecycle events are shadow-only 202 with no writes, and unknown events are ignored.
+- `apps/marketing/lib/ratelimit.ts` now applies both the webhook short window (10/60s) and long window (100/1h) rather than only the short limiter; 429 `Retry-After` reflects the failing window.
+- Tests cover config parsing, IP/CIDR allowlist, shared-secret/HMAC timing-safe validation, fail-closed cases, lifecycle dispositions, hardened identity dedupe, and route shadow/lifecycle behavior. No secrets or endpoints were provisioned.
+- **External blockers:** current Kajabi plan webhook availability remains conflicting in repo docs; vendor HMAC signing capability/signature format/header cannot be verified locally; approved staging secret/allowlist/HMAC operator provisioning and a safe synthetic-event window require Dee/security/marketing approval. Until then keep flag `off`; do not treat webhook as correctness boundary.

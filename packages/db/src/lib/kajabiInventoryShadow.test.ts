@@ -5,6 +5,8 @@ import {
   computePurchaseLedger,
   extractPublicOfferToken,
   resolveOfferMappings,
+  validateOfferCrosswalkRow,
+  type OfferCrosswalkRow,
   type ShadowInstructorRow,
   type ShadowSnapshot,
 } from "./kajabiInventoryShadow";
@@ -800,5 +802,188 @@ describe("purchase ledger edge cases", () => {
     expect(
       Array.from(canceledLedger.flagsByTarget.get("a|one-on-one") ?? []),
     ).toContain("canceled_released");
+  });
+});
+
+describe("crosswalk A verification and fail-closed validation", () => {
+  const validRow: OfferCrosswalkRow = {
+    kajabiOfferId: "9000000501",
+    publicOfferToken: "tokenV1",
+    instructorSlug: "instructor-a",
+    mentorshipType: "one-on-one",
+    billingModel: "one_time",
+    verification: "verified_export",
+    source: "synthetic_approval_export",
+    verifiedAt: "2026-12-15T00:00:00Z",
+    verifierRef: "operator:synthetic",
+  };
+
+  it("accepts a complete verified_export crosswalk row and rejects invalid shapes", () => {
+    expect(validateOfferCrosswalkRow(validRow)).toEqual({
+      valid: true,
+      issues: [],
+    });
+
+    const cases: Array<[Partial<OfferCrosswalkRow>, string]> = [
+      [{ kajabiOfferId: "tokenV1" }, "invalid_numeric_offer_id"],
+      [{ kajabiOfferId: "REPLACE_ME" }, "placeholder_rejected"],
+      [{ publicOfferToken: "jordan-1on1" }, "placeholder_rejected"],
+      [{ publicOfferToken: "9000000501" }, "invalid_public_offer_token"],
+      [{ billingModel: "unknown" }, "billing_model_unknown"],
+      [{ status: "stale" }, "stale_or_retired"],
+      [{ status: "retired" }, "stale_or_retired"],
+      [{ status: "unknown" }, "unknown_status"],
+      [{ verifiedAt: "2026-12-15" }, "invalid_metadata"],
+      [{ source: undefined, verifierRef: undefined }, "invalid_metadata"],
+    ];
+    for (const [override, expectedCode] of cases) {
+      const result = validateOfferCrosswalkRow({ ...validRow, ...override });
+      expect(result.valid).toBe(false);
+      expect(result.issues.map((issue) => issue.code)).toContain(expectedCode);
+    }
+  });
+
+  it("fails closed on stale and placeholder crosswalk rows even when a token mapping exists", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "instructor-a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [
+        { ...validRow, status: "stale" },
+      ],
+      mappings: [
+        {
+          rawOfferId: "tokenV1",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          status: "active",
+          source: "legacy_sql",
+        },
+      ],
+      purchases: [
+        { transactionId: "tx-stale", offerRef: "tokenV1", status: "paid", quantity: 1 },
+      ],
+    };
+    const resolution = resolveOfferMappings(snapshot);
+    expect(resolution.byAlias.get("tokenV1")).toBeUndefined();
+    expect(resolution.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "crosswalk_stale_ignored", reference: "9000000501" }),
+        expect.objectContaining({ flag: "crosswalk_rejected_mapping", reference: "tokenV1" }),
+      ]),
+    );
+    const ledger = computePurchaseLedger(
+      snapshot.purchases,
+      resolution,
+      new Set(["instructor-a"]),
+    );
+    expect(ledger.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "unmatched_purchase_offer", reference: "tokenV1" }),
+      ]),
+    );
+    const report = compareKajabiInventoryShadow(snapshot);
+    expect(rowFor(report, "instructor-a").status).toBe("unknown");
+  });
+
+  it("fails closed on numeric mappings without a crosswalk and on conflicting canonical metadata", () => {
+    const noCrosswalk: ShadowSnapshot = {
+      instructors: [
+        { slug: "instructor-a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [],
+      mappings: [
+        {
+          rawOfferId: "9000000501",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          status: "active",
+          source: "legacy_sql",
+        },
+      ],
+      purchases: [
+        { transactionId: "tx-numeric", offerRef: "9000000501", status: "paid", quantity: 1 },
+      ],
+    };
+    const noCrosswalkResolution = resolveOfferMappings(noCrosswalk);
+    expect(noCrosswalkResolution.byAlias.size).toBe(0);
+    expect(noCrosswalkResolution.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "crosswalk_missing", reference: "9000000501" }),
+      ]),
+    );
+
+    const conflict: ShadowSnapshot = {
+      instructors: [
+        { slug: "instructor-a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [
+        validRow,
+        {
+          ...validRow,
+          publicOfferToken: "tokenV2",
+          billingModel: "subscription",
+        },
+      ],
+      mappings: [],
+      purchases: [
+        { transactionId: "tx-conflict", offerRef: "tokenV1", status: "paid", quantity: 1 },
+      ],
+    };
+    const conflictResolution = resolveOfferMappings(conflict);
+    expect(conflictResolution.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "crosswalk_conflict", reference: "9000000501" }),
+      ]),
+    );
+    const picked = conflictResolution.byAlias.get("tokenV1") ?? [];
+    expect(picked).toHaveLength(1);
+    expect(picked[0].flags.has("mapping_conflict")).toBe(true);
+    const ledger = computePurchaseLedger(
+      conflict.purchases,
+      conflictResolution,
+      new Set(["instructor-a"]),
+    );
+    expect(ledger.consumedByTarget.size).toBe(0);
+    expect(ledger.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "ambiguous_purchase_offer", reference: "tokenV1" }),
+      ]),
+    );
+    expect(rowFor(compareKajabiInventoryShadow(conflict), "instructor-a").status).toBe(
+      "unknown",
+    );
+  });
+
+  it("flags a billing-model conflict between a mapping row and its crosswalk", () => {
+    const snapshot: ShadowSnapshot = {
+      instructors: [
+        { slug: "instructor-a", storedLimit: 2, platformSpots: 2, platformVisible: true },
+      ],
+      crosswalks: [validRow],
+      mappings: [
+        {
+          rawOfferId: "tokenV1",
+          instructorSlug: "instructor-a",
+          mentorshipType: "one-on-one",
+          billingModel: "subscription",
+          status: "active",
+          source: "legacy_sql",
+        },
+      ],
+      purchases: [],
+    };
+    const resolution = resolveOfferMappings(snapshot);
+    expect(resolution.globalFlags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ flag: "mapping_conflict", reference: "tokenV1" }),
+      ]),
+    );
+    const offer = (resolution.byAlias.get("tokenV1") ?? [])[0];
+    expect(offer.flags.has("billing_model_conflict")).toBe(true);
+    expect(offer.flags.has("mapping_conflict")).toBe(true);
+    expect(rowFor(compareKajabiInventoryShadow(snapshot), "instructor-a").status).toBe(
+      "unknown",
+    );
   });
 });

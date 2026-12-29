@@ -124,3 +124,13 @@ Conditions before any reconciliation writes (owner Dee/coordinator unless noted)
 ## Exact next decision for Dee
 
 **Dee decision needed:** authorize the recommended hybrid path — confirm the current Kajabi plan/API availability, provide a read-only API credential/export (owner: Dee via secure path; no value in chat) and approve building the canonical numeric-offer crosswalk + read-only API reconciliation shadow for the 15 instructors (and the separate `stored-limit` capacity field/backfill) before any platform writes. If API access is not available, explicitly accept webhook-only as interim with the listed guardrails.
+
+## Step 169 update (2026-12-29): approved crosswalk A validation
+
+Dee approved Option A for canonical offer mapping (numeric `offer.id` canonical + verified 15-offer crosswalk). The shadow comparator now implements the locally testable contract while keeping the fixture synthetic-only:
+
+- `OfferCrosswalkRow` requires canonical numeric `kajabiOfferId`, public-token alias `publicOfferToken`, instructor + mentorship type, explicit `billingModel` (`one_time`/`subscription`), and verification metadata (`documented`, `synthetic_fixture`, or `verified_export` with `source`/`verifierRef`/`verifiedAt`).
+- `validateOfferCrosswalkRow` and `resolveOfferMappings` reject placeholders, non-numeric canonical ids, non-token aliases, unknown billing models, stale/retired/unknown status, invalid verification metadata, and canonical/token/billing conflicts. Invalid rows fail closed and mappings/public URLs referencing rejected rows do not silently fall back to token-only routing.
+- Numeric mapping rows require a valid crosswalk row; mapping rows whose billing model disagrees with their crosswalk are conflicts. Multiple active tokens for one canonical numeric identity are preserved as aliases and flagged/combined through the existing alias pool (no fabricated offer data).
+- Added regression tests for stale/placeholder rejection, numeric-without-crosswalk fail-closed, canonical billing conflict, mapping/crosswalk billing mismatch, and verified-export metadata. Fixture remains explicitly synthetic (`synthetic_fixture`) except the single documented `ADNkiMXF -> 2149759054` repo crosswalk.
+- **External blocker (unchanged):** approved read-only 15-offer export/verification by Dee/coordinator + platform/Kajabi ops (numeric `offer.id` ↔ public token ↔ instructor slug ↔ type ↔ billing model with source/export timestamp/verifier) is still required before replacing fixture crosswalks or writing live mappings. Backfill into `kajabiOfferMappings` must be a separate reviewed migration/import with dry-run, audit, and rollback; no production schema/mapping writes and no invented real mappings were made.

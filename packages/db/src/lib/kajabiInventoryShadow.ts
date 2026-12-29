@@ -27,6 +27,12 @@ export type MappingSource =
 
 export type MappingStatus = "active" | "legacy";
 
+export type CrosswalkStatus = "active" | "stale" | "retired" | "unknown";
+export type CrosswalkVerification =
+  | "documented"
+  | "synthetic_fixture"
+  | "verified_export";
+
 export type OfferCrosswalkRow = {
   /** Kajabi internal offer id from webhook `offer.id` / API. Canonical key. */
   kajabiOfferId: string;
@@ -35,7 +41,15 @@ export type OfferCrosswalkRow = {
   instructorSlug: string;
   mentorshipType: MentorshipType;
   billingModel: BillingModel;
-  verification: "documented" | "synthetic_fixture";
+  verification: CrosswalkVerification;
+  /** Defaults to active for legacy fixture rows; stale/retired/unknown fail closed. */
+  status?: CrosswalkStatus;
+  /** Provenance metadata for verified crosswalk exports. */
+  source?: string;
+  /** ISO timestamp of the verification/export. */
+  verifiedAt?: string;
+  /** Operator/verifier reference (name or opaque id, never a secret). */
+  verifierRef?: string;
   notes?: string;
 };
 
@@ -113,6 +127,14 @@ export type MappingFlag =
   | "mapping_conflict"
   | "mapping_url_token_mismatch"
   | "billing_model_unknown"
+  | "billing_model_conflict"
+  | "crosswalk_conflict"
+  | "crosswalk_stale_ignored"
+  | "crosswalk_unknown_status_ignored"
+  | "crosswalk_placeholder_rejected"
+  | "crosswalk_invalid"
+  | "crosswalk_missing"
+  | "crosswalk_rejected_mapping"
   | "missing_offer_mapping";
 
 export type PurchaseFlag =
@@ -292,6 +314,162 @@ function flagsToArray<T>(flags: Set<T>): T[] {
   return Array.from(flags).sort();
 }
 
+export function isIsoUtcTimestamp(value: string): boolean {
+  const trimmed = value.trim();
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(trimmed));
+}
+
+export type CrosswalkValidationIssue = {
+  code:
+    | "placeholder_rejected"
+    | "invalid_numeric_offer_id"
+    | "invalid_public_offer_token"
+    | "invalid_instructor_slug"
+    | "invalid_mentorship_type"
+    | "billing_model_unknown"
+    | "invalid_verification"
+    | "stale_or_retired"
+    | "unknown_status"
+    | "invalid_metadata";
+  field: keyof OfferCrosswalkRow | "row";
+  detail: string;
+};
+
+export function validateOfferCrosswalkRow(
+  row: OfferCrosswalkRow,
+): { valid: boolean; issues: CrosswalkValidationIssue[] } {
+  const issues: CrosswalkValidationIssue[] = [];
+  const numeric = typeof row.kajabiOfferId === "string" ? row.kajabiOfferId.trim() : "";
+  const numericKind = classifyOfferId(numeric);
+  if (numericKind === "legacy_placeholder") {
+    issues.push({
+      code: "placeholder_rejected",
+      field: "kajabiOfferId",
+      detail: "Crosswalk kajabiOfferId is a placeholder, not a canonical numeric offer id.",
+    });
+  } else if (numericKind !== "numeric_id") {
+    issues.push({
+      code: "invalid_numeric_offer_id",
+      field: "kajabiOfferId",
+      detail: "Crosswalk kajabiOfferId must be the canonical numeric Kajabi offer.id.",
+    });
+  }
+
+  const token =
+    typeof row.publicOfferToken === "string" ? row.publicOfferToken.trim() : "";
+  const tokenKind = classifyOfferId(token);
+  if (tokenKind === "legacy_placeholder") {
+    issues.push({
+      code: "placeholder_rejected",
+      field: "publicOfferToken",
+      detail: "Crosswalk publicOfferToken is a placeholder.",
+    });
+  } else if (tokenKind !== "public_token") {
+    issues.push({
+      code: "invalid_public_offer_token",
+      field: "publicOfferToken",
+      detail: "Crosswalk publicOfferToken must be a public offer token alias, not a numeric id.",
+    });
+  }
+
+  if (
+    typeof row.instructorSlug !== "string" ||
+    row.instructorSlug.trim().length === 0
+  ) {
+    issues.push({
+      code: "invalid_instructor_slug",
+      field: "instructorSlug",
+      detail: "Crosswalk instructorSlug is required.",
+    });
+  }
+  if (row.mentorshipType !== "one-on-one" && row.mentorshipType !== "group") {
+    issues.push({
+      code: "invalid_mentorship_type",
+      field: "mentorshipType",
+      detail: "Crosswalk mentorshipType must be one-on-one or group.",
+    });
+  }
+  if (row.billingModel !== "one_time" && row.billingModel !== "subscription") {
+    issues.push({
+      code: "billing_model_unknown",
+      field: "billingModel",
+      detail: "Crosswalk billingModel is required (one_time or subscription).",
+    });
+  }
+
+  const verification = String(row.verification);
+  if (
+    verification !== "documented" &&
+    verification !== "synthetic_fixture" &&
+    verification !== "verified_export"
+  ) {
+    issues.push({
+      code: "invalid_verification",
+      field: "verification",
+      detail: `Unsupported crosswalk verification value: ${verification}.`,
+    });
+  }
+
+  const status = row.status ?? "active";
+  if (status === "stale" || status === "retired") {
+    issues.push({
+      code: "stale_or_retired",
+      field: "status",
+      detail: `Crosswalk status ${status} fails closed until re-verified.`,
+    });
+  } else if (status !== "active") {
+    issues.push({
+      code: "unknown_status",
+      field: "status",
+      detail: `Crosswalk status ${String(status)} fails closed.`,
+    });
+  }
+
+  if (row.verifiedAt !== undefined && !isIsoUtcTimestamp(row.verifiedAt)) {
+    issues.push({
+      code: "invalid_metadata",
+      field: "verifiedAt",
+      detail: "Crosswalk verifiedAt must be an ISO timestamp with timezone.",
+    });
+  }
+  if (verification === "verified_export") {
+    if (!row.source?.trim() || !row.verifierRef?.trim() || !row.verifiedAt) {
+      issues.push({
+        code: "invalid_metadata",
+        field: "row",
+        detail:
+          "verified_export crosswalk rows require source, verifierRef, and verifiedAt.",
+      });
+    }
+  }
+
+  return { valid: issues.length === 0, issues };
+}
+
+function crosswalkIssueFlag(
+  issue: CrosswalkValidationIssue,
+): MappingFlag {
+  if (
+    issue.code === "placeholder_rejected" ||
+    issue.code === "invalid_numeric_offer_id" ||
+    issue.code === "invalid_public_offer_token"
+  ) {
+    return issue.code === "placeholder_rejected"
+      ? "crosswalk_placeholder_rejected"
+      : "crosswalk_invalid";
+  }
+  if (issue.code === "stale_or_retired") return "crosswalk_stale_ignored";
+  if (issue.code === "unknown_status") return "crosswalk_unknown_status_ignored";
+  return "crosswalk_invalid";
+}
+
 export function resolveOfferMappings(
   snapshot: Pick<ShadowSnapshot, "crosswalks" | "mappings" | "instructors">,
 ): MappingResolutionSummary {
@@ -313,14 +491,97 @@ export function resolveOfferMappings(
 
   const crosswalkByNumeric = new Map<string, OfferCrosswalkRow>();
   const crosswalkByToken = new Map<string, OfferCrosswalkRow>();
+  const rejectedCrosswalkTokens = new Set<string>();
+  const rejectedCrosswalkNumerics = new Set<string>();
+  const validCrosswalkRows: OfferCrosswalkRow[] = [];
 
   for (const row of snapshot.crosswalks) {
     const numeric = row.kajabiOfferId.trim();
     const token = row.publicOfferToken.trim();
+    const validation = validateOfferCrosswalkRow(row);
+    if (!validation.valid) {
+      // Placeholder/unknown/stale/invalid crosswalk rows fail closed: they
+      // cannot seed aliases and mappings referencing them are not allowed to
+      // silently fall back to token-only routing.
+      if (token.length > 0) rejectedCrosswalkTokens.add(token);
+      if (numeric.length > 0) rejectedCrosswalkNumerics.add(numeric);
+      const flags = new Set(
+        validation.issues.map((issue) => crosswalkIssueFlag(issue)),
+      );
+      for (const flag of flags) {
+        globalFlags.push({
+          flag,
+          reference: numeric || token || "(empty)",
+          detail: validation.issues
+            .map((issue) => `${issue.field}: ${issue.detail}`)
+            .join(" "),
+        });
+      }
+      continue;
+    }
+    validCrosswalkRows.push(row);
     // Keep the first value in the lookup maps; duplicate crosswalk identities
     // are handled explicitly below as conflicts rather than silently overwritten.
     if (!crosswalkByNumeric.has(numeric)) crosswalkByNumeric.set(numeric, row);
     if (!crosswalkByToken.has(token)) crosswalkByToken.set(token, row);
+  }
+
+  // Detect conflicting metadata for the same canonical numeric id. Multiple
+  // tokens for the same target/billing model are allowed aliases; disagreeing
+  // instructor/type/billing metadata fails closed.
+  const crosswalkConflictNumerics = new Set<string>();
+  const crosswalkConflictTokens = new Set<string>();
+  const byNumericValidation = new Map<string, OfferCrosswalkRow[]>();
+  for (const row of validCrosswalkRows) {
+    const numeric = row.kajabiOfferId.trim();
+    const list = byNumericValidation.get(numeric) ?? [];
+    list.push(row);
+    byNumericValidation.set(numeric, list);
+  }
+  for (const [numeric, rows] of byNumericValidation.entries()) {
+    const identities = new Set(
+      rows.map(
+        (row) =>
+          `${row.instructorSlug.trim()}|${row.mentorshipType}|${row.billingModel}`,
+      ),
+    );
+    if (identities.size > 1) {
+      crosswalkConflictNumerics.add(numeric);
+      for (const row of rows) {
+        crosswalkConflictTokens.add(row.publicOfferToken.trim());
+      }
+      globalFlags.push({
+        flag: "crosswalk_conflict",
+        reference: numeric,
+        detail: `Canonical offer id ${numeric} has conflicting instructor/type/billing crosswalk rows: ${Array.from(identities).sort().join(", ")}.`,
+      });
+    }
+  }
+  const byTokenValidation = new Map<string, OfferCrosswalkRow[]>();
+  for (const row of validCrosswalkRows) {
+    const token = row.publicOfferToken.trim();
+    const list = byTokenValidation.get(token) ?? [];
+    list.push(row);
+    byTokenValidation.set(token, list);
+  }
+  for (const [token, rows] of byTokenValidation.entries()) {
+    const identities = new Set(
+      rows.map(
+        (row) =>
+          `${row.kajabiOfferId.trim()}|${row.instructorSlug.trim()}|${row.mentorshipType}|${row.billingModel}`,
+      ),
+    );
+    if (identities.size > 1) {
+      crosswalkConflictTokens.add(token);
+      for (const row of rows) {
+        crosswalkConflictNumerics.add(row.kajabiOfferId.trim());
+      }
+      globalFlags.push({
+        flag: "crosswalk_conflict",
+        reference: token,
+        detail: `Public token ${token} maps to conflicting canonical crosswalk identities: ${Array.from(identities).sort().join(", ")}.`,
+      });
+    }
   }
 
   const addCandidate = (candidate: Candidate): void => {
@@ -328,20 +589,24 @@ export function resolveOfferMappings(
   };
 
   // 1. Crosswalk rows are the canonical identity spine.
-  for (const row of snapshot.crosswalks) {
+  for (const row of validCrosswalkRows) {
     const token = row.publicOfferToken.trim();
+    const numeric = row.kajabiOfferId.trim();
+    const flags = new Set<MappingFlag>();
+    if (crosswalkConflictNumerics.has(numeric) || crosswalkConflictTokens.has(token)) {
+      flags.add("crosswalk_conflict");
+      flags.add("mapping_conflict");
+    }
     addCandidate({
-      canonicalOfferId: row.kajabiOfferId.trim(),
+      canonicalOfferId: numeric,
       publicOfferToken: token,
       publicOfferTokens: new Set([token]),
-      instructorSlug: row.instructorSlug,
+      instructorSlug: row.instructorSlug.trim(),
       mentorshipType: row.mentorshipType,
       billingModel: row.billingModel,
-      confidence: "high",
+      confidence: flags.has("mapping_conflict") ? "low" : "high",
       sources: new Set<MappingSource>(),
-      flags: new Set<MappingFlag>(
-        row.billingModel === "unknown" ? ["billing_model_unknown"] : [],
-      ),
+      flags,
       legacyOnly: false,
     });
   }
@@ -376,15 +641,35 @@ export function resolveOfferMappings(
     let publicOfferToken: string | null = null;
 
     if (kind === "numeric_id") {
-      crosswalk = crosswalkByNumeric.get(rawTrimmed);
-      canonicalOfferId = crosswalk?.kajabiOfferId.trim() ?? rawTrimmed;
-      publicOfferToken = crosswalk?.publicOfferToken.trim() ?? null;
-      if (!crosswalk) {
-        flags.add("legacy_token_only_mapping");
-        flags.add("mapping_key_not_canonical");
+      if (rejectedCrosswalkNumerics.has(rawTrimmed)) {
+        globalFlags.push({
+          flag: "crosswalk_rejected_mapping",
+          reference: rawTrimmed,
+          detail: `Numeric mapping ${rawTrimmed} references a rejected/stale crosswalk row and fails closed.`,
+        });
+        continue;
       }
+      crosswalk = crosswalkByNumeric.get(rawTrimmed);
+      if (!crosswalk) {
+        globalFlags.push({
+          flag: "crosswalk_missing",
+          reference: rawTrimmed,
+          detail: `Numeric mapping ${rawTrimmed} has no verified numeric/token/instructor/type/billing crosswalk row; fails closed.`,
+        });
+        continue;
+      }
+      canonicalOfferId = crosswalk.kajabiOfferId.trim();
+      publicOfferToken = crosswalk.publicOfferToken.trim();
     } else {
       // A token stored in `offer_id` is an alias, not the canonical numeric id.
+      if (rejectedCrosswalkTokens.has(rawTrimmed)) {
+        globalFlags.push({
+          flag: "crosswalk_rejected_mapping",
+          reference: rawTrimmed,
+          detail: `Token mapping ${rawTrimmed} references a rejected/stale crosswalk row and fails closed.`,
+        });
+        continue;
+      }
       crosswalk = crosswalkByToken.get(rawTrimmed);
       publicOfferToken = rawTrimmed;
       canonicalOfferId = crosswalk?.kajabiOfferId.trim() ?? null;
@@ -402,7 +687,7 @@ export function resolveOfferMappings(
 
     if (crosswalk) {
       if (
-        crosswalk.instructorSlug !== row.instructorSlug ||
+        crosswalk.instructorSlug.trim() !== row.instructorSlug ||
         crosswalk.mentorshipType !== row.mentorshipType
       ) {
         flags.add("mapping_conflict");
@@ -410,6 +695,19 @@ export function resolveOfferMappings(
           flag: "mapping_conflict",
           reference: rawTrimmed,
           detail: `Mapping row targets ${row.instructorSlug}/${row.mentorshipType} but crosswalk targets ${crosswalk.instructorSlug}/${crosswalk.mentorshipType}.`,
+        });
+      }
+      if (
+        row.billingModel !== undefined &&
+        row.billingModel !== "unknown" &&
+        row.billingModel !== crosswalk.billingModel
+      ) {
+        flags.add("billing_model_conflict");
+        flags.add("mapping_conflict");
+        globalFlags.push({
+          flag: "mapping_conflict",
+          reference: rawTrimmed,
+          detail: `Mapping billing model ${row.billingModel} conflicts with crosswalk billing model ${crosswalk.billingModel}.`,
         });
       }
     }
@@ -453,6 +751,14 @@ export function resolveOfferMappings(
           flag: "legacy_placeholder_ignored",
           reference: link.url,
           detail: `Public offer URL for ${instructor.slug}/${link.mentorshipType} contains a placeholder token.`,
+        });
+        continue;
+      }
+      if (rejectedCrosswalkTokens.has(token)) {
+        globalFlags.push({
+          flag: "crosswalk_rejected_mapping",
+          reference: link.url,
+          detail: `Public offer URL for ${instructor.slug}/${link.mentorshipType} references a rejected/stale crosswalk token and fails closed.`,
         });
         continue;
       }
