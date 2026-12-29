@@ -291,6 +291,72 @@ describe("support inbox shadow state and ingest idempotency", () => {
     expect(remaining.map((row) => row.emailIdHash)).toEqual([hex("f")]);
   });
 
+  test("poll-state endpoint requires auth, validates opaque ids, persists, and clears cursors", async () => {
+    const t = convexTest(schema, modules);
+    process.env.CONVEX_HTTP_KEY = "test-http-key-q55";
+    await t.mutation(
+      internal.supportInboxShadow.ensureSupportInboxShadowState,
+      {}
+    );
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: "Bearer test-http-key-q55",
+    };
+    expect(
+      (
+        await t.fetch("/support-inbox/shadow/poll-state", {
+          method: "POST",
+          body: JSON.stringify({ newestSeenId: "resend-1", pollCursor: null }),
+        })
+      ).status
+    ).toBe(401);
+    for (const badBody of [
+      { newestSeenId: "../bad", pollCursor: null },
+      { newestSeenId: "resend-1", pollCursor: "x".repeat(201) },
+      { newestSeenId: "resend-1" },
+    ]) {
+      const response = await t.fetch("/support-inbox/shadow/poll-state", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify(badBody),
+      });
+      expect(response.status).toBe(400);
+    }
+    const saved = await t.fetch("/support-inbox/shadow/poll-state", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        newestSeenId: "resend-1",
+        pollCursor: "resend-2",
+      }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({
+      updated: true,
+      newestSeenId: "resend-1",
+      pollCursor: "resend-2",
+    });
+    let state = await t.query(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    expect(state?.newestSeenId).toBe("resend-1");
+    expect(state?.pollCursor).toBe("resend-2");
+
+    const cleared = await t.fetch("/support-inbox/shadow/poll-state", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ newestSeenId: "resend-1", pollCursor: null }),
+    });
+    expect(cleared.status).toBe(200);
+    state = await t.query(
+      internal.supportInboxShadow.getSupportInboxShadowState,
+      {}
+    );
+    expect(state?.newestSeenId).toBe("resend-1");
+    expect(state?.pollCursor).toBeNull();
+  });
+
   test("HTTP ingest requires auth, validates metadata shape, and ignores raw body fields", async () => {
     const t = convexTest(schema, modules);
     process.env.CONVEX_HTTP_KEY = "test-http-key-q55";
@@ -609,6 +675,105 @@ describe("support inbox gated digest + urgent Discord + Muse seam", () => {
       reason: "disabled",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      await t.query(internal.supportInboxShadow.getSupportInboxShadowState, {})
+    ).toBeNull();
+  });
+
+  test("retention cleanup runs even while delivery flags are off", async () => {
+    const t = convexTest(schema, modules);
+    process.env.CONVEX_HTTP_KEY = "test-http-key-q55";
+    setDigestEnv({});
+    const now = Date.now();
+    const old = now - 91 * 24 * 60 * 60 * 1000;
+    await t.run(async (ctx) => {
+      await ctx.db.insert("supportInboxMessages", {
+        emailIdHash: hex("a"),
+        groupKey: hex("b"),
+        sender: "student@example.test",
+        subject: "Old message",
+        receivedAt: old,
+        firstSeenAt: old,
+        priority: "P3",
+        urgent: false,
+        quarantined: false,
+        signalCode: "general",
+        retainUntil: now - 1,
+        createdAt: old,
+      });
+      await ctx.db.insert("supportInboxIgnoredEmails", {
+        emailIdHash: hex("c"),
+        firstSeenAt: old,
+        retainUntil: now - 1,
+        createdAt: old,
+      });
+      await ctx.db.insert("opsAlerts", {
+        severity: "critical",
+        event: SUPPORT_INBOX_URGENT_EVENT,
+        dedupeKey: "support-inbox:urgent:old",
+        message: "old copy",
+        delivered: true,
+        createdAt: old,
+      });
+      await ctx.db.insert("supportInboxAlertRuns", {
+        key: "support-inbox:muse-digest:old",
+        kind: "muse_digest",
+        status: "delivered",
+        attempts: 1,
+        createdAt: old,
+        updatedAt: old,
+      });
+      await ctx.db.insert("supportInboxIgnoredEmails", {
+        emailIdHash: hex("d"),
+        firstSeenAt: old,
+        retainUntil: now - 1,
+        createdAt: old,
+      });
+    });
+
+    const urgent = await t.action(
+      internal.supportInboxShadow.runSupportInboxUrgentAlerts,
+      {}
+    );
+    expect(urgent).toMatchObject({
+      skipped: true,
+      reason: "disabled",
+      purgedExpired: 5,
+    });
+    expect(
+      await t.run(async (ctx) => ({
+        messages: (await ctx.db.query("supportInboxMessages").collect()).length,
+        ignored: (
+          await ctx.db.query("supportInboxIgnoredEmails").collect()
+        ).length,
+        alerts: (await ctx.db.query("opsAlerts").collect()).length,
+        runs: (await ctx.db.query("supportInboxAlertRuns").collect()).length,
+      }))
+    ).toEqual({ messages: 0, ignored: 0, alerts: 0, runs: 0 });
+
+    await t.run(async (ctx) => {
+      await ctx.db.insert("supportInboxIgnoredEmails", {
+        emailIdHash: hex("e"),
+        firstSeenAt: old,
+        retainUntil: now - 1,
+        createdAt: old,
+      });
+    });
+    const digest = (await t.action(
+      internal.supportInboxShadow.runSupportInboxDigest,
+      {}
+    )) as SupportInboxDigestRunSummary;
+    expect(digest).toMatchObject({
+      skipped: true,
+      reason: "disabled",
+      purgedExpired: 1,
+    });
+    expect(
+      await t.run(
+        async (ctx) =>
+          (await ctx.db.query("supportInboxIgnoredEmails").collect()).length
+      )
+    ).toBe(0);
     expect(
       await t.query(internal.supportInboxShadow.getSupportInboxShadowState, {})
     ).toBeNull();

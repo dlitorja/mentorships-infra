@@ -89,7 +89,21 @@ type PollSummary = {
   urgent: number;
   quarantined: number;
   capHit: boolean;
+  incompleteScan: boolean;
   pagesScanned: number;
+};
+
+type ScannedSupportInboxPage = {
+  rowCount: number;
+  firstId: string | null;
+  lastId: string | null;
+  boundaryReached: boolean;
+  pageSupport: number;
+  pageIgnored: number;
+  pageDetails: number;
+  pageSkippedKnown: number;
+  pageCapHit: boolean;
+  pageMetadata: SupportInboxIngestMessage[];
 };
 
 function resendReceivingKey(): string {
@@ -229,6 +243,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
         urgent: 0,
         quarantined: 0,
         capHit: false,
+        incompleteScan: false,
         pagesScanned: 0,
       };
     }
@@ -244,13 +259,23 @@ export const supportInboxShadowPoll = inngest.createFunction(
       );
     }
 
-    await step.run("ensure-shadow-state", async () => {
+    const ensured = await step.run("ensure-shadow-state", async () => {
       // No clock/shadow override is sent; Convex persists server-side once.
       return await convexServerCall<{
         created: boolean;
         shadowStartedAt: number;
+        newestSeenId?: string | null;
+        pollCursor?: string | null;
       }>("/support-inbox/shadow/ensure", {});
     });
+    const existingNewestSeenId =
+      typeof ensured?.newestSeenId === "string" && ensured.newestSeenId
+        ? ensured.newestSeenId
+        : null;
+    const existingPollCursor =
+      typeof ensured?.pollCursor === "string" && ensured.pollCursor
+        ? ensured.pollCursor
+        : null;
 
     const metadata: SupportInboxIngestMessage[] = [];
     let listed = 0;
@@ -258,151 +283,259 @@ export const supportInboxShadowPoll = inngest.createFunction(
     let skippedKnown = 0;
     let supportMatched = 0;
     let ignoredNonSupport = 0;
-    let capHit = false;
     let pagesScanned = 0;
-    let after: string | undefined;
+    let detailCapHit = false;
+    let pageLimitHit = false;
+    let nextNewestSeenId = existingNewestSeenId;
+    let nextPollCursor = existingPollCursor;
 
-    for (let page = 0; page < SUPPORT_INBOX_MAX_LIST_PAGES; page += 1) {
-      const pageSummary = await step.run(
-        `poll-received-emails-${page}`,
-        async () => {
-          const params = new URLSearchParams({
-            limit: String(SUPPORT_INBOX_LIST_PAGE_SIZE),
+    const scanPage = async (
+      pageAfter: string | undefined,
+      stepName: string,
+      stopAtId?: string | null
+    ): Promise<ScannedSupportInboxPage> => {
+      return await step.run(stepName, async (): Promise<ScannedSupportInboxPage> => {
+        const params = new URLSearchParams({
+          limit: String(SUPPORT_INBOX_LIST_PAGE_SIZE),
+        });
+        if (pageAfter) params.set("after", pageAfter);
+        const pageResult = await resendGet(
+          `/emails/receiving?${params.toString()}`,
+          key,
+          ReceivedEmailListResponseSchema
+        );
+        const rows = pageResult.data ?? [];
+        let boundaryReached = false;
+        let candidateRows = rows;
+        if (stopAtId) {
+          const boundaryIndex = rows.findIndex((row) => {
+            const rowId = typeof row.id === "string" ? row.id.trim() : "";
+            return rowId.length > 0 && rowId === stopAtId;
           });
-          if (after) params.set("after", after);
-          const pageResult = await resendGet(
-            `/emails/receiving?${params.toString()}`,
-            key,
-            ReceivedEmailListResponseSchema
-          );
-          const rows = pageResult.data ?? [];
-          let pageSupport = 0;
-          let pageIgnored = 0;
-          let pageDetails = 0;
-          let pageSkippedKnown = 0;
-          let pageCapHit = false;
-          const pageMetadata: SupportInboxIngestMessage[] = [];
-          const pageIgnoredHashes: string[] = [];
-          const hashById = new Map<string, string>();
-          const hashes: string[] = [];
-
-          for (const summary of rows) {
-            const id =
-              typeof summary.id === "string" ? summary.id.trim() : "";
-            if (id.length === 0) continue;
-            const emailIdHash = await sha256HexForSupportInbox(id);
-            hashById.set(id, emailIdHash);
-            hashes.push(emailIdHash);
+          if (boundaryIndex >= 0) {
+            boundaryReached = true;
+            candidateRows = rows.slice(0, boundaryIndex);
           }
-          const unseen = new Set<string>();
-          if (hashes.length > 0) {
-            const filtered = await convexServerCall<{ unseen: string[] }>(
-              "/support-inbox/shadow/filter-unseen",
-              { emailIdHashes: Array.from(new Set(hashes)) }
-            );
-            for (const hash of filtered.unseen ?? []) unseen.add(hash);
-          }
-
-          for (const summary of rows) {
-            const id =
-              typeof summary.id === "string" ? summary.id.trim() : "";
-            if (id.length === 0) {
-              pageIgnored += 1;
-              continue;
-            }
-            const emailIdHash = hashById.get(id) ?? "";
-            if (!unseen.has(emailIdHash)) {
-              pageSkippedKnown += 1;
-              continue;
-            }
-            if (
-              detailsFetched + pageDetails >=
-              SUPPORT_INBOX_MAX_DETAIL_FETCHES_PER_POLL
-            ) {
-              pageCapHit = true;
-              break;
-            }
-            const detail = await resendGet(
-              `/emails/receiving/${encodeURIComponent(id)}`,
-              key,
-              ReceivedEmailDetailSchema
-            );
-            pageDetails += 1;
-            const recipient = detectSupportInboxRecipient({
-              to: detail.to ?? summary.to,
-              headers: detail.headers ?? summary.headers,
-              text: detail.text,
-              html: detail.html,
-            });
-            if (!recipient.matched) {
-              pageIgnored += 1;
-              pageIgnoredHashes.push(emailIdHash);
-              continue;
-            }
-            const classification = classifySupportInboxMessage({
-              from: detail.from ?? summary.from,
-              subject: detail.subject ?? summary.subject,
-              text: detail.text,
-              html: detail.html,
-            });
-            const groupKey = await supportInboxGroupKey({
-              sender: classification.sender,
-              subject: classification.subject,
-            });
-            pageMetadata.push({
-              emailIdHash,
-              groupKey,
-              sender: classification.sender,
-              subject: classification.subject,
-              receivedAt: parseReceivedAt(
-                detail.created_at ?? summary.created_at,
-                Date.now()
-              ),
-              priority: classification.priority,
-              urgent: classification.urgent,
-              quarantined: classification.quarantined,
-              signalCode: classification.signalCode,
-            });
-            pageSupport += 1;
-          }
-
-          if (pageIgnoredHashes.length > 0) {
-            await convexServerCall<{ inserted: number; duplicates: number }>(
-              "/support-inbox/shadow/mark-ignored",
-              { emailIdHashes: Array.from(new Set(pageIgnoredHashes)) }
-            );
-          }
-
-          return {
-            rowCount: rows.length,
-            lastId:
-              typeof rows[rows.length - 1]?.id === "string"
-                ? rows[rows.length - 1]?.id
-                : null,
-            pageSupport,
-            pageIgnored,
-            pageDetails,
-            pageSkippedKnown,
-            pageCapHit,
-            pageMetadata,
-          };
         }
-      );
+        let pageSupport = 0;
+        let pageIgnored = 0;
+        let pageDetails = 0;
+        let pageSkippedKnown = 0;
+        let pageCapHit = false;
+        const pageMetadata: SupportInboxIngestMessage[] = [];
+        const pageIgnoredHashes: string[] = [];
+        const hashById = new Map<string, string>();
+        const hashes: string[] = [];
 
+        for (const summary of candidateRows) {
+          const id =
+            typeof summary.id === "string" ? summary.id.trim() : "";
+          if (id.length === 0) continue;
+          const emailIdHash = await sha256HexForSupportInbox(id);
+          hashById.set(id, emailIdHash);
+          hashes.push(emailIdHash);
+        }
+        const unseen = new Set<string>();
+        if (hashes.length > 0) {
+          const filtered = await convexServerCall<{ unseen: string[] }>(
+            "/support-inbox/shadow/filter-unseen",
+            { emailIdHashes: Array.from(new Set(hashes)) }
+          );
+          for (const hash of filtered.unseen ?? []) unseen.add(hash);
+        }
+
+        for (const summary of candidateRows) {
+          const id =
+            typeof summary.id === "string" ? summary.id.trim() : "";
+          if (id.length === 0) {
+            pageIgnored += 1;
+            continue;
+          }
+          const emailIdHash = hashById.get(id) ?? "";
+          if (!unseen.has(emailIdHash)) {
+            pageSkippedKnown += 1;
+            continue;
+          }
+          if (
+            detailsFetched + pageDetails >=
+            SUPPORT_INBOX_MAX_DETAIL_FETCHES_PER_POLL
+          ) {
+            pageCapHit = true;
+            break;
+          }
+          const detail = await resendGet(
+            `/emails/receiving/${encodeURIComponent(id)}`,
+            key,
+            ReceivedEmailDetailSchema
+          );
+          pageDetails += 1;
+          const recipient = detectSupportInboxRecipient({
+            to: detail.to ?? summary.to,
+            headers: detail.headers ?? summary.headers,
+            text: detail.text,
+            html: detail.html,
+          });
+          if (!recipient.matched) {
+            pageIgnored += 1;
+            pageIgnoredHashes.push(emailIdHash);
+            continue;
+          }
+          const classification = classifySupportInboxMessage({
+            from: detail.from ?? summary.from,
+            subject: detail.subject ?? summary.subject,
+            text: detail.text,
+            html: detail.html,
+          });
+          const groupKey = await supportInboxGroupKey({
+            sender: classification.sender,
+            subject: classification.subject,
+          });
+          pageMetadata.push({
+            emailIdHash,
+            groupKey,
+            sender: classification.sender,
+            subject: classification.subject,
+            receivedAt: parseReceivedAt(
+              detail.created_at ?? summary.created_at,
+              Date.now()
+            ),
+            priority: classification.priority,
+            urgent: classification.urgent,
+            quarantined: classification.quarantined,
+            signalCode: classification.signalCode,
+          });
+          pageSupport += 1;
+        }
+
+        if (pageIgnoredHashes.length > 0) {
+          await convexServerCall<{ inserted: number; duplicates: number }>(
+            "/support-inbox/shadow/mark-ignored",
+            { emailIdHashes: Array.from(new Set(pageIgnoredHashes)) }
+          );
+        }
+
+        const firstRowId = rows[0]?.id;
+        const firstId = typeof firstRowId === "string" ? firstRowId : null;
+        const lastRowId = rows[rows.length - 1]?.id;
+        const lastId = typeof lastRowId === "string" ? lastRowId : null;
+        return {
+          rowCount: rows.length,
+          firstId,
+          lastId,
+          boundaryReached,
+          pageSupport,
+          pageIgnored,
+          pageDetails,
+          pageSkippedKnown,
+          pageCapHit,
+          pageMetadata,
+        };
+      });
+    };
+
+    const accumulatePage = (page: ScannedSupportInboxPage): void => {
       pagesScanned += 1;
-      listed += pageSummary.rowCount;
-      detailsFetched += pageSummary.pageDetails;
-      skippedKnown += pageSummary.pageSkippedKnown;
-      supportMatched += pageSummary.pageSupport;
-      ignoredNonSupport += pageSummary.pageIgnored;
-      metadata.push(...pageSummary.pageMetadata);
-      capHit = capHit || pageSummary.pageCapHit;
+      listed += page.rowCount;
+      detailsFetched += page.pageDetails;
+      skippedKnown += page.pageSkippedKnown;
+      supportMatched += page.pageSupport;
+      ignoredNonSupport += page.pageIgnored;
+      metadata.push(...page.pageMetadata);
+    };
 
-      if (capHit) break;
-      if (pageSummary.rowCount < SUPPORT_INBOX_LIST_PAGE_SIZE) break;
-      const lastId = pageSummary.lastId;
-      if (!lastId || lastId === after) break;
-      after = lastId;
+    let freshComplete = false;
+    let freshEndReached = false;
+    let freshLastFullyProcessedId: string | null = null;
+    let freshAfter: string | undefined;
+    for (let page = 0; page < SUPPORT_INBOX_MAX_LIST_PAGES; page += 1) {
+      const pageSummary = await scanPage(
+        freshAfter,
+        `poll-received-emails-newest-${page}`,
+        existingNewestSeenId
+      );
+      accumulatePage(pageSummary);
+      if (pageSummary.pageCapHit) {
+        // Do not advance the newest boundary past a page that was not fully
+        // processed. (With the current 25-row page / 50-detail caps page 0
+        // cannot hit the detail cap, but keep this invariant future-proof.)
+        detailCapHit = true;
+        break;
+      }
+      if (page === 0 && pageSummary.firstId) {
+        nextNewestSeenId = pageSummary.firstId;
+      }
+      if (pageSummary.boundaryReached) {
+        freshComplete = true;
+        break;
+      }
+      if (
+        pageSummary.rowCount < SUPPORT_INBOX_LIST_PAGE_SIZE ||
+        !pageSummary.lastId ||
+        pageSummary.lastId === freshAfter
+      ) {
+        freshComplete = true;
+        freshEndReached = true;
+        break;
+      }
+      freshAfter = pageSummary.lastId;
+      freshLastFullyProcessedId = pageSummary.lastId;
+    }
+
+    if (!freshComplete && !detailCapHit) {
+      pageLimitHit = true;
+    }
+
+    if (freshComplete && freshEndReached) {
+      // The fresh scan reached the end of the mailbox, so there is no older
+      // continuation backlog left.
+      nextPollCursor = null;
+    } else if (!freshComplete) {
+      // A fresh multipage scan hit its detail/page cap before reaching the
+      // previous boundary. Resume after the last fully processed page so the
+      // next poll can finish the remaining fresh pages before continuing the
+      // older backlog. Never advance past a partially processed page.
+      if (freshLastFullyProcessedId) {
+        nextPollCursor = freshLastFullyProcessedId;
+      }
+      if (freshAfter && freshLastFullyProcessedId === null) {
+        nextPollCursor = existingPollCursor;
+      }
+    }
+
+    if (freshComplete && !freshEndReached && existingPollCursor) {
+      let deepCursor: string | null = existingPollCursor;
+      let deepComplete = false;
+      let deepDetailCapHit = false;
+      const remainingPages = SUPPORT_INBOX_MAX_LIST_PAGES - pagesScanned;
+      for (let page = 0; page < remainingPages; page += 1) {
+        const pageSummary = await scanPage(
+          deepCursor ?? undefined,
+          `poll-received-emails-resume-${page}`
+        );
+        accumulatePage(pageSummary);
+        if (pageSummary.pageCapHit) {
+          detailCapHit = true;
+          deepDetailCapHit = true;
+          break;
+        }
+        if (
+          pageSummary.rowCount < SUPPORT_INBOX_LIST_PAGE_SIZE ||
+          !pageSummary.lastId ||
+          pageSummary.lastId === deepCursor
+        ) {
+          deepComplete = true;
+          break;
+        }
+        deepCursor = pageSummary.lastId;
+      }
+      if (deepComplete) {
+        nextPollCursor = null;
+      } else {
+        nextPollCursor = deepCursor;
+        if (!deepDetailCapHit) {
+          pageLimitHit = true;
+        }
+      }
     }
 
     let inserted = 0;
@@ -418,6 +551,22 @@ export const supportInboxShadowPoll = inngest.createFunction(
       duplicates = safeCount(ingest.duplicates);
     }
 
+    if (
+      nextNewestSeenId !== existingNewestSeenId ||
+      nextPollCursor !== existingPollCursor
+    ) {
+      await step.run("save-poll-state", async () => {
+        return await convexServerCall<{
+          updated: boolean;
+          newestSeenId: string | null;
+          pollCursor: string | null;
+        }>("/support-inbox/shadow/poll-state", {
+          newestSeenId: nextNewestSeenId,
+          pollCursor: nextPollCursor,
+        });
+      });
+    }
+
     await step.run("run-urgent-alerts", async () => {
       return await convexServerCall<Record<string, unknown>>(
         "/support-inbox/urgent/run",
@@ -429,18 +578,25 @@ export const supportInboxShadowPoll = inngest.createFunction(
     const quarantined = metadata.filter(
       (message) => message.quarantined
     ).length;
+    const capHit = detailCapHit || pageLimitHit;
+    const incompleteScan = capHit;
 
     if (capHit) {
       await reportError({
         source: "inngest:support-inbox-shadow-poll",
         error: null,
         level: "warn",
-        message: "Support inbox shadow poll hit its detail fetch cap",
+        message: "Support inbox shadow poll hit its detail or list page cap",
         context: {
           pagesScanned,
           listed,
           detailsFetched,
           maxDetails: SUPPORT_INBOX_MAX_DETAIL_FETCHES_PER_POLL,
+          maxPages: SUPPORT_INBOX_MAX_LIST_PAGES,
+          capHit,
+          detailCapHit,
+          pageLimitHit,
+          incompleteScan,
         },
       });
     }
@@ -462,6 +618,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
           urgent,
           quarantined,
           capHit,
+          incompleteScan,
         },
       });
     }
@@ -477,6 +634,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
       urgent,
       quarantined,
       capHit,
+      incompleteScan,
       pagesScanned,
     };
   }

@@ -2555,6 +2555,12 @@ export default defineSchema({
     lastReceivedAt: v.number(),
     lastEmailIdHash: v.string(),
     lastDigestWindowEnd: v.optional(v.number()),
+    // Opaque Resend email-list pagination ids only (no sender/subject/body).
+    // `newestSeenId` is the fresh-scan stop boundary; `pollCursor` resumes
+    // older-mail scans past the 5-page/50-detail per-poll caps. Cleared when
+    // each scan reaches the end of the mailbox.
+    newestSeenId: v.optional(v.string()),
+    pollCursor: v.optional(v.string()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_key", ["key"]),

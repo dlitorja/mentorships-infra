@@ -68,6 +68,7 @@ type PollHandler = (args: {
   urgent: number;
   quarantined: number;
   capHit: boolean;
+  incompleteScan: boolean;
   pagesScanned: number;
 }>;
 
@@ -138,6 +139,15 @@ function configureConvex(
           shadowStartedAt: 1,
           lastReceivedAt: 0,
           lastEmailIdHash: "",
+          newestSeenId: null,
+          pollCursor: null,
+        };
+      }
+      if (path === "/support-inbox/shadow/poll-state") {
+        return {
+          updated: true,
+          newestSeenId: body.newestSeenId ?? null,
+          pollCursor: body.pollCursor ?? null,
         };
       }
       if (path === "/support-inbox/shadow/filter-unseen") {
@@ -553,6 +563,15 @@ describe("support inbox shadow poll", () => {
             shadowStartedAt: 1,
             lastReceivedAt: 0,
             lastEmailIdHash: "",
+            newestSeenId: null,
+            pollCursor: null,
+          };
+        }
+        if (path === "/support-inbox/shadow/poll-state") {
+          return {
+            updated: true,
+            newestSeenId: body.newestSeenId ?? null,
+            pollCursor: body.pollCursor ?? null,
           };
         }
         if (path === "/support-inbox/shadow/filter-unseen") {
@@ -638,6 +657,113 @@ describe("support inbox shadow poll", () => {
       ).messages.length +
         (ingestCalls[1][1] as { messages: unknown[] }).messages.length
     ).toBe(60);
+  });
+
+  it("persists a continuation past the 5-page list cap and drains older unseen mail", async () => {
+    process.env[SUPPORT_INBOX_ALERTING_ENABLED_FLAG] = "true";
+    const seen = new Set<string>();
+    const mails = Array.from({ length: 126 }, (_, index) => buildMail(index));
+    for (const mail of mails.slice(0, 125)) {
+      seen.add(await sha256HexForSupportInbox(mail.id));
+    }
+    const pages: SyntheticResendMail[][] = [];
+    for (let index = 0; index < mails.length; index += 25) {
+      pages.push(mails.slice(index, index + 25));
+    }
+    mockResendPages(pages);
+    const pollState: {
+      newestSeenId: string | null;
+      pollCursor: string | null;
+    } = { newestSeenId: null, pollCursor: null };
+    convexServerCall.mockImplementation(
+      async (path: string, body: Record<string, unknown>) => {
+        if (path === "/support-inbox/shadow/ensure") {
+          return {
+            created: false,
+            shadowStartedAt: 1,
+            lastReceivedAt: 0,
+            lastEmailIdHash: "",
+            ...pollState,
+          };
+        }
+        if (path === "/support-inbox/shadow/poll-state") {
+          pollState.newestSeenId =
+            typeof body.newestSeenId === "string" ? body.newestSeenId : null;
+          pollState.pollCursor =
+            typeof body.pollCursor === "string" ? body.pollCursor : null;
+          return { updated: true, ...pollState };
+        }
+        if (path === "/support-inbox/shadow/filter-unseen") {
+          const hashes = Array.isArray(body.emailIdHashes)
+            ? (body.emailIdHashes as string[])
+            : [];
+          return { unseen: hashes.filter((hash) => !seen.has(hash)) };
+        }
+        if (path === "/support-inbox/shadow/ingest") {
+          const messages = Array.isArray(body.messages) ? body.messages : [];
+          for (const message of messages) {
+            if (
+              message &&
+              typeof message === "object" &&
+              typeof (message as { emailIdHash?: unknown }).emailIdHash ===
+                "string"
+            ) {
+              seen.add((message as { emailIdHash: string }).emailIdHash);
+            }
+          }
+          return { inserted: messages.length, duplicates: 0 };
+        }
+        if (path === "/support-inbox/urgent/run") {
+          return { skipped: true, reason: "disabled" };
+        }
+        throw new Error(`unexpected convex path ${path}`);
+      }
+    );
+
+    const first = await runPoll({ step: inlineStep() });
+    expect(first).toMatchObject({
+      listed: 125,
+      detailsFetched: 0,
+      supportMatched: 0,
+      capHit: true,
+      incompleteScan: true,
+      pagesScanned: 5,
+    });
+    expect(pollState).toEqual({
+      newestSeenId: "resend-bulk-000",
+      pollCursor: "resend-bulk-124",
+    });
+
+    const second = await runPoll({ step: inlineStep() });
+    expect(second).toMatchObject({
+      detailsFetched: 1,
+      supportMatched: 1,
+      inserted: 1,
+      capHit: false,
+      incompleteScan: false,
+      pagesScanned: 2,
+    });
+    expect(seen.has(await sha256HexForSupportInbox("resend-bulk-125"))).toBe(
+      true
+    );
+    expect(pollState).toEqual({
+      newestSeenId: "resend-bulk-000",
+      pollCursor: null,
+    });
+    const warn = (reportError as unknown as ReturnType<typeof vi.fn>).mock
+      .calls.find(
+        (call) => (call[0] as { level?: string }).level === "warn"
+      );
+    expect(warn?.[0]).toMatchObject({
+      source: "inngest:support-inbox-shadow-poll",
+      level: "warn",
+      context: {
+        capHit: true,
+        incompleteScan: true,
+        pageLimitHit: true,
+        detailCapHit: false,
+      },
+    });
   });
 
   it("rejects an invalid Resend response shape without retrying or ingesting", async () => {

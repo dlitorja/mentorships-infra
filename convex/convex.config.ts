@@ -33,6 +33,10 @@ const convex = defineApp({
     // send" rather than a hard fail so a misconfigured env
     // doesn't break the questionnaire-submit path.
     INNGEST_EVENT_KEY: v.optional(v.string()),
+    // Tech Queue #74 staging-only Convex rate-limiter pilot. Default off:
+    // production throttling requires an explicit exact-"true" deployment
+    // enablement; false/unset/any other value skips limiter enforcement.
+    RATE_LIMIT_PILOT_ENABLED: v.optional(v.string()),
   },
 });
 convex.use(migrations);

@@ -22,8 +22,12 @@
   step. Before spending the detail budget, the worker asks Convex
   `/support-inbox/shadow/filter-unseen` which hashed IDs are not already
   persisted, so known IDs skip detail fetches and a backlog larger than 50
-  drains across subsequent polls instead of starving older mail. Checked
-  non-support messages are recorded by hash only via
+  drains across subsequent polls instead of starving older mail. The worker
+  persists opaque Resend pagination ids (`newestSeenId` / `pollCursor`) via
+  `/support-inbox/shadow/poll-state`; when a scan reaches the 5-page or
+  50-detail cap it records an incomplete scan and resumes from the last fully
+  processed page on the next poll, rather than repeatedly scanning only the
+  newest 125 rows. Checked non-support messages are recorded by hash only via
   `/support-inbox/shadow/mark-ignored` (no sender/subject/body, same 90-day
   retention), so unrelated mail is not detail-fetched again either. No `to` filter is sent to the list call because forwarded
   mail can rewrite the outer recipient; the local predicate accepts support@
@@ -102,10 +106,13 @@
 - **Retention:** `supportInboxMessages` stores only minimal sanitized metadata
   (`sender`, `subject`, `priority`, `urgent`, `quarantined`, `signalCode`,
   `receivedAt`, hash keys) with default `retainUntil = now + 90 days`; the
-  bounded purge deletes expired message rows plus expired support-inbox
-  `opsAlerts` copies (90-day limit) and expired `supportInboxAlertRuns` rows
-  (200-row batches). 90 days is a proposed default and needs ops/privacy
-  confirmation; no destructive migration is included.
+  bounded purge deletes expired message rows plus expired ignored-email
+  hashes, expired support-inbox `opsAlerts` copies (90-day limit), and expired
+  `supportInboxAlertRuns` rows (200-row batches). Both `runSupportInboxDigest`
+  and `runSupportInboxUrgentAlerts` run this bounded cleanup before their
+  default-off delivery checks, so retention also applies during shadow mode
+  with delivery flags off. 90 days is a proposed default and needs
+  ops/privacy confirmation; no destructive migration is included.
 - **No replies/mark-read:** no Resend send API, reply path, or mark-read call
   exists. Human-approved reply UI/drafting remains a later dependency;
   `autoRepliesSent` is always 0.
@@ -126,8 +133,9 @@
 
 - 15-minute poll = 96 runs/day ≈ 2,880 executions/month (plus sparse daily
   digest ≈ 30/month). Step count is bounded to 1 heartbeat + ensure + up to 5
-  list/detail steps + 1 ingest; most 15-minute runs have 1 page with ≤26
-  messages and no new mail (still bounded to a few steps). On the Inngest
+  list/detail steps + 1 ingest + at most 1 poll-state save; most 15-minute
+  runs have 1 page with ≤26 messages and no new mail (still bounded to a few
+  steps). On the Inngest
   Hobby 50K/month cap, 2,880 is ~5.8% and not material; note the default-off
   early return still consumes one scheduled execution per 15m once deployed
   unless the function is unregistered. No Resend/Convex/Discord/Muse spend is
