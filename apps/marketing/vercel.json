@@ -1,6 +1,7 @@
 {
   "framework": "nextjs",
   "buildCommand": "cd ../.. && pnpm --filter @mentorships/marketing build",
-  "installCommand": "cd ../.. && pnpm install --ignore-scripts"
+  "installCommand": "cd ../.. && pnpm install --ignore-scripts",
+  "ignoreCommand": "bash ../../scripts/vercel-ignore-md-only.sh"
 }
 
