@@ -492,27 +492,32 @@ export function buildRecordingHealthDigestMessage(
 
   // Group summaries alone exceed the limit: omit trailing group lines with a
   // truthful count and keep the header totals/footer intact.
-  for (
-    let omittedFailureGroups = 1;
-    omittedFailureGroups <= failureGroups.length;
-    omittedFailureGroups += 1
-  ) {
+  for (const warningGroupMode of [
+    "short",
+    "count-only",
+  ] as const satisfies readonly DigestGroupLineMode[]) {
     for (
-      let omittedWarningGroups = 0;
-      omittedWarningGroups <= warningGroups.length;
-      omittedWarningGroups += 1
+      let omittedFailureGroups = 0;
+      omittedFailureGroups <= failureGroups.length;
+      omittedFailureGroups += 1
     ) {
-      const candidate = assemble({
-        compactResultLines: true,
-        failureGroupMode: "count-only",
-        omittedFailureGroups,
-        failureLines: [],
-        omittedFailures: allFailureLinesCompact.length,
-        warningGroupMode: "count-only",
-        omittedWarningGroups,
-        warningDetails: "summary-only",
-      });
-      if (candidate.length <= maxChars) return candidate;
+      for (
+        let omittedWarningGroups = 0;
+        omittedWarningGroups <= warningGroups.length;
+        omittedWarningGroups += 1
+      ) {
+        const candidate = assemble({
+          compactResultLines: true,
+          failureGroupMode: "count-only",
+          omittedFailureGroups,
+          failureLines: [],
+          omittedFailures: allFailureLinesCompact.length,
+          warningGroupMode,
+          omittedWarningGroups,
+          warningDetails: "summary-only",
+        });
+        if (candidate.length <= maxChars) return candidate;
+      }
     }
   }
   return assemble({

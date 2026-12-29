@@ -191,6 +191,43 @@ describe("recording-health digest content builders", () => {
     expect(content).not.toMatch(/…$/);
   });
 
+  it("keeps warning group names and omission counts when warning-only summaries exceed the limit", () => {
+    const results = Array.from({ length: 30 }, (_, index) => ({
+      sessionIdRef: `sha256:${(0x3000 + index).toString(16).padStart(16, "0")}`,
+      recordingKeyHash: `sha256:${(0x4000 + index).toString(16).padStart(64, "0")}`,
+      status: "warn" as const,
+      checks: [
+        {
+          id: `warning_check_${String(index).padStart(2, "0")}`,
+          outcome: "warn" as const,
+          reason: `synthetic warning detail ${index} ${"noise ".repeat(20)}`,
+        },
+      ],
+    }));
+
+    const content = buildRecordingHealthDigestMessage({
+      day: "2026-12-29",
+      windowStart: NOW - 24 * HOUR,
+      windowEnd: NOW,
+      shadowStartedAt: NOW - HOUR,
+      shadowComplete: false,
+      discordHardFailuresAllowed: false,
+      deployment: DEPLOYMENT,
+      results,
+    });
+
+    expect(content.length).toBeLessThanOrEqual(
+      RECORDING_HEALTH_DIGEST_MAX_CHARS
+    );
+    expect(content).toContain("Results: 30 total · 0 pass · 30 warn · 0 fail");
+    expect(content).toContain("warning_check_00");
+    expect(content).toMatch(
+      /\+[1-9][0-9]* more warning (group|result)\(s\) not listed/
+    );
+    expect(content).toContain("no recordings hidden/removed");
+    expect(content).not.toMatch(/…$/);
+  });
+
   it("labels completed shadow and truncates safely at 1900 chars", () => {
     const results = Array.from({ length: 80 }, (_, index) => ({
       sessionIdRef: `sha256:${String(index).padStart(16, "0")}`,
