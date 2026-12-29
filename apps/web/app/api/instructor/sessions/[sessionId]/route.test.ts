@@ -54,7 +54,10 @@ const session = {
 
 const instructor = { _id: "instructor_1", name: "Instructor Name" };
 
-function makePatchRequest(body: object) {
+function makePatchRequest(body: object): {
+  request: ReturnType<typeof makeRequest>;
+  params: Promise<{ sessionId: string }>;
+} {
   return {
     request: makeRequest({
       method: "PATCH",

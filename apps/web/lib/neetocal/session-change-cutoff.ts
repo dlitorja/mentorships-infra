@@ -26,13 +26,13 @@ export function isSessionChangeCutoffBlockedResult(
   value: unknown
 ): value is SessionChangeCutoffBlockedResult {
   if (value === null || typeof value !== "object") return false;
-  const candidate = value as Partial<SessionChangeCutoffBlockedResult>;
-  return (
-    candidate.ok === false &&
-    candidate.code === SESSION_CHANGE_CUTOFF_ERROR_CODE &&
-    typeof candidate.message === "string" &&
-    (candidate.action === "reschedule" || candidate.action === "cancel")
-  );
+  if (!("ok" in value) || value.ok !== false) return false;
+  if (!("code" in value) || value.code !== SESSION_CHANGE_CUTOFF_ERROR_CODE) {
+    return false;
+  }
+  if (!("message" in value) || typeof value.message !== "string") return false;
+  if (!("action" in value)) return false;
+  return value.action === "reschedule" || value.action === "cancel";
 }
 
 /**
@@ -41,8 +41,11 @@ export function isSessionChangeCutoffBlockedResult(
  */
 export function isSessionChangeCutoffError(error: unknown): boolean {
   if (error === null || typeof error !== "object") return false;
-  const withData = error as { data?: { code?: unknown } };
-  if (withData.data?.code === SESSION_CHANGE_CUTOFF_ERROR_CODE) return true;
+  if ("data" in error && typeof error.data === "object" && error.data !== null) {
+    if ("code" in error.data && error.data.code === SESSION_CHANGE_CUTOFF_ERROR_CODE) {
+      return true;
+    }
+  }
   if (error instanceof Error) {
     return error.message.includes(SESSION_CHANGE_CUTOFF_ERROR_CODE);
   }

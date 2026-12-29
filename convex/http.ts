@@ -6209,6 +6209,11 @@ http.route({
   handler: httpSupportInboxShadowMarkIgnored,
 });
 
+const isSupportInboxPollStateBody = (
+  value: unknown
+): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 const httpSupportInboxShadowPollState = httpAction(async (ctx, request) => {
   if (!verifyAuth(request)) return unauthorizedResponse();
   let body: unknown;
@@ -6220,13 +6225,12 @@ const httpSupportInboxShadowPollState = httpAction(async (ctx, request) => {
       headers: { "Content-Type": "application/json" },
     });
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
+  if (!isSupportInboxPollStateBody(body)) {
     return new Response(JSON.stringify({ error: "Invalid body" }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
     });
   }
-  const record = body as Record<string, unknown>;
   const parseCursor = (value: unknown): string | null | undefined => {
     if (value === null) return null;
     if (
@@ -6237,8 +6241,8 @@ const httpSupportInboxShadowPollState = httpAction(async (ctx, request) => {
     }
     return value;
   };
-  const newestSeenId = parseCursor(record.newestSeenId);
-  const pollCursor = parseCursor(record.pollCursor);
+  const newestSeenId = parseCursor(body.newestSeenId);
+  const pollCursor = parseCursor(body.pollCursor);
   if (newestSeenId === undefined || pollCursor === undefined) {
     return new Response(
       JSON.stringify({ error: "Invalid support inbox poll cursor" }),

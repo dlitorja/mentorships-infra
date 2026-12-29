@@ -93,6 +93,19 @@ type PollSummary = {
   pagesScanned: number;
 };
 
+type ScannedSupportInboxPage = {
+  rowCount: number;
+  firstId: string | null;
+  lastId: string | null;
+  boundaryReached: boolean;
+  pageSupport: number;
+  pageIgnored: number;
+  pageDetails: number;
+  pageSkippedKnown: number;
+  pageCapHit: boolean;
+  pageMetadata: SupportInboxIngestMessage[];
+};
+
 function resendReceivingKey(): string {
   const key = process.env.RESEND_RECEIVING_API_KEY?.trim();
   if (!key) {
@@ -280,8 +293,8 @@ export const supportInboxShadowPoll = inngest.createFunction(
       pageAfter: string | undefined,
       stepName: string,
       stopAtId?: string | null
-    ) => {
-      return await step.run(stepName, async () => {
+    ): Promise<ScannedSupportInboxPage> => {
+      return await step.run(stepName, async (): Promise<ScannedSupportInboxPage> => {
         const params = new URLSearchParams({
           limit: String(SUPPORT_INBOX_LIST_PAGE_SIZE),
         });
@@ -401,14 +414,13 @@ export const supportInboxShadowPoll = inngest.createFunction(
           );
         }
 
-        const lastId =
-          typeof rows[rows.length - 1]?.id === "string"
-            ? rows[rows.length - 1]?.id
-            : null;
+        const firstRowId = rows[0]?.id;
+        const firstId = typeof firstRowId === "string" ? firstRowId : null;
+        const lastRowId = rows[rows.length - 1]?.id;
+        const lastId = typeof lastRowId === "string" ? lastRowId : null;
         return {
           rowCount: rows.length,
-          firstId:
-            typeof rows[0]?.id === "string" ? rows[0]?.id : null,
+          firstId,
           lastId,
           boundaryReached,
           pageSupport,
@@ -421,7 +433,7 @@ export const supportInboxShadowPoll = inngest.createFunction(
       });
     };
 
-    const accumulatePage = (page: Awaited<ReturnType<typeof scanPage>>) => {
+    const accumulatePage = (page: ScannedSupportInboxPage): void => {
       pagesScanned += 1;
       listed += page.rowCount;
       detailsFetched += page.pageDetails;
