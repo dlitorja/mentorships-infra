@@ -65,6 +65,7 @@ import type * as lib_recordingHealthDigest from "../lib/recordingHealthDigest.js
 import type * as lib_recordingHealthPolicy from "../lib/recordingHealthPolicy.js";
 import type * as lib_refundEmail from "../lib/refundEmail.js";
 import type * as lib_seatLifecycle from "../lib/seatLifecycle.js";
+import type * as lib_seminarPolicy from "../lib/seminarPolicy.js";
 import type * as lib_serviceAuth from "../lib/serviceAuth.js";
 import type * as lib_sessionPackProduct from "../lib/sessionPackProduct.js";
 import type * as lib_sessionWorkspace from "../lib/sessionWorkspace.js";
@@ -111,6 +112,7 @@ import type * as refundFixtures from "../refundFixtures.js";
 import type * as repairs_workspaceContentRestore from "../repairs/workspaceContentRestore.js";
 import type * as seatReservations from "../seatReservations.js";
 import type * as seed from "../seed.js";
+import type * as seminars from "../seminars.js";
 import type * as sessionNotifications from "../sessionNotifications.js";
 import type * as sessionPacks from "../sessionPacks.js";
 import type * as sessions from "../sessions.js";
@@ -200,6 +202,7 @@ declare const fullApi: ApiFromModules<{
   "lib/recordingHealthPolicy": typeof lib_recordingHealthPolicy;
   "lib/refundEmail": typeof lib_refundEmail;
   "lib/seatLifecycle": typeof lib_seatLifecycle;
+  "lib/seminarPolicy": typeof lib_seminarPolicy;
   "lib/serviceAuth": typeof lib_serviceAuth;
   "lib/sessionPackProduct": typeof lib_sessionPackProduct;
   "lib/sessionWorkspace": typeof lib_sessionWorkspace;
@@ -246,6 +249,7 @@ declare const fullApi: ApiFromModules<{
   "repairs/workspaceContentRestore": typeof repairs_workspaceContentRestore;
   seatReservations: typeof seatReservations;
   seed: typeof seed;
+  seminars: typeof seminars;
   sessionNotifications: typeof sessionNotifications;
   sessionPacks: typeof sessionPacks;
   sessions: typeof sessions;
