@@ -53,6 +53,9 @@ function errorResponse(error: unknown, fallback: string): NextResponse {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
   const message = error instanceof Error ? error.message : "";
+  if (message.includes("Seminar MVP is disabled")) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
   if (message.includes("Admin access required") || message.includes("Unauthorized")) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }

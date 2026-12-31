@@ -136,5 +136,16 @@ describe("/api/admin/seminars", () => {
       })
     );
     expect(conflict.status).toBe(409);
+
+    const disabledMutation = vi.fn().mockRejectedValue(new Error("Seminar MVP is disabled"));
+    mockGetConvex.mockResolvedValue({ mutation: disabledMutation } as never);
+    const disabled = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/admin/seminars",
+        body: { title: "X", startAt: "2030-01-01T18:00:00.000Z", capacity: 100 },
+      })
+    );
+    expect(disabled.status).toBe(404);
   });
 });
