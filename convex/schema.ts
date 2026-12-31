@@ -2704,4 +2704,40 @@ export default defineSchema({
     .index("by_invoiceId", ["invoiceId"])
     .index("by_status_createdAt", ["status", "createdAt"])
     .index("by_createdAt", ["createdAt"]),
+
+  // Tech Queue #23 Seminar MVP (first slice): additive event + registration
+  // tables. Feature is staged behind SEMINAR_MVP_ENABLED (default off).
+  seminars: defineTable({
+    slug: v.string(),
+    title: v.string(),
+    description: v.optional(v.string()),
+    hostName: v.optional(v.string()),
+    hostInstructorId: v.optional(v.id("instructors")),
+    startAt: v.number(),
+    endAt: v.optional(v.number()),
+    timezone: v.optional(v.string()),
+    capacity: v.number(),
+    status: v.union(
+      v.literal("draft"),
+      v.literal("published"),
+      v.literal("canceled")
+    ),
+    createdBy: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.optional(v.number()),
+  })
+    .index("by_slug", ["slug"])
+    .index("by_status_startAt", ["status", "startAt"])
+    .index("by_startAt", ["startAt"]),
+
+  seminarRegistrations: defineTable({
+    seminarId: v.id("seminars"),
+    name: v.string(),
+    email: v.string(),
+    status: v.union(v.literal("registered"), v.literal("canceled")),
+    createdAt: v.number(),
+  })
+    .index("by_seminar_email", ["seminarId", "email"])
+    .index("by_seminar_status", ["seminarId", "status"])
+    .index("by_email", ["email"]),
 });
