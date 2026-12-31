@@ -8,6 +8,11 @@ import { SEMINAR_MAX_CAPACITY } from "../../../../../../convex/lib/seminarPolicy
 
 export const dynamic = "force-dynamic";
 
+const listQuerySchema = z.object({
+  numItems: z.coerce.number().int().min(1).max(100).default(20),
+  cursor: z.string().min(1).optional(),
+});
+
 const dateValueSchema = z
   .union([z.number().finite(), z.string().min(1)])
   .transform((value, ctx) => {
@@ -36,29 +41,55 @@ const createSeminarSchema = z
     path: ["endAt"],
   });
 
-function notFoundResponse() {
+function notFoundResponse(): NextResponse {
   return NextResponse.json({ error: "Not found" }, { status: 404 });
 }
 
-function errorResponse(error: unknown, fallback: string) {
+function errorResponse(error: unknown, fallback: string): NextResponse {
   if (isUnauthorizedError(error)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (isForbiddenError(error)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("Admin access required") || message.includes("Unauthorized")) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+  if (message.includes("Seminar slug already exists")) {
+    return NextResponse.json({ error: "Seminar slug already exists" }, { status: 409 });
+  }
+  if (message.includes("Invalid ")) {
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
   console.error(fallback, error);
   return NextResponse.json({ error: fallback }, { status: 500 });
 }
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(req: NextRequest): Promise<NextResponse> {
   if (!isSeminarMvpEnabled()) return notFoundResponse();
   try {
     const { requireRoleForApi } = await import("@/lib/auth-helpers");
     await requireRoleForApi("admin");
+
+    const parsed = listQuerySchema.safeParse(
+      Object.fromEntries(new URL(req.url).searchParams)
+    );
+    if (!parsed.success) {
+      return NextResponse.json({ error: "Invalid query" }, { status: 400 });
+    }
     const convex = await getAuthenticatedConvexClient();
-    const items = await convex.query(api.seminars.listSeminars, {});
-    return NextResponse.json({ items });
+    const result = await convex.query(api.seminars.listSeminars, {
+      paginationOpts: {
+        numItems: parsed.data.numItems,
+        cursor: parsed.data.cursor ?? null,
+      },
+    });
+    return NextResponse.json({
+      items: result.page,
+      continueCursor: result.continueCursor,
+      isDone: result.isDone,
+    });
   } catch (error: unknown) {
     return errorResponse(error, "Failed to list seminars");
   }
@@ -85,10 +116,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     }
 
     const convex = await getAuthenticatedConvexClient();
-    const created = await convex.mutation(
-      api.seminars.createSeminar,
-      parsed.data
-    );
+    const created = await convex.mutation(api.seminars.createSeminar, parsed.data);
     if (!created) {
       return NextResponse.json({ error: "Failed to create seminar" }, { status: 500 });
     }

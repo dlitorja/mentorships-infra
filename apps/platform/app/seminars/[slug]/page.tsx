@@ -1,7 +1,9 @@
+import type { ReactElement } from "react";
 import { notFound } from "next/navigation";
 import { api } from "@/convex/_generated/api";
 import { getConvexClient } from "@/lib/convex";
 import { isSeminarMvpEnabled } from "@/lib/seminar-feature";
+import { normalizeSeminarSlug } from "../../../../../convex/lib/seminarPolicy";
 import { SeminarSignupForm } from "./signup-form";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +12,11 @@ export default async function SeminarPage({
   params,
 }: {
   params: Promise<{ slug: string }>;
-}) {
+}): Promise<ReactElement> {
   if (!isSeminarMvpEnabled()) notFound();
-  const { slug } = await params;
+  const { slug: rawSlug } = await params;
+  const slug = normalizeSeminarSlug(rawSlug);
+  if (!slug) notFound();
   let seminar;
   try {
     seminar = await getConvexClient().query(api.seminars.getPublicSeminarBySlug, {

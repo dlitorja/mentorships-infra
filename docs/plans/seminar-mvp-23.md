@@ -11,7 +11,7 @@
 - **Auth (`apps/platform/lib/auth-helpers.ts`, `convex/adminWorkspaces.ts`)** — admin routes use `requireRoleForApi("admin")` plus Convex `isAdminUser` identity checks. Public signup is unauthenticated with minimal name/email; no Clerk account is created in the first slice. Daily participant roles must be resolved server-side, never from client input.
 - **Email (`apps/platform/lib/email.ts`, `packages/emails`)** — existing Resend send/template infrastructure is reusable for confirmations/reminders in a later slice. First slice stores registration only; **sends no email** and makes no provider calls.
 - **Recording (`convex/sessions.ts`, Daily webhook/B2 transfer/retention)** — existing pipeline is 1:1-session-oriented (session rows, Daily webhook, B2 transfer, consent). Seminars disable cloud recording in the first slice; recording is a later approved slice with consent/notice/retention design.
-- **Feature flags** — follow exact-string fail-closed convention (`SEMINAR_MVP_ENABLED === "true"`). Admin/public pages and APIs return 404 when unset/false.
+- **Feature flags** — follow exact-string fail-closed convention (`SEMINAR_MVP_ENABLED === "true"`). Admin/public Next pages and APIs return 404 when unset/false, and the Convex public/admin seminar functions also check the same deployment env flag so the off switch cannot be bypassed by direct Convex calls. Staging enablement requires the flag in both Vercel staging and Convex staging env; production remains unset/off.
 
 ## First slice delivered
 
@@ -64,8 +64,8 @@
 
 ## Blockers / decisions
 
-- Staging enablement needs `SEMINAR_MVP_ENABLED=true` only in Vercel **staging** environment (never production) and Convex staging schema/functions deploy via normal staging deploy; no production enablement approved.
-- No public signup rate limiting/Turnstile in first slice (must be added before any production use).
+- Staging enablement needs `SEMINAR_MVP_ENABLED=true` in **Vercel staging** and **Convex staging** environments only (never production); schema/functions deploy via normal staging deploy; no production enablement approved. With either flag unset/false, seminars are hidden and Convex public functions fail closed.
+- Public signup has existing proxy `forms` rate-limit policy, but no dedicated per-seminar/CAPTCHA/email-verification control in first slice (must be added before production use).
 - No email confirmation/reminders, waitlist, recording, or post-offer in first slice.
 - Daily max-participant plan limit for 300 must be confirmed by operator before live event.
 - No payment/pricing fields yet; post-offer/checkout is a later approved slice.

@@ -1,10 +1,19 @@
 /// <reference types="vite/client" />
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
 import { api } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
+const originalFlag = process.env.SEMINAR_MVP_ENABLED;
+
+beforeEach(() => {
+  process.env.SEMINAR_MVP_ENABLED = "true";
+});
+afterEach(() => {
+  if (originalFlag === undefined) delete process.env.SEMINAR_MVP_ENABLED;
+  else process.env.SEMINAR_MVP_ENABLED = originalFlag;
+});
 
 async function seedAdmin(t: ReturnType<typeof convexTest>): Promise<void> {
   await t.run(async (ctx) => {
@@ -17,7 +26,22 @@ async function seedAdmin(t: ReturnType<typeof convexTest>): Promise<void> {
   });
 }
 
-test("seminars.createSeminar/listSeminars require admin and list counts", async () => {
+async function seedSeminar(
+  t: ReturnType<typeof convexTest>,
+  args: { slug: string; startAt: number; capacity?: number; status?: "draft" | "published" }
+) {
+  return await t
+    .withIdentity({ subject: "admin_seminar" })
+    .mutation(api.seminars.createSeminar, {
+      title: "Seminar",
+      slug: args.slug,
+      startAt: args.startAt,
+      capacity: args.capacity ?? 100,
+      status: args.status ?? "published",
+    });
+}
+
+test("seminars require the feature flag and active admin", async () => {
   const t = convexTest({ schema, modules });
   await seedAdmin(t);
   const startAt = Date.now() + 60 * 60 * 1000;
@@ -32,13 +56,12 @@ test("seminars.createSeminar/listSeminars require admin and list counts", async 
       status: "published",
     });
   expect(created?.slug).toBe("neil-gray-january");
-  expect(created?.status).toBe("published");
 
   const listed = await t
     .withIdentity({ subject: "admin_seminar" })
-    .query(api.seminars.listSeminars, {});
-  expect(listed).toHaveLength(1);
-  expect(listed[0]).toMatchObject({
+    .query(api.seminars.listSeminars, { paginationOpts: { numItems: 20, cursor: null } });
+  expect(listed.page).toHaveLength(1);
+  expect(listed.page[0]).toMatchObject({
     slug: "neil-gray-january",
     capacity: 150,
     registeredCount: 0,
@@ -52,21 +75,51 @@ test("seminars.createSeminar/listSeminars require admin and list counts", async 
       capacity: 100,
     })
   ).rejects.toThrow("Admin access required");
+
+  await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      userId: "revoked_admin",
+      clerkId: "revoked_admin",
+      email: "revoked-admin@example.test",
+      role: "admin",
+      authRevokedAt: 123,
+    });
+  });
+  await expect(
+    t.withIdentity({ subject: "revoked_admin" }).mutation(api.seminars.createSeminar, {
+      title: "Blocked revoked",
+      startAt,
+      capacity: 100,
+    })
+  ).rejects.toThrow("Admin access required");
 });
 
-test("seminars.registerForSeminar enforces atomic capacity, duplicate, and public visibility", async () => {
+test("seminars public functions fail closed when flag is off", async () => {
+  const t = convexTest({ schema, modules });
+  await seedAdmin(t);
+  await seedSeminar(t, { slug: "flag-off", startAt: Date.now() + 60_000 });
+  delete process.env.SEMINAR_MVP_ENABLED;
+
+  expect(await t.query(api.seminars.getPublicSeminarBySlug, { slug: "flag-off" })).toBeNull();
+  expect(
+    (await t.mutation(api.seminars.registerForSeminar, {
+      slug: "flag-off",
+      name: "Ada Example",
+      email: "ada@example.test",
+    })).result
+  ).toBe("not_found");
+  await expect(
+    t.withIdentity({ subject: "admin_seminar" }).query(api.seminars.listSeminars, {
+      paginationOpts: { numItems: 20, cursor: null },
+    })
+  ).rejects.toThrow("Seminar MVP is disabled");
+});
+
+test("seminars.registerForSeminar enforces capacity, non-enumerating duplicates, and public visibility", async () => {
   const t = convexTest({ schema, modules });
   await seedAdmin(t);
   const startAt = Date.now() + 60 * 60 * 1000;
-  const doc = await t
-    .withIdentity({ subject: "admin_seminar" })
-    .mutation(api.seminars.createSeminar, {
-      title: "Small Seminar",
-      slug: "small-seminar",
-      startAt,
-      capacity: 2,
-      status: "published",
-    });
+  const doc = await seedSeminar(t, { slug: "small-seminar", startAt, capacity: 2 });
   expect(doc?._id).toBeTruthy();
 
   const pub = await t.query(api.seminars.getPublicSeminarBySlug, {
@@ -80,21 +133,21 @@ test("seminars.registerForSeminar enforces atomic capacity, duplicate, and publi
     name: "Ada Example",
     email: "ADA@Example.test",
   });
-  expect(first).toMatchObject({ result: "registered", capacityRemaining: 1 });
+  expect(first).toEqual({ result: "registered" });
 
   const duplicate = await t.mutation(api.seminars.registerForSeminar, {
     slug: "small-seminar",
     name: "Ada Again",
     email: "ada@example.test",
   });
-  expect(duplicate.result).toBe("already_registered");
+  expect(duplicate).toEqual({ result: "registered" });
 
   const second = await t.mutation(api.seminars.registerForSeminar, {
     slug: "small-seminar",
     name: "Grace Example",
     email: "grace@example.test",
   });
-  expect(second).toMatchObject({ result: "registered", capacityRemaining: 0 });
+  expect(second).toEqual({ result: "registered" });
 
   const full = await t.mutation(api.seminars.registerForSeminar, {
     slug: "small-seminar",

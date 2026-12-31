@@ -1,6 +1,14 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import type { FormEvent, ReactElement } from "react";
+import { useState } from "react";
+import { z } from "zod";
+
+const SignupResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  status: z.string().optional(),
+  error: z.string().optional(),
+});
 
 export function SeminarSignupForm({
   slug,
@@ -8,10 +16,9 @@ export function SeminarSignupForm({
 }: {
   slug: string;
   remainingCapacity: number;
-}) {
+}): ReactElement {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [remaining, setRemaining] = useState(remainingCapacity);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,18 +34,16 @@ export function SeminarSignupForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, email }),
       });
-      const data = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        capacityRemaining?: number;
-      };
+      const raw: unknown = await res.json().catch(() => ({}));
+      const parsed = SignupResponseSchema.safeParse(raw);
+      const data = parsed.success ? parsed.data : {};
       if (!res.ok) {
         setError(data.error || "Registration failed");
         return;
       }
-      if (typeof data.capacityRemaining === "number") {
-        setRemaining(data.capacityRemaining);
-      } else {
-        setRemaining((current) => Math.max(0, current - 1));
+      if (!parsed.success || !parsed.data.ok) {
+        setError("Registration failed");
+        return;
       }
       setMessage("You're registered. We'll follow up with seminar details.");
       setName("");
@@ -50,7 +55,10 @@ export function SeminarSignupForm({
     }
   }
 
-  if (remaining <= 0) {
+  if (message) {
+    return <p className="rounded border p-4 text-sm text-green-700">{message}</p>;
+  }
+  if (remainingCapacity <= 0) {
     return <p className="rounded border p-4 text-sm">This seminar is full.</p>;
   }
 
@@ -78,7 +86,6 @@ export function SeminarSignupForm({
         />
       </label>
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
-      {message ? <p className="text-sm text-green-700">{message}</p> : null}
       <button
         type="submit"
         disabled={submitting}

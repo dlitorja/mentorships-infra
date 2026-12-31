@@ -13,7 +13,6 @@ const { requireRoleForApi } = await import("@/lib/auth-helpers");
 const { getAuthenticatedConvexClient } = await import("@/lib/convex");
 const mockRequire = vi.mocked(requireRoleForApi);
 const mockGetConvex = vi.mocked(getAuthenticatedConvexClient);
-
 const originalFlag = process.env.SEMINAR_MVP_ENABLED;
 
 beforeEach(() => {
@@ -30,29 +29,37 @@ afterEach(() => {
 describe("/api/admin/seminars", () => {
   it("returns 404 when feature flag is off", async () => {
     delete process.env.SEMINAR_MVP_ENABLED;
-    const res = await GET();
+    const res = await GET(makeRequest({ url: "https://platform.test/api/admin/seminars" }));
     expect(res.status).toBe(404);
     expect(mockRequire).not.toHaveBeenCalled();
   });
 
-  it("lists seminars for admins", async () => {
-    const query = vi.fn().mockResolvedValue([
-      {
-        id: "sem_1",
-        slug: "neil-gray-january",
-        title: "Neil Gray January Seminar",
-        status: "draft",
-        capacity: 150,
-        registeredCount: 0,
-        remainingCapacity: 150,
-      },
-    ]);
+  it("lists paginated seminars for admins", async () => {
+    const query = vi.fn().mockResolvedValue({
+      page: [
+        {
+          id: "sem_1",
+          slug: "neil-gray-january",
+          title: "Neil Gray January Seminar",
+          status: "draft",
+          capacity: 150,
+          registeredCount: 0,
+          remainingCapacity: 150,
+        },
+      ],
+      continueCursor: null,
+      isDone: true,
+    });
     mockGetConvex.mockResolvedValue({ query } as never);
-    const res = await GET();
+    const res = await GET(makeRequest({ url: "https://platform.test/api/admin/seminars?numItems=20" }));
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { items: unknown[] };
+    const body = (await res.json()) as { items: unknown[]; isDone: boolean };
     expect(body.items).toHaveLength(1);
-    expect(query).toHaveBeenCalledTimes(1);
+    expect(body.isDone).toBe(true);
+    expect(query).toHaveBeenCalledWith(
+      expect.anything(),
+      { paginationOpts: { numItems: 20, cursor: null } }
+    );
   });
 
   it("creates a seminar with validated input", async () => {
@@ -70,19 +77,20 @@ describe("/api/admin/seminars", () => {
       createdAt: 123,
     });
     mockGetConvex.mockResolvedValue({ mutation } as never);
-    const req = makeRequest({
-      method: "POST",
-      url: "https://platform.test/api/admin/seminars",
-      body: {
-        title: "Neil Gray January Seminar",
-        slug: "neil-gray-january",
-        hostName: "Neil Gray",
-        startAt: "2030-01-01T18:00:00.000Z",
-        capacity: 150,
-        status: "published",
-      },
-    });
-    const res = await POST(req);
+    const res = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/admin/seminars",
+        body: {
+          title: "Neil Gray January Seminar",
+          slug: "neil-gray-january",
+          hostName: "Neil Gray",
+          startAt: "2030-01-01T18:00:00.000Z",
+          capacity: 150,
+          status: "published",
+        },
+      })
+    );
     expect(res.status).toBe(201);
     const body = (await res.json()) as { item: { id: string; slug: string } };
     expect(body.item).toMatchObject({ id: "sem_1", slug: "neil-gray-january" });
@@ -97,7 +105,7 @@ describe("/api/admin/seminars", () => {
     );
   });
 
-  it("rejects invalid input and maps forbidden errors", async () => {
+  it("rejects invalid input and maps forbidden/conflict errors", async () => {
     const bad = await POST(
       makeRequest({
         method: "POST",
@@ -117,5 +125,16 @@ describe("/api/admin/seminars", () => {
       })
     );
     expect(forbidden.status).toBe(403);
+
+    const conflictMutation = vi.fn().mockRejectedValue(new Error("Seminar slug already exists"));
+    mockGetConvex.mockResolvedValue({ mutation: conflictMutation } as never);
+    const conflict = await POST(
+      makeRequest({
+        method: "POST",
+        url: "https://platform.test/api/admin/seminars",
+        body: { title: "X", startAt: "2030-01-01T18:00:00.000Z", capacity: 100 },
+      })
+    );
+    expect(conflict.status).toBe(409);
   });
 });

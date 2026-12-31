@@ -1,46 +1,90 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import type { FormEvent, ReactElement } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { z } from "zod";
 
-type SeminarRow = {
-  id: string;
-  slug: string;
-  title: string;
-  description: string | null;
-  hostName: string | null;
-  startAt: number;
-  endAt: number | null;
-  timezone: string | null;
-  capacity: number;
-  status: "draft" | "published" | "canceled";
-  createdAt: number;
-  registeredCount: number;
-  remainingCapacity: number;
-};
+const SeminarRowSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  hostName: z.string().nullable(),
+  startAt: z.number(),
+  endAt: z.number().nullable(),
+  timezone: z.string().nullable(),
+  capacity: z.number(),
+  status: z.enum(["draft", "published", "canceled"]),
+  createdAt: z.number(),
+  registeredCount: z.number(),
+  remainingCapacity: z.number(),
+});
 
-export default function SeminarsAdminClient() {
+const AdminSeminarsResponseSchema = z.object({
+  items: z.array(SeminarRowSchema).optional(),
+  continueCursor: z.string().nullable().optional(),
+  isDone: z.boolean().optional(),
+  error: z.string().optional(),
+  details: z.unknown().optional(),
+});
+
+const CreateSeminarResponseSchema = z.object({
+  item: z
+    .object({
+      id: z.string(),
+      slug: z.string(),
+      title: z.string(),
+      status: z.string(),
+    })
+    .optional(),
+  error: z.string().optional(),
+});
+
+type SeminarRow = z.infer<typeof SeminarRowSchema>;
+
+export default function SeminarsAdminClient(): ReactElement {
   const [items, setItems] = useState<SeminarRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [continueCursor, setContinueCursor] = useState<string | null>(null);
+  const [isDone, setIsDone] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const load = useCallback(async (): Promise<void> => {
-    const res = await fetch("/api/admin/seminars", { cache: "no-store" });
-    const data = (await res.json().catch(() => ({}))) as {
-      items?: SeminarRow[];
-      error?: string;
-    };
-    if (!res.ok) throw new Error(data.error || "Failed to load seminars");
-    setItems(data.items ?? []);
-  }, []);
+  const loadPage = useCallback(
+    async (cursor: string | null, append: boolean): Promise<void> => {
+      const params = new URLSearchParams();
+      if (cursor) params.set("cursor", cursor);
+      const res = await fetch(
+        `/api/admin/seminars${params.toString() ? `?${params.toString()}` : ""}`,
+        { cache: "no-store" }
+      );
+      const raw: unknown = await res.json().catch(() => ({}));
+      const parsed = AdminSeminarsResponseSchema.safeParse(raw);
+      const data = parsed.success ? parsed.data : {};
+      if (!res.ok) throw new Error(data.error || "Failed to load seminars");
+      if (!parsed.success) throw new Error("Invalid seminars response");
+      const nextItems = parsed.data.items ?? [];
+      setItems((previous) => (append ? [...previous, ...nextItems] : nextItems));
+      setContinueCursor(parsed.data.continueCursor ?? null);
+      setIsDone(parsed.data.isDone ?? true);
+    },
+    []
+  );
 
   useEffect(() => {
-    void load()
+    let active = true;
+    void loadPage(null, false)
       .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : "Failed to load seminars");
+        if (active) setError(err instanceof Error ? err.message : "Failed to load seminars");
       })
-      .finally(() => setLoading(false));
-  }, [load]);
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadPage]);
 
   async function handleCreate(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -48,7 +92,6 @@ export default function SeminarsAdminClient() {
     const formEl = event.currentTarget;
     const form = new FormData(formEl);
     const startRaw = String(form.get("startAt") ?? "");
-    const endRaw = String(form.get("endAt") ?? "");
     if (!startRaw) {
       setError("Start time is required");
       return;
@@ -71,6 +114,7 @@ export default function SeminarsAdminClient() {
         capacity: capacityRaw,
         status: String(form.get("status") ?? "draft"),
       };
+      const endRaw = String(form.get("endAt") ?? "");
       if (endRaw) {
         const endDate = new Date(endRaw);
         if (Number.isNaN(endDate.getTime())) {
@@ -84,14 +128,32 @@ export default function SeminarsAdminClient() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const raw: unknown = await res.json().catch(() => ({}));
+      const parsed = CreateSeminarResponseSchema.safeParse(raw);
+      const data = parsed.success ? parsed.data : {};
       if (!res.ok) throw new Error(data.error || "Failed to create seminar");
+      if (!parsed.success || !parsed.data.item) {
+        throw new Error("Invalid create seminar response");
+      }
       formEl.reset();
-      await load();
+      await loadPage(null, false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to create seminar");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleLoadMore(): Promise<void> {
+    if (!continueCursor || isDone) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      await loadPage(continueCursor, true);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load more seminars");
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -187,6 +249,18 @@ export default function SeminarsAdminClient() {
                 ))}
               </tbody>
             </table>
+            {continueCursor && !isDone ? (
+              <div className="p-4">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMore()}
+                  disabled={loadingMore}
+                  className="rounded border px-4 py-2 text-sm disabled:opacity-50"
+                >
+                  {loadingMore ? "Loading..." : "Load more"}
+                </button>
+              </div>
+            ) : null}
           </div>
         )}
       </div>

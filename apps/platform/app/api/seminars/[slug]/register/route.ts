@@ -47,21 +47,8 @@ export async function POST(
     switch (result.result) {
       case "registered":
         return NextResponse.json(
-          {
-            ok: true,
-            status: "registered",
-            capacityRemaining: result.capacityRemaining,
-          },
+          { ok: true, status: "registered" },
           { status: 201 }
-        );
-      case "already_registered":
-        return NextResponse.json(
-          {
-            ok: false,
-            error: "Already registered for this seminar",
-            capacityRemaining: result.capacityRemaining,
-          },
-          { status: 409 }
         );
       case "full":
         return NextResponse.json(

@@ -1,9 +1,12 @@
 import { query, mutation } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
+import { getActiveUserRowsForSubject } from "./lib/activeUser";
 import {
   SEMINAR_DESCRIPTION_MAX_LENGTH,
   SEMINAR_HOST_NAME_MAX_LENGTH,
+  SEMINAR_MVP_ENABLED_FLAG,
   SEMINAR_TIMEZONE_MAX_LENGTH,
   isValidSeminarCapacity,
   normalizeOptionalSeminarText,
@@ -14,20 +17,16 @@ import {
   slugifySeminarTitle,
 } from "./lib/seminarPolicy";
 
+function seminarMvpEnabled(): boolean {
+  return process.env[SEMINAR_MVP_ENABLED_FLAG] === "true";
+}
+
 async function isAdminUser(
   ctx: QueryCtx | MutationCtx,
   userId: string
 ): Promise<boolean> {
-  const byUserId = await ctx.db
-    .query("users")
-    .withIndex("by_userId", (q) => q.eq("userId", userId))
-    .first();
-  if (byUserId?.role === "admin") return true;
-  const byClerkId = await ctx.db
-    .query("users")
-    .withIndex("by_clerkId", (q) => q.eq("clerkId", userId))
-    .first();
-  return byClerkId?.role === "admin";
+  const rows = await getActiveUserRowsForSubject(ctx, userId);
+  return rows.some((row) => row.role === "admin");
 }
 
 async function requireAdmin(
@@ -41,7 +40,7 @@ async function requireAdmin(
 
 async function countRegistered(
   ctx: QueryCtx | MutationCtx,
-  seminarId: import("./_generated/dataModel").Id<"seminars">
+  seminarId: Id<"seminars">
 ): Promise<number> {
   const rows = await ctx.db
     .query("seminarRegistrations")
@@ -52,18 +51,23 @@ async function countRegistered(
   return rows.length;
 }
 
-/** Admin list of seminars with registration counts; requires admin identity. */
+/** Admin paginated list of seminars with registration counts; requires active admin. */
 export const listSeminars = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { paginationOpts: v.any() },
+  handler: async (ctx, args) => {
+    if (!seminarMvpEnabled()) {
+      throw new Error("Seminar MVP is disabled");
+    }
     const user = await ctx.auth.getUserIdentity();
-    if (!user) return [];
+    if (!user) throw new Error("Unauthorized");
     await requireAdmin(ctx, user.subject);
 
-    const seminars = await ctx.db.query("seminars").collect();
-    seminars.sort((a, b) => b.startAt - a.startAt);
-    return await Promise.all(
-      seminars.map(async (seminar) => {
+    const result = await ctx.db
+      .query("seminars")
+      .order("desc")
+      .paginate(args.paginationOpts);
+    const page = await Promise.all(
+      result.page.map(async (seminar) => {
         const registeredCount = await countRegistered(ctx, seminar._id);
         return {
           id: seminar._id,
@@ -82,6 +86,11 @@ export const listSeminars = query({
         };
       })
     );
+    return {
+      page,
+      continueCursor: result.isDone ? null : result.continueCursor,
+      isDone: result.isDone,
+    };
   },
 });
 
@@ -97,11 +106,12 @@ export const createSeminar = mutation({
     endAt: v.optional(v.number()),
     timezone: v.optional(v.string()),
     capacity: v.number(),
-    status: v.optional(
-      v.union(v.literal("draft"), v.literal("published"))
-    ),
+    status: v.optional(v.union(v.literal("draft"), v.literal("published"))),
   },
   handler: async (ctx, args) => {
+    if (!seminarMvpEnabled()) {
+      throw new Error("Seminar MVP is disabled");
+    }
     const user = await ctx.auth.getUserIdentity();
     if (!user) throw new Error("Unauthorized");
     await requireAdmin(ctx, user.subject);
@@ -176,10 +186,11 @@ export const createSeminar = mutation({
   },
 });
 
-/** Public safe seminar projection; only published seminars are returned. */
+/** Public safe seminar projection; only published seminars are returned when enabled. */
 export const getPublicSeminarBySlug = query({
   args: { slug: v.string() },
   handler: async (ctx, args) => {
+    if (!seminarMvpEnabled()) return null;
     const slug = normalizeSeminarSlug(args.slug);
     if (!slug) return null;
     const seminar = await ctx.db
@@ -204,9 +215,11 @@ export const getPublicSeminarBySlug = query({
 });
 
 /**
- * Public signup with atomic capacity check. Returns only safe status fields;
- * no roster data or emails. Caller is the feature-flagged Next route; Convex
- * serializes mutations so the count+insert pair is atomic.
+ * Public signup with atomic capacity check and non-enumerating responses.
+ * Duplicate and first-time registrations both return the same generic result;
+ * callers cannot discover whether an email is registered. No roster data,
+ * email, or registration id is returned. Caller is the feature-flagged Next
+ * route; Convex serializes mutations so count+insert is atomic.
  */
 export const registerForSeminar = mutation({
   args: {
@@ -215,6 +228,7 @@ export const registerForSeminar = mutation({
     email: v.string(),
   },
   handler: async (ctx, args) => {
+    if (!seminarMvpEnabled()) return { result: "not_found" as const };
     const slug = normalizeSeminarSlug(args.slug);
     if (!slug) return { result: "invalid" as const, field: "slug" as const };
     const name = normalizeSeminarName(args.name);
@@ -230,35 +244,34 @@ export const registerForSeminar = mutation({
     if (seminar.status !== "published") return { result: "not_open" as const };
     if (Date.now() >= seminar.startAt) return { result: "closed" as const };
 
+    const registeredCount = await countRegistered(ctx, seminar._id);
+    if (registeredCount >= seminar.capacity) {
+      return { result: "full" as const };
+    }
+
     const existing = await ctx.db
       .query("seminarRegistrations")
       .withIndex("by_seminar_email", (q) =>
         q.eq("seminarId", seminar._id).eq("email", email)
       )
       .first();
-    const registeredCount = await countRegistered(ctx, seminar._id);
-    if (existing && existing.status === "registered") {
-      return {
-        result: "already_registered" as const,
-        registrationId: existing._id,
-        capacityRemaining: Math.max(0, seminar.capacity - registeredCount),
-      };
+    if (existing) {
+      if (existing.status !== "registered") {
+        await ctx.db.patch(existing._id, {
+          name,
+          status: "registered",
+          createdAt: Date.now(),
+        });
+      }
+    } else {
+      await ctx.db.insert("seminarRegistrations", {
+        seminarId: seminar._id,
+        name,
+        email,
+        status: "registered",
+        createdAt: Date.now(),
+      });
     }
-    if (registeredCount >= seminar.capacity) {
-      return { result: "full" as const, capacityRemaining: 0 };
-    }
-
-    const registrationId = await ctx.db.insert("seminarRegistrations", {
-      seminarId: seminar._id,
-      name,
-      email,
-      status: "registered",
-      createdAt: Date.now(),
-    });
-    return {
-      result: "registered" as const,
-      registrationId,
-      capacityRemaining: Math.max(0, seminar.capacity - registeredCount - 1),
-    };
+    return { result: "registered" as const };
   },
 });

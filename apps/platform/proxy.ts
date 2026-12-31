@@ -238,6 +238,7 @@ const isPublicApiRoute = createRouteMatcher([
   "/api/seats/availability(.*)", // Public seat availability endpoint
   "/api/contacts", // Public contact form endpoint
   "/api/waitlist", // Allows unauth POST (GET route enforces auth itself)
+  "/api/seminars(.*)", // Seminar MVP public details/signup (feature-flag gated in route)
 
   // Public checkout endpoints: we collect email/name and upsert user on server
   // CSRF and rate limits still apply before route execution
@@ -265,6 +266,7 @@ const isPublicPage = createRouteMatcher([
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/auth-redirect(.*)",
+  "/seminars(.*)",
 ]);
 
 // Check if Clerk is configured
@@ -376,7 +378,7 @@ async function middlewareHandler(auth: ClerkMiddlewareAuth, req: NextRequest) {
       }
 
       // Public marketing endpoints.
-      if (pathname === "/api/contacts" || pathname === "/api/waitlist") {
+      if (pathname === "/api/contacts" || pathname === "/api/waitlist" || pathname.startsWith("/api/seminars/")) {
         return { policy: "forms", requested: method === "POST" ? 1 : 1 };
       }
 

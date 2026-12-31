@@ -36,22 +36,14 @@ describe("POST /api/seminars/[slug]/register", () => {
     expect(mockGetConvex).not.toHaveBeenCalled();
   });
 
-  it("registers, normalizes response, and maps full/duplicate/closed/not-found", async () => {
-    const mutation = vi.fn().mockResolvedValueOnce({
-      result: "registered",
-      registrationId: "reg_1",
-      capacityRemaining: 149,
-    });
+  it("registers idempotently and maps full/closed/unavailable results", async () => {
+    const mutation = vi.fn().mockResolvedValue({ result: "registered" });
     mockGetConvex.mockReturnValue({ mutation } as never);
     let res = await POST(req({ name: "Ada Example", email: "ada@example.test" }), {
       params: Promise.resolve({ slug: "neil-gray-january" }),
     });
     expect(res.status).toBe(201);
-    expect(await res.json()).toEqual({
-      ok: true,
-      status: "registered",
-      capacityRemaining: 149,
-    });
+    expect(await res.json()).toEqual({ ok: true, status: "registered" });
     expect(mutation).toHaveBeenCalledWith(expect.anything(), {
       slug: "neil-gray-january",
       name: "Ada Example",
@@ -60,17 +52,13 @@ describe("POST /api/seminars/[slug]/register", () => {
 
     const cases: Array<[string, number]> = [
       ["full", 409],
-      ["already_registered", 409],
       ["closed", 409],
       ["not_open", 409],
       ["not_found", 404],
       ["invalid", 400],
     ];
     for (const [result, status] of cases) {
-      mutation.mockResolvedValueOnce({
-        result,
-        ...(result === "already_registered" ? { capacityRemaining: 0 } : {}),
-      });
+      mutation.mockResolvedValueOnce({ result });
       res = await POST(req({ name: "Ada Example", email: "ada@example.test" }), {
         params: Promise.resolve({ slug: "neil-gray-january" }),
       });
