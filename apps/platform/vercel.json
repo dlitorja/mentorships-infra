@@ -1,5 +1,6 @@
 {
   "framework": "nextjs",
   "buildCommand": "NODE_OPTIONS='--max-old-space-size=4096' pnpm --filter @mentorships/platform build",
-  "installCommand": "pnpm install --ignore-scripts"
+  "installCommand": "pnpm install --ignore-scripts",
+  "ignoreCommand": "bash ../../scripts/vercel-ignore-md-only.sh"
 }

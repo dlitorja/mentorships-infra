@@ -2,6 +2,7 @@
   "framework": "nextjs",
   "installCommand": "pnpm install --ignore-scripts",
   "buildCommand": "pnpm --filter @mentorships/huckleberry-drive build",
+  "ignoreCommand": "bash ../../scripts/vercel-ignore-md-only.sh",
   "redirects": [
     {
       "source": "/drive",
