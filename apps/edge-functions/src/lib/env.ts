@@ -55,4 +55,26 @@ export interface Env {
   // tried first when set).
   CLERK_SECRET_KEY?: string;
   CLERK_SECRET_KEY_PLATFORM?: string;
+
+  // Cloudflare Workers Paid staging prep (default-off, staging-only).
+  // Every flag must be the exact string "true" together with the master
+  // kill switch WORKERS_PAID_ENABLED=true. Bindings are optional so the
+  // Worker remains deployable with no live D1/Queues resources provisioned.
+  WORKERS_PAID_ENABLED?: string;
+  WORKERS_PAID_CAPTURES_ENABLED?: string;
+  WORKERS_PAID_QUEUES_ENABLED?: string;
+  WORKERS_PAID_REPLAY_ENABLED?: string;
+  WORKERS_PAID_CRON_ENABLED?: string;
+  WORKERS_PAID_RETENTION_ENABLED?: string;
+  WORKERS_PAID_DUAL_WRITE_ENABLED?: string;
+  WORKERS_PAID_CUTOVER_ENABLED?: string;
+  WORKERS_PAID_CAPTURE_RETENTION_DAYS?: string;
+  WORKERS_PAID_QUEUE_MAX_ATTEMPTS?: string;
+
+  // Optional prep bindings. Created only by an approved operator after the
+  // D1/Queues permission gate is cleared; no live IDs are committed here.
+  // WORKER_CAPTURE_DB also holds atomic queue claims in worker_queue_claims.
+  WORKER_CAPTURE_DB?: D1Database;
+  WEBHOOK_RETRY_QUEUE?: Queue<unknown>;
+  WEBHOOK_DEAD_LETTER_QUEUE?: Queue<unknown>;
 }
